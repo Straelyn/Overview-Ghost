@@ -4,7 +4,7 @@ One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled ev
 list_overview + list_targets + get_ship_state = 3 light reads per pass.
 Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
-import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request
+import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 FROZEN = getattr(sys, "frozen", False)
@@ -269,6 +269,7 @@ SUI_GQL = "https://graphql.testnet.sui.io/graphql"
 WORLD_API = "https://world-api-stillness.live.pub.evefrontier.com/v2/tribes/"
 TRIBE_FILE = os.path.join(DATA, "tribes.json")
 TRIBE_TTL = 6 * 3600          # re-check a pilot's tribe after this long (people change tribes)
+RETRY_S = 300                 # a failed look-up is tried again after this long
 tribes = {"pilots": {}, "names": {}, "queue": [], "mine": None, "busy": False}
 try:
     _tf = json.load(open(TRIBE_FILE, encoding="utf-8"))
@@ -314,8 +315,12 @@ def _http_json(url, body=None):
 
 
 def lookup_tribe(game_id):
+    """-> tribe id, or None when the chain has no Character entity (or no identity) for this pilot.
+    Raises when the chain can't be read (network, GraphQL error)."""
     q = ("query($a:SuiAddress!){object(address:$a){dynamicFields(first:50){nodes{value{... on MoveValue{type{repr} json}}}}}}")
     d = _http_json(SUI_GQL, {"query": q, "variables": {"a": pilot_object_id(game_id)}})
+    if d.get("errors") and not d.get("data"):
+        raise RuntimeError(str(d["errors"])[:200])
     for n in (((d.get("data") or {}).get("object") or {}).get("dynamicFields") or {}).get("nodes") or []:
         v = n.get("value") or {}
         if "identity::Identity" in ((v.get("type") or {}).get("repr") or ""):
@@ -334,6 +339,56 @@ def tribe_name(tid):
     return tribes["names"][k]
 
 
+tribe_list = {"t": 0, "list": []}
+
+
+def all_tribes():
+    """Every tribe CCP's World API knows (name + ticker), cached for an hour."""
+    if time.time() - tribe_list["t"] > 3600 or not tribe_list["list"]:
+        out, off = [], 0
+        while True:
+            d = _http_json(WORLD_API.rstrip("/") + f"?limit=1000&offset={off}")
+            page = d.get("data") or []
+            out += [{"id": str(t.get("id")), "name": t.get("name") or "", "ticker": t.get("nameShort") or ""} for t in page]
+            if len(page) < 1000:
+                break
+            off += 1000
+        tribe_list.update(t=time.time(), list=out)
+    return tribe_list["list"]
+
+
+def check_tribe_entries(names):
+    """For each 'tribe:' line: does it name a real tribe (by name or ticker)? Suggest close ones when not."""
+    lines = [n[6:].strip() for n in names if n.lower().startswith("tribe:")]
+    if not lines:
+        return []
+    try:
+        tl = all_tribes()
+    except Exception as e:
+        return [{"entry": x, "ok": None, "note": "could not reach CCP's tribe list to check"} for x in lines]
+    by = {}
+    for t in tl:
+        by.setdefault(t["name"].lower(), t)
+        if t["ticker"]:
+            by.setdefault(t["ticker"].lower(), t)
+    out = []
+    for x in lines:
+        t = by.get(x.lower())
+        if t:
+            out.append({"entry": x, "ok": True, "name": t["name"], "ticker": t["ticker"]})
+        else:
+            keys = list(by)
+            close = difflib.get_close_matches(x.lower(), keys, n=3, cutoff=0.6)
+            sug = []
+            for k in close:
+                tt = by[k]
+                lab = f'{tt["name"]} [{tt["ticker"]}]' if tt["ticker"] else tt["name"]
+                if lab not in sug:
+                    sug.append(lab)
+            out.append({"entry": x, "ok": False, "suggest": sug})
+    return out
+
+
 def tribe_worker():
     """One lookup at a time, off the poll thread, so a slow chain read never stalls the overview."""
     if tribes["mine"] is None:
@@ -346,9 +401,11 @@ def tribe_worker():
             tid = lookup_tribe(pid)
             if tid is not None:
                 tribe_name(tid)
-            tribes["pilots"][pid] = {"tribe": str(tid) if tid is not None else None, "t": time.time()}
-        except Exception:
-            tribes["pilots"][pid] = {"tribe": None, "t": time.time() - TRIBE_TTL + 300}   # try again in 5 min
+            tribes["pilots"][pid] = {"tribe": str(tid) if tid is not None else None, "t": time.time(),
+                                     "status": "ok" if tid is not None else "none"}
+        except Exception as e:
+            tribes["pilots"][pid] = {"tribe": None, "t": time.time() - TRIBE_TTL + RETRY_S, "status": "error",
+                                     "error": str(e)[:120]}
         time.sleep(0.3)
     try:
         json.dump({"pilots": tribes["pilots"], "names": tribes["names"]}, open(TRIBE_FILE, "w", encoding="utf-8"))
@@ -358,7 +415,8 @@ def tribe_worker():
 
 
 def tribe_of(pid):
-    """Cached tribe for a pilot id, or None (and queue a lookup)."""
+    """Cached tribe for a pilot id (queues a look-up when missing or stale).
+    status: ok | pending (not looked up yet) | none (no record on chain) | error (look-up failed, retry_s)."""
     if not pid:
         return None
     pid = str(pid)
@@ -368,11 +426,16 @@ def tribe_of(pid):
     if tribes["queue"] and not tribes["busy"]:
         tribes["busy"] = True
         threading.Thread(target=tribe_worker, daemon=True).start()
-    if not c or not c.get("tribe"):
-        return None
+    if not c:
+        return {"status": "pending"}
+    st = c.get("status") or ("ok" if c.get("tribe") else "none")
+    if st == "error":
+        return {"status": "error", "retry_s": max(0, int(c["t"] + TRIBE_TTL - time.time())), "error": c.get("error")}
+    if not c.get("tribe"):
+        return {"status": "none"}
     n = tribes["names"].get(c["tribe"]) or {}
-    return {"id": c["tribe"], "name": n.get("name") or c["tribe"], "ticker": n.get("ticker") or "",
-            "mine": c["tribe"] == tribes["mine"]}
+    return {"status": "ok", "id": c["tribe"], "name": n.get("name") or c["tribe"], "ticker": n.get("ticker") or "",
+            "mine": c["tribe"] == tribes["mine"], "named": bool(n)}
 
 
 # ---------- known hostiles (KOS list) ----------
@@ -459,7 +522,11 @@ def merge_pilots(objs):
         o["pilot_id"] = sh.get("pilot_id")
         tr = tribe_of(sh.get("pilot_id"))
         if tr:
-            o["tribe"], o["tribe_ticker"], o["own_tribe"] = tr["name"], tr["ticker"], tr["mine"]
+            o["tribe_status"] = tr["status"]
+            if tr["status"] == "ok":
+                o["tribe"], o["tribe_ticker"], o["own_tribe"] = tr["name"], tr["ticker"], tr["mine"]
+            elif tr["status"] == "error":
+                o["tribe_retry"] = tr["retry_s"]
         o["empty"] = sh.get("pilot_name") is None
 
 
@@ -1290,7 +1357,8 @@ class H(BaseHTTPRequestHandler):
                 cur.append(req.get("name") or "")
             else:
                 cur = [n for n in cur if n.lower() != norm_hostile(req.get("name") or "").lower()]
-            return self._send(200, json.dumps({"hostiles": save_hostiles(cur)}))
+            saved = save_hostiles(cur)
+            return self._send(200, json.dumps({"hostiles": saved, "tribe_check": check_tribe_entries(saved)}))
         if cmd == "pair":
             if not pairing["running"]:
                 threading.Thread(target=pair, daemon=True).start()

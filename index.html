@@ -113,6 +113,10 @@
   .kpanel{border-bottom:1px solid var(--line2);background:#0c1114;padding:6px 8px;display:flex;gap:8px;align-items:flex-start}
   .kpanel .kcol{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0}
   .kpanel .kcol .lbl b{color:var(--hi);font-weight:600}
+  .tk.q{color:#d9a441} .tk.x{color:#ff8a82}
+  .kcheck{flex-basis:100%;font-size:11px;color:var(--text)}
+  .kcheck .bad{color:#ff8a82} .kcheck .ok{color:#7c7} .kcheck .sg{color:var(--accent);cursor:pointer;text-decoration:underline dotted}
+  .kpanel{flex-wrap:wrap}
   .kw{font-style:normal;font-size:10px;font-weight:400;padding:0 4px;margin-left:5px;border:1px solid}
   .kw.p{color:#ff8a82;border-color:rgba(224,68,58,.6)}
   .kw.t{color:#ffb36b;border-color:rgba(255,159,90,.6)}
@@ -160,8 +164,9 @@
       <textarea id="kedit" spellcheck="false" placeholder="Raider Joe&#10;Some Pilot"></textarea></div>
     <div class="kcol"><span class="lbl"><b>Tribes</b> · every member · name or ticker</span>
       <textarea id="kedit2" spellcheck="false" placeholder="Bad Corp&#10;BADC"></textarea></div>
+    <div class="kcheck" id="kcheck" hidden></div>
     <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
-      <span class="note">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
+      <span class="note" id="knote">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
   </div>
   <div class="tabs" id="tabs"></div>
   <div class="tools">
@@ -228,6 +233,15 @@ function shown(o){
   if (o.pilot_name) return o.pilot_name;
   if (o.empty) return (o.owner_name ? o.owner_name+"'s " : '') + (o.type_name||'ship') + ' (empty)';
   return o.name || o.type_name || '';
+}
+// Tribe ticker, or a marker saying why there is none: […] looking up, [?] no record on chain, [!] look-up failed
+function tribeMark(o){
+  if (o.tribe_ticker) return `<span class="tk">[${esc(o.tribe_ticker)}]</span>`;
+  if (o.tribe) return `<span class="tk">[${esc(o.tribe)}]</span>`;
+  if (!o.player || o.empty || !o.pilot_name) return '';
+  if (o.tribe_status==='none') return '<span class="tk q" title="No record of this pilot on the public chain, so their tribe is unknown (a very new pilot, or not written to the chain yet)">[?]</span>';
+  if (o.tribe_status==='error') return `<span class="tk x" title="Tribe look-up failed (chain or network not reachable). Trying again in ${Math.max(1,Math.round((o.tribe_retry||0)/60))} min">[!]</span>`;
+  return '<span class="tk" title="Looking up this pilot\'s tribe on the public chain…">[…]</span>';
 }
 function hostile(o){
   const g = (o.group_name||'').toLowerCase();
@@ -345,7 +359,7 @@ function render(){
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${o.tribe_ticker?`<span class="tk">[${esc(o.tribe_ticker)}]</span>`:''}${esc(shown(o))}${o.kos_why==='pilot'?'<span class="kw p">KOS pilot</span>':o.kos_why==='tribe'?`<span class="kw t">KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?'<span class="kw p">KOS pilot</span>':o.kos_why==='tribe'?`<span class="kw t">KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -511,7 +525,7 @@ function kosAlarm(list, names){
     .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${k.why==='tribe'?'tribe '+(k.ticker||'')+', ':''}${dist(k.distance)})`).join(' · ');
 }
 $('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
-$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden;
+$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true;
   if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
     $('kedit').value = all.filter(n=>!isT(n)).join('\n');
     $('kedit2').value = all.filter(isT).map(n=>n.replace(/^tribe:\s*/i,'')).join('\n'); } };
@@ -519,12 +533,28 @@ $('kclose').onclick = () => { $('kpanel').hidden = true; };
 $('ksave').onclick = async () => {
   const lines = id => $(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   const names = lines('kedit').map(n=>n.replace(/^tribe:\s*/i,'')).concat(lines('kedit2').map(n=>'tribe: '+n.replace(/^tribe:\s*/i,'')));
-  await kosCmd('hostile_set', {names}); $('kpanel').hidden = true; };
+  const r = await kosCmd('hostile_set', {names});
+  const chk = (r && r.tribe_check) || [], bad = chk.filter(c=>c.ok!==true);
+  if (!bad.length){ $('kcheck').hidden = true; $('kpanel').hidden = true; return; }
+  // keep the editor open and say which tribe lines match no tribe; a suggestion click swaps it in
+  $('kcheck').hidden = false;
+  $('kcheck').innerHTML = 'Saved, but check these tribes: ' + bad.map(c => c.ok===null
+      ? `<span class="bad">${esc(c.entry)}</span> (${esc(c.note)})`
+      : `<span class="bad">${esc(c.entry)}</span>: no tribe by that name or ticker` +
+        (c.suggest && c.suggest.length ? ' · did you mean ' + c.suggest.map(sg=>`<span class="sg" data-from="${esc(c.entry)}" data-to="${esc(sg.replace(/ \[.*\]$/,''))}">${esc(sg)}</span>`).join(', ') : '')
+    ).join(' &nbsp;|&nbsp; ');
+};
+$('kcheck').addEventListener('click', e=>{ const g = e.target.closest('.sg'); if(!g) return;
+  $('kedit2').value = $('kedit2').value.split(/\r?\n/).map(l => l.trim().toLowerCase()===g.dataset.from.toLowerCase() ? g.dataset.to : l).join('\n');
+  $('ksave').click(); });
 async function kosCmd(cmd, extra){
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd}, extra))})).json();
-    if (r.hostiles){ if (data) data.hostiles = r.hostiles; msg(`hostiles list: ${r.hostiles.length} pilot${r.hostiles.length===1?'':'s'}`,'good'); }
+    if (r.hostiles){ if (data) data.hostiles = r.hostiles;
+      const nt = r.hostiles.filter(n=>/^tribe:/i.test(n)).length;
+      msg(`hostiles list: ${r.hostiles.length-nt} pilot${r.hostiles.length-nt===1?'':'s'}, ${nt} tribe${nt===1?'':'s'}`,'good'); }
     else msg(r.message || r.code || 'not saved','bad');
+    tick(); return r;
   }catch(e){ msg('server not reachable','bad'); }
   tick();
 }
