@@ -137,7 +137,7 @@
   body.ov .win{inset:0;border-color:#2f3b44}
   body.ov .title{cursor:move;white-space:nowrap}
   body.ov #gpl{display:none}
-  .seg.chars{margin-right:8px;flex-shrink:0} .seg.chars[hidden]{display:none} .seg.chars button{padding:2px 8px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .seg.chars{margin-right:8px;flex-shrink:0} .seg.chars[hidden]{display:none} .seg.chars button.busy{color:#f0b35a} .seg.chars button{padding:2px 8px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #shipline{overflow:hidden;text-overflow:ellipsis;min-width:0}
   body.ov td{padding:1px 6px}
   .ovonly{display:none}
@@ -582,11 +582,14 @@ function kosAlarm(list, names){
 let charsKey = '';
 function drawChars(){
   const cl = (data && data.clients) || [], cur = data && data.client;
-  const key = JSON.stringify([cl, cur]);
+  // characters you're not viewing keep their Leap / Fire / Point at running: mark them and say what they're doing
+  const busyBy = Object.fromEntries(((data && data.others) || []).map(o => [o.pid, o.text]));
+  const key = JSON.stringify([cl, cur, busyBy]);
   if (key === charsKey) return;
   charsKey = key;
   $('chars').hidden = cl.length < 2;
-  $('chars').innerHTML = cl.map(c => `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}" title="${esc(c.name)} (game pid ${c.pid})">${esc(c.name)}</button>`).join('');
+  $('chars').innerHTML = cl.map(c => { const b = busyBy[c.pid];
+    return `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}${b?' busy':''}" title="${esc(c.name)}${b ? ': ' + esc(b) : ''} (game pid ${c.pid})">${b?'● ':''}${esc(c.name)}</button>`; }).join('');
 }
 $('chars').addEventListener('mousedown', e=>e.stopPropagation());
 $('chars').onclick = async e => {

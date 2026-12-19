@@ -132,12 +132,7 @@ def switch_client(pid, save=True):
     if save and c:
         with open(CHAR_FILE, "w", encoding="utf-8") as f:
             f.write(c["name"])
-    if job["running"]:
-        job["stop"] = True            # a Leap or shade run belongs to the old ship
-    if fire["on"]:
-        fire["stop"] = True
-    point["until"] = 0
-    gp.restart()
+    main_gp.restart()                 # the view follows the new client; running actions keep their own connection
     memory.clear()
     coll.update(t=0, sys=None, objects=[], reach=None, every=None)
     pilots.update(t=0, balls=frozenset(), ships=[])
@@ -179,7 +174,8 @@ ACTIONS = {"approach", "lock_target", "unlock_target", "select_target"}
 
 
 class GP:
-    def __init__(self):
+    def __init__(self, pid=None):
+        self.pid = pid            # None: follow the selected client; a pid: an action's own connection to that client
         self.lock = threading.Lock()
         self.p = None
         self.n = 0
@@ -192,7 +188,8 @@ class GP:
             raise FileNotFoundError("game_not_found")
         self.started = time.time()
         self.unpaired = False
-        self.p = subprocess.Popen([exe, "--program", PROGRAM] + pid_args() + ["mcp"], stdin=subprocess.PIPE,
+        target = ["--pid", str(self.pid)] if self.pid else pid_args()
+        self.p = subprocess.Popen([exe, "--program", PROGRAM] + target + ["mcp"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                   creationflags=NO_WINDOW)
         err = self.err = []
@@ -310,7 +307,79 @@ def plain_error(out):
     return {"code": str(reason), "message": REASONS.get(str(reason), out.get("message") or "")}
 
 
-gp = GP()
+# ---------- one connection per character for actions ----------
+# The overview reads the grid through main_gp (the selected client). Leap, Find shade, Orbit, Fire and Point at
+# each run on a connection of their own to the client they started on, so switching characters doesn't stop them.
+_tls = threading.local()
+main_gp = GP()
+action_gps = set()
+
+
+class Router:
+    """gp.call goes to the calling action's own connection, else to the selected client's."""
+    def call(self, cmd, **args):
+        return (getattr(_tls, "gp", None) or main_gp).call(cmd, **args)
+
+    def restart(self):
+        """Let go of every ghostprotocol.exe (game closed, app closing)."""
+        main_gp.restart()
+        for g in list(action_gps):
+            g.restart()
+
+
+gp = Router()
+
+
+def others_busy():
+    """What the characters you're not viewing are doing (their actions keep running): [{pid, name, text}]."""
+    names = {c["pid"]: c["name"] for c in clients()}
+    out = []
+    for pid in set(job.by) | set(fire.by):
+        if pid == client["pid"] or pid not in names:
+            continue
+        j, f = job.d(pid), fire.d(pid)
+        bits = [x for x in ((j["status"] if j["running"] else ""), (f["status"] if f["on"] else "")) if x]
+        if bits:
+            out.append({"pid": pid, "name": names[pid], "text": " · ".join(bits)})
+    return out
+
+
+def on_own_client(fn):
+    """Wrap an action so it runs on its own connection to the client selected right now."""
+    pid, name = client["pid"], client["name"]
+
+    def run(*a):
+        own = GP(pid) if pid else None
+        if own:
+            action_gps.add(own)
+        _tls.gp, _tls.pid, _tls.who = own, pid, name
+        try:
+            return fn(*a)
+        finally:
+            _tls.gp = _tls.pid = _tls.who = None
+            if own:
+                action_gps.discard(own)
+                own.restart()
+    return run
+
+
+class Slot:
+    """Per-character state (job, fire, point): an action thread sees its own character's, everything else
+    (the page, the buttons) sees the selected character's."""
+    def __init__(self, **defaults):
+        self.defaults, self.by = defaults, {}
+
+    def d(self, pid=None):
+        pid = pid or getattr(_tls, "pid", None) or client["pid"]
+        if pid not in self.by:
+            self.by[pid] = dict(self.defaults)
+        return self.by[pid]
+
+    def __getitem__(self, k): return self.d()[k]
+    def __setitem__(self, k, v): self.d()[k] = v
+    def __contains__(self, k): return k in self.d()
+    def get(self, k, default=None): return self.d().get(k, default)
+    def update(self, *a, **k): self.d().update(*a, **k)
 state = {"ok": False, "t": 0, "ship": None, "targets": None, "objects": [], "error": "starting"}
 prev = {}  # ball_id -> (distance, time)
 coll = {"t": 0, "sys": None, "objects": [], "reach": None, "every": None}
@@ -927,7 +996,7 @@ LEAP_MIN_M = 20000        # Leap only for targets farther than this; nearer ones
 BRAKE_M = 8000            # let go this far before the stop point, plus LEAD_S of travel (mine.py: brake eats ~13 km)
 LEAD_S = 4.0
 LOG = os.path.join(DATA, "overview-leap.log")
-job = {"running": False, "status": "", "stop": False}
+job = Slot(running=False, status="", stop=False)
 
 
 def jlog(msg):
@@ -1438,7 +1507,7 @@ def find_shade(ball=None):
 # ---------- Point at: a line in space from the ship to the object (no API turns the camera) ----------
 POINT_S = 10              # how long the line follows the object
 POINT_TICK = 0.7
-point = {"until": 0, "ball": None, "row": None}
+point = Slot(until=0, ball=None, row=None)
 
 
 def _point_end(me):
@@ -1479,7 +1548,7 @@ def point_at(ball):
     point.update(ball=ball, row=row, until=time.time() + POINT_S, result=None)
     if not point.get("running"):
         point["running"] = True
-        threading.Thread(target=point_loop, daemon=True).start()
+        threading.Thread(target=on_own_client(point_loop), daemon=True).start()
     for _ in range(20):                  # wait for the first draw so a refusal reaches the page
         if point.get("result") is not None or not point.get("running"):
             break
@@ -1490,7 +1559,7 @@ def point_at(ball):
 
 # ---------- Fire: keep every weapon on the active target (guns are hit-scan: aim at its centre) ----------
 FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire again as soon as they are ready
-fire = {"on": False, "status": "", "stop": False}
+fire = Slot(on=False, status="", stop=False)
 
 
 GUNS_S = 2.0              # re-read the weapons this often: a reloading or just-onlined gun rejoins
@@ -1520,8 +1589,11 @@ def fire_loop():
         if not guns:
             fire["status"] = "fire: no weapon fitted"; return
         last_ok = time.time()
+        name = "target"
         while not fire["stop"]:
-            tg = state.get("targets") or {}
+            viewed = getattr(_tls, "pid", None) == client["pid"]
+            # the overview already reads the selected client's targets; another character's are read here
+            tg = (state.get("targets") if viewed else gp.call("list_targets")) or {}
             act = tg.get("active")
             if not act:
                 fire["status"] = "fire: no active target (lock one and Make active)"; break
@@ -1533,8 +1605,9 @@ def fire_loop():
             if "direction" not in d:
                 fire["status"] = "fire: target gone"; break
             x, y, z = d["direction"]
-            name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
-                         if str(o.get("ball_id")) == str(act)), "target")
+            if viewed:
+                name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
+                             if str(o.get("ball_id")) == str(act)), name)
             waiting = {}
             for mid, g in guns.items():
                 if g["mode"] == "beam" and mid in held:
@@ -1605,7 +1678,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
-                                                   clients=clients(), client=client["pid"],
+                                                   clients=clients(), client=client["pid"], others=others_busy(),
                                                    sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
@@ -1665,7 +1738,7 @@ class H(BaseHTTPRequestHandler):
             if not (state.get("targets") or {}).get("active"):
                 return self._send(200, json.dumps({"code": "no_target", "message": "lock a target and Make active first"}))
             fire.update(on=True, stop=False, status="opening fire")
-            threading.Thread(target=fire_loop, daemon=True).start()
+            threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "point_at":
             return self._send(200, json.dumps(point_at(req.get("ball_id"))))
@@ -1675,18 +1748,18 @@ class H(BaseHTTPRequestHandler):
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
             gap = float(req.get("distance") or 0) or 5000.0
-            threading.Thread(target=orbit, args=(str(req.get("ball_id")), gap), daemon=True).start()
+            threading.Thread(target=on_own_client(orbit), args=(str(req.get("ball_id")), gap), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "shade":
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
-            threading.Thread(target=find_shade, args=(req.get("ball_id"),), daemon=True).start()
+            threading.Thread(target=on_own_client(find_shade), args=(req.get("ball_id"),), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "leap_to":
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
             gap = float(req.get("distance") or 0) or 2000.0
-            threading.Thread(target=leap_to, args=(str(req.get("ball_id")), gap), daemon=True).start()
+            threading.Thread(target=on_own_client(leap_to), args=(str(req.get("ball_id")), gap), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd not in ACTIONS:
             return self._send(400, json.dumps({"code": "not_allowed"}))

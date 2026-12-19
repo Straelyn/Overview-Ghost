@@ -72,7 +72,7 @@ Windows may warn that the exe is from an unknown publisher, because it isn't cod
 
 ## Several game clients
 
-If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
 
 ## Updates
 
