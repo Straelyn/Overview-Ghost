@@ -90,4 +90,4 @@ To build the exe yourself, install `pyinstaller` as well and run `build.ps1`. Th
 ## Credits
 
 - Arrival alarm: notification sound from [Pixabay](https://pixabay.com/) (Pixabay Content License).
-- 2+ alarm: made by the author.
+- 2+ alarm: made by Straelyn.
