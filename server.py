@@ -625,8 +625,8 @@ def sun_pos(sysid):
     return sun_cache[sysid]
 
 
-def shade_spot(ship, ball, radius):
-    """World point straight behind the hull from the sun, just outside its bounding sphere; None if unseen."""
+def shade_geom(ship, ball):
+    """The hull's centre and the unit direction pointing away from the sun; None if unseen."""
     me = ship["position"]
     d = gp.call("get_direction", ball_id=ball)
     if "direction" not in d:
@@ -636,10 +636,88 @@ def shade_spot(ship, ball, radius):
     sun = sun_pos(ship.get("solar_system_id"))
     if not sun:
         return None
-    away = [c[i] - sun[i] for i in range(3)]
-    n = math.sqrt(sum(v * v for v in away)) or 1
-    out = radius + SHADE_MARGIN
-    return [c[i] + away[i] / n * out for i in range(3)]
+    return c, _norm([c[i] - sun[i] for i in range(3)])
+
+
+def shade_spot(ship, ball, radius):
+    """World point straight behind the hull from the sun, just outside its bounding sphere; None if unseen."""
+    g = shade_geom(ship, ball)
+    if not g:
+        return None
+    c, a = g
+    return [c[i] + a[i] * (radius + SHADE_MARGIN) for i in range(3)]
+
+
+SHADE_APPROACH_M = 2500   # the Leap aims this far out from the hull on the shade side; the slow leg is short
+SHADE_CLEAR_M = 1500      # the Leap's straight line keeps at least this far off the hull
+
+
+def seg_gap(s, e, c):
+    """Closest distance from point c to the segment s-e."""
+    d = [e[i] - s[i] for i in range(3)]
+    L2 = sum(v * v for v in d) or 1
+    t = max(0.0, min(1.0, sum((c[i] - s[i]) * d[i] for i in range(3)) / L2))
+    return math.dist(c, [s[i] + d[i] * t for i in range(3)])
+
+
+def shade_approach(ship_pos, c, a, r):
+    """Where to Leap to: on the shade side, swung round toward the ship just enough that the straight line there
+    misses the hull. Tries 0..90 degrees round from the shade axis."""
+    rel = [ship_pos[i] - c[i] for i in range(3)]
+    side = [rel[i] - a[i] * sum(rel[j] * a[j] for j in range(3)) for i in range(3)]
+    if math.sqrt(sum(v * v for v in side)) < 1:
+        side = _cross(a, [0, 1, 0]) if abs(a[1]) < 0.9 else _cross(a, [1, 0, 0])
+    side = _norm(side)
+    R = r + SHADE_APPROACH_M
+    for deg in range(0, 91, 10):
+        t = math.radians(deg)
+        u = [a[i] * math.cos(t) + side[i] * math.sin(t) for i in range(3)]
+        p = [c[i] + u[i] * R for i in range(3)]
+        if seg_gap(ship_pos, p, c) >= r + SHADE_CLEAR_M:
+            return p, deg
+    return [c[i] + side[i] * R for i in range(3)], 90
+
+
+def leap_point(p):
+    """Leap in a straight line to a point (same axes as get_ship_state), letting go in time to brake there."""
+    leap = leap_module()
+    if not leap:
+        jlog("no online Leap module: flying at normal speed"); return
+    try:
+        r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=0)
+        if r.get("code"):
+            jlog("can't turn onto it: " + plain_error(r).get("message", r["code"])); return
+        t_end = time.time() + 45
+        while time.time() < t_end and not job["stop"]:
+            sh = gp.call("get_ship_state"); fwd = gp.call("get_flight_input").get("forward")
+            if fwd and "position" in sh:
+                to = _norm([p[i] - sh["position"][i] for i in range(3)])
+                if math.degrees(math.acos(max(-1, min(1, sum(fwd[i] * to[i] for i in range(3)))))) < 3:
+                    break
+            time.sleep(1)
+        if job["stop"]:
+            return
+        gp.call("stop"); time.sleep(0.3)          # end the alignment fly_to, or the Leap would cancel it anyway
+        r = gp.call("activate_module", module_id=leap)
+        if r.get("code"):
+            jlog("Leap refused: " + plain_error(r).get("message", r["code"])); return
+        last, deadline = 1e30, time.time() + 120
+        while time.time() < deadline and not job["stop"]:
+            sh = gp.call("get_ship_state")
+            d, v = math.dist(sh["position"], p), sh.get("speed") or 0
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s")
+            if d < BRAKE_M + v * LEAD_S or d > last + 200:
+                break
+            last = d
+            if (sh.get("max_speed") or 0) < 500:
+                gp.call("activate_module", module_id=leap)
+    finally:
+        gp.call("deactivate_module", module_id=leap)
+        gp.call("stop")
+        for _ in range(25):
+            if (gp.call("get_ship_state").get("speed") or 0) < 100:
+                break
+            time.sleep(1)
 
 
 def find_shade(ball=None):
@@ -677,9 +755,10 @@ def find_shade(ball=None):
         dd, o, p, _ = best
         name = o.get("name") or o.get("type_name") or "hull"
         if dd > LEAP_MIN_M:
-            jlog(f"shade: Leaping to {name} ({dd/1000:.0f} km)")
-            leap_to(str(o["ball_id"]), (o.get("radius") or 0) + 3000)
-            job["running"] = True
+            c, a = shade_geom(ship, str(o["ball_id"]))
+            ap, deg = shade_approach(ship["position"], c, a, o.get("radius") or SHADE_MIN_R)
+            jlog(f"shade: Leaping to the shade side of {name} ({dd/1000:.0f} km" + (f", {deg} deg round it)" if deg else ")"))
+            leap_point(ap)
             if job["stop"]:
                 return
             ship = gp.call("get_ship_state")
@@ -702,7 +781,7 @@ def find_shade(ball=None):
         e0, e1 = t0.get("external"), t1.get("external")
         end = fi.get("last_end") or "done"
         if e0 is not None and e1 is not None:
-            verdict = "in shade" if e1 < e0 - 1 else "no cooler here"
+            verdict = "in shade" if e1 < e0 - 1 else ("already in shade" if e1 < 50 else "no cooler here")
             jlog(f"shade: {end} behind {name}: outside {e0:.0f} K -> {e1:.0f} K ({verdict})")
         else:
             jlog(f"shade: {end} behind {name}")
