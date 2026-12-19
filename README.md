@@ -12,6 +12,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
 - **Point at** (right-click menu) draws an orange line in space from your ship to the object for 10 seconds, following it if it moves, so you can find it with the camera (no API turns the camera). It needs the game's "Let programs draw debug lines" setting under External Programs, and the `ui` permission (press Pair with game once).
+- The first time the exe runs it puts an **OVERVIEW GHOST** shortcut on your desktop. Delete it if you don't want it; it won't come back.
 - Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
 - Player ships stay listed after a d-scan resolves them. When one drops back to a signature blob, its row stays, tagged **on sig**, on the matching blob, or **last seen** with its last known distance. It stays up to 10 minutes after it was last placed. Right-click a signature to d-scan it with a 5° cone.
 - Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.

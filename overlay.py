@@ -7,7 +7,7 @@ Mouse pass-through: the window only takes the mouse once the cursor has rested o
 across it while looking around in the game never gets caught; the Click-through button or Ctrl+Alt+O makes it
 ignore the mouse entirely (rest on its badge to turn that off).
 """
-import json, os, socket, threading, ctypes, time
+import json, os, socket, threading, ctypes, time, sys, subprocess
 import ctypes.wintypes as wt
 import webview
 import server
@@ -169,10 +169,42 @@ class Api:
         return through["manual"]
 
 
+SHORTCUT_NOTE = os.path.join(server.DATA, "desktop-shortcut.json")
+
+
+def desktop_shortcut():
+    """First run of the exe: put OVERVIEW GHOST on the desktop. Only once: if the player deletes it, it stays gone.
+    If the exe moved since, an existing shortcut is pointed at the new place."""
+    if not getattr(sys, "frozen", False):
+        return
+    exe = sys.executable
+    try:
+        note = json.load(open(SHORTCUT_NOTE))
+    except Exception:
+        note = {}
+    lnk = note.get("lnk")
+    if note.get("done") and (note.get("target") == exe or not (lnk and os.path.exists(lnk))):
+        return
+    ps = ("$d=[Environment]::GetFolderPath('Desktop');$p=Join-Path $d 'OVERVIEW GHOST.lnk';"
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
+          "$s.TargetPath=$env:GO_EXE;$s.WorkingDirectory=(Split-Path $env:GO_EXE);$s.IconLocation=$env:GO_EXE+',0';"
+          "$s.Description='OVERVIEW//GHOST overview overlay';$s.Save();Write-Output $p")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                             env=dict(os.environ, GO_EXE=exe), capture_output=True, text=True, timeout=30,
+                             creationflags=0x08000000).stdout.strip()
+        if out:
+            json.dump({"done": True, "target": exe, "lnk": out}, open(SHORTCUT_NOTE, "w"))
+    except Exception:
+        pass
+
+
 def port_busy():
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", server.PORT)) == 0
 
+
+threading.Thread(target=desktop_shortcut, daemon=True).start()
 
 if not port_busy():
     threading.Thread(target=server.poll, daemon=True).start()
