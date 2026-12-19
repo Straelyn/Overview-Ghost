@@ -343,7 +343,7 @@ function render(){
   ctx = {objs, locked, locking, active, denied, jobOn};
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
-    bt.title = denied[a] ? 'Not allowed yet: press Pair with game (needs the combat permission)' : '';
+    bt.title = denied[a] ? 'Not allowed yet: press Pair with game and click Allow in the game' : '';
     bt.classList.toggle('nope', !!denied[a]);
     bt.disabled = !canDo(a, selected);
   });
@@ -356,6 +356,7 @@ function canDo(a, b){
   if (a==='shade' && !b) return !ctx.jobOn;
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
   if (a==='dscan') return !!o.ghost && o.scan_id!=null;
+  if (a==='point_at') return true;
   if (o.ghost) return false;
   const isL = ctx.locked.has(b);
   switch(a){
@@ -387,6 +388,7 @@ async function doAct(a, b, distance){
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
     if (r.code) msg(r.message || r.code,'bad');
+    else if (a==='point_at') msg('pointing at it: follow the orange line','good');
     else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
     else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');
     $('msg').title = r.code ? r.code+': '+(r.message||'') : '';
@@ -405,6 +407,7 @@ $('rows').addEventListener('contextmenu', e=>{
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
+    it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');

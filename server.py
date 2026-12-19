@@ -16,7 +16,7 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Gh
 os.makedirs(DATA, exist_ok=True)
 # The name this app pairs under in the game (Settings > GHOST PROTOCOL lists it).
 PROGRAM = os.environ.get("GHOST_OVERVIEW_PROGRAM") or "ghost-overview"
-SCOPES = "observe,nav,combat,ship"   # read the grid; fly (approach, orbit); lock; Leap module
+SCOPES = "observe,nav,combat,ship,ui"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # no console window flashing up for ghostprotocol.exe
 
 
@@ -173,6 +173,7 @@ class GP:
 
 
 REASONS = {
+    "debug_lines_off": "turn on \"Let programs draw debug lines\" in the game's External Programs settings",
     "DeniedTargetInvulnerable": "the game won't lock it: target is invulnerable",
     "no_autohelm": "Approach needs an auto-approach module fitted and online",
     "not_approachable": "this can't be approached",
@@ -213,8 +214,9 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        perm["denied"] = {c["name"]: c.get("message", "") for c in cmds
-                          if c.get("name") in ACTIONS and c.get("reason") == "scope_denied"}
+        alias = {"draw_line": "point_at"}       # page action named after the game command it needs
+        perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
+                          if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
 
 
@@ -939,6 +941,59 @@ def find_shade(ball=None):
         job["running"] = False
 
 
+# ---------- Point at: a line in space from the ship to the object (no API turns the camera) ----------
+POINT_S = 10              # how long the line follows the object
+POINT_TICK = 0.7
+point = {"until": 0, "ball": None, "row": None}
+
+
+def _point_end(me):
+    """World point of the object: by ball id when the game can see it, else from the row's bearing (signatures)."""
+    b = point["ball"]
+    if b and not str(b).startswith("sig:"):
+        d = gp.call("get_direction", ball_id=str(b))
+        if "direction" in d:
+            cd = d.get("centre_distance") or d.get("distance") or 0
+            return [me[i] + d["direction"][i] * cd for i in range(3)]
+    o = point["row"] or {}
+    if o.get("azimuth") is not None and o.get("distance") is not None:
+        u = world_dir(o["azimuth"], o["elevation"])
+        return [me[i] + u[i] * o["distance"] for i in range(3)]
+    return None
+
+
+def point_loop():
+    first = True
+    while time.time() < point["until"]:
+        sh = gp.call("get_ship_state")
+        me = sh.get("position")
+        end = _point_end(me) if me else None
+        if end:
+            r = gp.call("draw_line", x1=me[0], y1=me[1], z1=me[2], x2=end[0], y2=end[1], z2=end[2],
+                        color="#ffb43aff", width=3.0, seconds=POINT_TICK * 2, key="overview-point")
+            if first:
+                point["result"] = r
+                first = False
+            if r.get("code"):
+                break
+        time.sleep(POINT_TICK)
+    point["running"] = False
+
+
+def point_at(ball):
+    row = next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
+    point.update(ball=ball, row=row, until=time.time() + POINT_S, result=None)
+    if not point.get("running"):
+        point["running"] = True
+        threading.Thread(target=point_loop, daemon=True).start()
+    for _ in range(20):                  # wait for the first draw so a refusal reaches the page
+        if point.get("result") is not None or not point.get("running"):
+            break
+        time.sleep(0.1)
+    r = point.get("result") or {}
+    return r if r.get("code") else {"note": f"pointing for {POINT_S} s"}
+
+
 def stop_travel():
     job["stop"] = True
     leap = leap_module()
@@ -991,6 +1046,8 @@ class H(BaseHTTPRequestHandler):
             if req.get("scan_id") is not None:
                 args["scan_id"] = req["scan_id"]
             return self._send(200, json.dumps(gp.call("directional_scan", **args)))
+        if cmd == "point_at":
+            return self._send(200, json.dumps(point_at(req.get("ball_id"))))
         if cmd == "stop_travel":
             return self._send(200, json.dumps(stop_travel()))
         if cmd == "orbit":

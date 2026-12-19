@@ -11,6 +11,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
+- **Point at** (right-click menu) draws an orange line in space from your ship to the object for 10 seconds, following it if it moves, so you can find it with the camera (no API turns the camera). It needs the game's "Let programs draw debug lines" setting under External Programs, and the `ui` permission (press Pair with game once).
 - Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
 - Player ships stay listed after a d-scan resolves them. When one drops back to a signature blob, its row stays, tagged **on sig**, on the matching blob, or **last seen** with its last known distance. It stays up to 10 minutes after it was last placed. Right-click a signature to d-scan it with a 5° cone.
 - Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
@@ -46,9 +47,10 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 | observe | Reading the grid, your targets and your ship |
 | nav | Approach, Orbit, Stop, flying the last stretch |
 | combat | Lock, Unlock, Make active |
-| ship | Turning the Leap module on and off |
+| ship | Turning the Leap module on and off, d-scans |
+| ui | Point at: drawing the line in space |
 
-The app reads the game every 2 seconds, plus collision hulls every 6 seconds, so it stays light on the client.
+The app reads the game every 2 seconds and checks collision hulls less often, scanning a smaller area in heavy sites where that scan is slow, so it stays light on the client. It closes when the game closes.
 
 Windows may warn that the exe is from an unknown publisher, because it isn't code-signed. If you'd rather not run it, use the Python source below.
 
