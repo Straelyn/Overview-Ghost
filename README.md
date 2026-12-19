@@ -24,6 +24,8 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
 | Stop | Ends a Leap or an Orbit and stops the ship |
 
+The window never catches your mouse while you look around in the game. A drag that starts outside the window passes straight through it to the game until you let go. Press **Ctrl+Alt+O** to make the whole window click-through, for example while flying. A **CLICK-THROUGH** badge shows in the title bar, and the same keys turn it off.
+
 The title bar sets how see-through the window is (100 / 90 / 75 / 60%). Drag the title bar to move the window and the bottom-right corner to resize it. It remembers where you left it.
 
 ## Getting started

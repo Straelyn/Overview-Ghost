@@ -77,6 +77,7 @@
   .foot{flex-wrap:wrap}
   .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
   .msg.run{color:var(--accent)}
+  .thru{font-size:10px;letter-spacing:.06em;color:#fff;background:rgba(217,164,65,.35);border:1px solid var(--accent);padding:1px 6px;margin-right:6px}
   tr.ghost td{color:#9aa6ad}
   tr.ghost td.nm{font-style:italic}
   .gt{font-style:normal;font-size:10px;color:var(--accent);border:1px solid rgba(217,164,65,.45);padding:0 4px;margin-left:4px}
@@ -123,6 +124,7 @@
     <button class="btn pairb" id="pairb" hidden>Pair with game</button>
     <span class="ovonly" style="gap:2px;align-items:center;margin-left:8px">
       <div class="seg" id="alpha"></div>
+      <span class="thru" id="thru" hidden>CLICK-THROUGH · Ctrl+Alt+O</span>
       <button class="wbtn" id="wmin" title="Minimize">&#8211;</button>
       <button class="wbtn x" id="wclose" title="Close">&#10005;</button>
     </span>
@@ -436,6 +438,7 @@ if (new URLSearchParams(location.search).has('overlay')){
   $('wmin').onclick = () => api() && api().minimize();
   $('wclose').onclick = () => api() && api().close();
   for (const el of [$('alpha'),$('wmin'),$('wclose')]) el.addEventListener('mousedown', e=>e.stopPropagation());
+  window.setThrough = on => { $('thru').hidden = !on; };
   window.addEventListener('pywebviewready', async () => drawAlpha(await api().get_opacity()));
   // resize grip
   $('grip').onmousedown = async e => {
