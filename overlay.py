@@ -146,9 +146,14 @@ win = webview.create_window("OVERVIEW//GHOST", f"http://127.0.0.1:{server.PORT}/
                             js_api=Api(), x=geom["x"], y=geom["y"], width=geom["w"], height=geom["h"],
                             frameless=True, easy_drag=False, on_top=True, resizable=True,
                             background_color="#0e1215", min_size=(360, 200))
-win.events.shown += lambda: set_alpha(geom["alpha"])
-threading.Thread(target=mouse_watch, daemon=True).start()
-threading.Thread(target=hotkey_watch, daemon=True).start()
+def on_shown():
+    set_alpha(geom["alpha"])
+    # the watchers touch the window, so they start once it exists (started earlier, the window could stay hidden)
+    threading.Thread(target=mouse_watch, daemon=True).start()
+    threading.Thread(target=hotkey_watch, daemon=True).start()
+
+
+win.events.shown += on_shown
 win.events.moved += lambda *a: save()
 win.events.resized += lambda *a: save()
 win.events.closing += lambda: save()
