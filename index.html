@@ -75,6 +75,7 @@
   .btn.nope{text-decoration:line-through}
   .pairb{margin-left:8px;padding:2px 10px;border-color:var(--accent);color:var(--hi);text-transform:none;letter-spacing:0}
   .foot{flex-wrap:wrap}
+  .btn.fireb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.55)}
   .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
   .msg.run{color:var(--accent)}
   .thrub{padding:1px 8px;font-size:11px;margin-right:6px;text-transform:none;letter-spacing:0}
@@ -148,6 +149,7 @@
     <button class="btn" data-a="lock_target">Lock</button>
     <button class="btn" data-a="unlock_target">Unlock</button>
     <button class="btn" data-a="select_target">Make active</button>
+    <button class="btn fireb" data-a="fire" title="Keep every weapon firing at the active target until it dies, or press again">Fire</button>
     <button class="btn" data-a="approach">Approach</button>
     <button class="btn" data-a="orbit">Orbit</button>
     <div class="seg" id="orbd"></div>
@@ -247,7 +249,7 @@ const COLS = [
 const ui = JSON.parse(localStorage.getItem('gp-overview') || '{}');
 ui.tab ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
 const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
-let data = null, selected = null, busy = false, lastJob = '';
+let data = null, selected = null, busy = false, lastJob = '', lastFire = '';
 
 function seg(el, list, key, after){
   el.innerHTML = list.map((x,i)=>`<button data-i="${i}" class="${ui[key]===i?'on':''}">${x[0]}</button>`).join('');
@@ -338,9 +340,12 @@ function render(){
   const job = (data && data.job) || {}, jobOn = !!job.running;
   document.querySelector('.stopb').classList.toggle('live', jobOn);
   if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
+  const fr = (data && data.fire) || {}, fireOn = !!fr.on;
+  const fb = document.querySelector('.fireb'); fb.classList.toggle('live', fireOn); fb.textContent = fireOn ? 'Cease fire' : 'Fire';
+  if (fr.status && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
-  ctx = {objs, locked, locking, active, denied, jobOn};
+  ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
     bt.title = denied[a] ? 'Not allowed yet: press Pair with game and click Allow in the game' : '';
@@ -353,6 +358,7 @@ let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{},
 function canDo(a, b){
   if (busy) return false;
   if (a==='stop_travel') return true;
+  if (a==='fire') return ctx.fireOn || !!ctx.active;
   if (a==='shade' && !b) return !ctx.jobOn;
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
   if (a==='dscan') return !!o.ghost && o.scan_id!=null;
@@ -373,7 +379,7 @@ function canDo(a, b){
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a;
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
@@ -388,6 +394,7 @@ async function doAct(a, b, distance){
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
     if (r.code) msg(r.message || r.code,'bad');
+    else if (a==='fire') msg(r.note || 'opening fire','bad');
     else if (a==='point_at') msg('pointing at it: follow the orange line','good');
     else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
     else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');

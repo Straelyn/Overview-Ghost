@@ -994,6 +994,72 @@ def point_at(ball):
     return r if r.get("code") else {"note": f"pointing for {POINT_S} s"}
 
 
+# ---------- Fire: keep every weapon on the active target (guns are hit-scan: aim at its centre) ----------
+FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire again as soon as they are ready
+fire = {"on": False, "status": "", "stop": False}
+
+
+def weapons():
+    """Fitted modules that fire with fire_weapon: (module id, name, fire_mode single|beam)."""
+    out = []
+    for m in gp.call("list_abilities").get("modules") or []:
+        if not m.get("online"):
+            continue
+        if any("fire_weapon" in (a.get("commands") or []) for a in m.get("abilities") or []):
+            out.append((m["module_id"], m.get("name") or "weapon", m.get("fire_mode") or "single"))
+    return out
+
+
+def fire_loop():
+    held = set()                                  # beams we are holding
+    try:
+        guns = weapons()
+        if not guns:
+            fire["status"] = "fire: no online weapon fitted"; return
+        dead = {}                                 # module id -> why it dropped out (empty, offline...)
+        shots = 0
+        while not fire["stop"]:
+            tg = state.get("targets") or {}
+            act = tg.get("active")
+            if not act:
+                fire["status"] = "fire: no active target (lock one and Make active)"; break
+            d = gp.call("get_direction", ball_id=str(act))
+            if "direction" not in d:
+                fire["status"] = "fire: target gone"; break
+            x, y, z = d["direction"]
+            name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
+                         if str(o.get("ball_id")) == str(act)), "target")
+            for mid, mname, mode in guns:
+                if mid in dead:
+                    continue
+                if mode == "beam" and mid in held:
+                    r = gp.call("aim_weapon", module_id=mid, x=x, y=y, z=z)
+                    if r.get("code") == "not_firing":
+                        held.discard(mid)
+                    continue
+                r = gp.call("fire_weapon", module_id=mid, x=x, y=y, z=z)
+                code = r.get("code")
+                if not code:
+                    shots += 1
+                    if mode == "beam":
+                        held.add(mid)
+                elif code in ("empty", "offline", "not_a_weapon", "unknown_module"):
+                    dead[mid] = f"{mname}: {plain_error(r).get('message', code)}"
+            if len(dead) == len(guns):
+                fire["status"] = "fire stopped: " + "; ".join(dead.values()); break
+            fire["status"] = f"firing at {name} ({d.get('distance', 0)/1000:,.1f} km)" + \
+                             (f" · {'; '.join(dead.values())}" if dead else "")
+            time.sleep(FIRE_TICK)
+    except Exception as e:
+        fire["status"] = f"fire stopped on error: {e}"
+    finally:
+        for mid in held:
+            gp.call("stop_weapon", module_id=mid)
+        if fire["stop"]:
+            fire["status"] = "ceased fire"
+        fire.update(on=False, stop=False)
+
+
 def stop_travel():
     job["stop"] = True
     leap = leap_module()
@@ -1019,6 +1085,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/state"):
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
+                                                   fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM)))
         if self.path.split("?")[0] in ("/", "/index.html"):
             with open(os.path.join(RES, "index.html"), "rb") as f:
@@ -1046,6 +1113,15 @@ class H(BaseHTTPRequestHandler):
             if req.get("scan_id") is not None:
                 args["scan_id"] = req["scan_id"]
             return self._send(200, json.dumps(gp.call("directional_scan", **args)))
+        if cmd == "fire":
+            if fire["on"]:
+                fire["stop"] = True
+                return self._send(200, json.dumps({"note": "ceasing fire"}))
+            if not (state.get("targets") or {}).get("active"):
+                return self._send(200, json.dumps({"code": "no_target", "message": "lock a target and Make active first"}))
+            fire.update(on=True, stop=False, status="opening fire")
+            threading.Thread(target=fire_loop, daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
         if cmd == "point_at":
             return self._send(200, json.dumps(point_at(req.get("ball_id"))))
         if cmd == "stop_travel":

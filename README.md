@@ -11,6 +11,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
+- **Fire** keeps every weapon firing at your active target (lock it, Make active, press Fire) until it dies or you press **Cease fire**. Guns are hit-scan, so it aims at the target's centre; beams are held and follow the target. Switching the active target switches the guns.
 - **Point at** (right-click menu) draws an orange line in space from your ship to the object for 10 seconds, following it if it moves, so you can find it with the camera (no API turns the camera). It needs the game's "Let programs draw debug lines" setting under External Programs, and the `ui` permission (press Pair with game once).
 - The first time the exe runs it puts an **OVERVIEW GHOST** shortcut on your desktop. Delete it if you don't want it; it won't come back.
 - Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
@@ -47,7 +48,7 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 |---|---|
 | observe | Reading the grid, your targets and your ship |
 | nav | Approach, Orbit, Stop, flying the last stretch |
-| combat | Lock, Unlock, Make active |
+| combat | Lock, Unlock, Make active, Fire |
 | ship | Turning the Leap module on and off, d-scans |
 | ui | Point at: drawing the line in space |
 
