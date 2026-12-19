@@ -260,8 +260,8 @@ def is_invisible(c):
 # ---------- pilot tribes, from public data ----------
 # The game withholds another player's tribe, but Cycle 8 keeps every pilot on the public Sui chain: the Character
 # entity's id is derived from the in-game pilot id, and its identity component holds tribe_id. CCP's public World API
-# names the tribe. Verified 2026-12-19: Straelyn -> 98000806 -> The Saints [SAINT], same as get_tribe in game.
-# Chain ids: CCP's live world-contracts deployment (release 1.1.31, Sui testnet); see saints-look-v2/c8-config.js.
+# names the tribe. Verified 2026-12-19 against get_tribe in game.
+# Chain ids: CCP's live world-contracts deployment (release 1.1.31, Sui testnet).
 C8_REGISTRY = "0x38c29224449f6ddac6ea6c0d0680ebb318c4c373daeb25d6847e9c366f0e2ac8"
 C8_CORE = "0x69391a9f041505d76bca1377f013a71c3330512925a2ba8b66585cd459a63c68"
 C8_TENANT = "stillness"
@@ -539,16 +539,87 @@ def set_sound(kind, name, b64):
     return {"sounds": sounds()}
 
 
+# ---------- shared list: a text file at a URL (the tribe's Discord sync, a GitHub file...), read every 5 min ----------
+SHARED_URL_FILE = os.path.join(DATA, "hostiles-url.txt")
+SHARED_S = 300
+SHARED_MAX = 256 * 1024
+shared = {"url": "", "names": [], "keys": frozenset(), "t": 0, "status": "", "thread": False, "wake": threading.Event()}
+
+
+def fetch_shared():
+    url = shared["url"]
+    if not url:
+        shared.update(names=[], keys=frozenset(), status="", t=0); return
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OverviewGhost", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read(SHARED_MAX + 1)
+        if len(raw) > SHARED_MAX:
+            raise ValueError("file too big (over 256 KB)")
+        names, seen = [], set()
+        for line in raw.decode("utf-8", "replace").splitlines():
+            n = norm_hostile(line)
+            if n and n.lower() not in seen:
+                seen.add(n.lower()); names.append(n)
+        shared.update(names=names, keys=frozenset(seen), t=time.time(), status="ok")
+    except Exception as e:
+        shared["status"] = f"could not read it: {getattr(e, 'reason', None) or e}"   # keep the last good list
+
+
+def shared_loop():
+    while True:
+        fetch_shared()
+        shared["wake"].wait(SHARED_S)
+        shared["wake"].clear()
+
+
+def start_shared():
+    if shared["thread"]:
+        return
+    try:
+        shared["url"] = open(SHARED_URL_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        pass
+    shared["thread"] = True
+    threading.Thread(target=shared_loop, daemon=True).start()
+
+
+def set_shared_url(url):
+    url = (url or "").strip()
+    if url and not url.lower().startswith(("https://", "http://")):
+        return {"code": "bad_url", "message": "the shared list URL must start with https://"}
+    with open(SHARED_URL_FILE, "w", encoding="utf-8") as f:
+        f.write(url)
+    shared["url"] = url
+    start_shared()
+    fetch_shared()
+    return {"shared": shared_info()}
+
+
+def shared_info():
+    nt = sum(1 for n in shared["names"] if n.lower().startswith("tribe:"))
+    return {"url": shared["url"], "pilots": len(shared["names"]) - nt, "tribes": nt, "status": shared["status"],
+            "age_s": int(time.time() - shared["t"]) if shared["t"] else None}
+
+
 def flag_hostiles(objs):
     load_hostiles()
+    start_shared()
     on_grid = []
-    tkeys = {k[6:].strip() for k in hostiles["keys"] if k.startswith("tribe:")}
+    keys = hostiles["keys"] | shared["keys"]
+    tkeys = {k[6:].strip() for k in keys if k.startswith("tribe:")}
+    own_t = {k[6:].strip() for k in hostiles["keys"] if k.startswith("tribe:")}
     for o in objs:
         pn = o.get("pilot_name")
-        by_name = bool(pn) and pn.lower() in hostiles["keys"]
+        by_name = bool(pn) and pn.lower() in keys
         by_tribe = bool(o.get("tribe")) and (o["tribe"].lower() in tkeys or (o.get("tribe_ticker") or "").lower() in tkeys)
         o["kos"] = by_name or by_tribe
         o["kos_why"] = "pilot" if by_name else ("tribe" if by_tribe else None)
+        # only on the shared list: the right-click menu can't remove it (edit the Discord pin instead)
+        if by_name:
+            o["kos_shared"] = pn.lower() not in hostiles["keys"]
+        elif by_tribe:
+            o["kos_shared"] = not (o["tribe"].lower() in own_t or (o.get("tribe_ticker") or "").lower() in own_t)
         if o["kos"] and not o.get("ghost"):
             on_grid.append({"name": pn, "ball_id": str(o.get("ball_id")), "distance": o.get("distance"),
                             "ticker": o.get("tribe_ticker") or "", "why": o["kos_why"]})
@@ -1417,7 +1488,7 @@ class H(BaseHTTPRequestHandler):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
-                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"],
+                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(),
                                                    sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
@@ -1440,6 +1511,8 @@ class H(BaseHTTPRequestHandler):
         cmd = req.get("cmd")
         if cmd == "sound_set":
             return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
+        if cmd == "hostile_url":
+            return self._send(200, json.dumps(set_shared_url(req.get("url"))))
         if cmd in ("hostile_add", "hostile_remove", "hostile_set"):
             load_hostiles(); cur = list(hostiles["names"])
             if cmd == "hostile_set":

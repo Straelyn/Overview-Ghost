@@ -4,3 +4,7 @@ __pycache__/
 *.spec
 *.log
 overlay-window.json
+
+# discord-sync: wrangler cache (account id) and the local config with your own ids
+discord-sync/.wrangler/
+discord-sync/wrangler.local.toml

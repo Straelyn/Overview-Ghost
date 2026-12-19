@@ -125,6 +125,10 @@
   .kw.t{color:#ffb36b;border-color:rgba(255,159,90,.6)}
   .kpanel textarea{flex:1;min-height:90px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);font:inherit;padding:4px 6px;resize:vertical}
   .kpanel .kc{display:flex;flex-direction:column;gap:4px}
+  .kurl{flex-basis:100%;display:flex;align-items:center;gap:6px;font-size:11px}
+  .kurl input{flex:1;min-width:120px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;font:inherit}
+  .kurl .lbl b{color:var(--hi);font-weight:600} .kurl .ks{color:var(--dim)} .kurl .ks.bad{color:#ff8a82} .kurl .ks.ok{color:#7c7}
+  .kw.s{opacity:.85;font-style:italic}
   .kpanel .note{color:var(--dim);font-size:10px;max-width:180px}
   .banner{padding:30px;text-align:center;color:var(--dim)}
   svg{display:block}
@@ -167,6 +171,10 @@
       <textarea id="kedit" spellcheck="false" placeholder="Raider Joe&#10;Some Pilot"></textarea></div>
     <div class="kcol"><span class="lbl"><b>Tribes</b> · every member · name or ticker</span>
       <textarea id="kedit2" spellcheck="false" placeholder="Bad Corp&#10;BADC"></textarea></div>
+    <div class="kurl"><span class="lbl"><b>Shared list URL</b></span>
+      <input id="kurl" spellcheck="false" placeholder="https://…/enemies.txt  (your tribe's Discord sync or any text file)">
+      <button class="btn thrub" id="kurlb" title="Use this list (read again every 5 minutes); empty it to stop">Use</button>
+      <span class="ks" id="kurls"></span></div>
     <div class="kcheck" id="kcheck" hidden></div>
     <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
       <span class="lbl">Alarm volume</span><div class="seg" id="kvol"></div>
@@ -366,7 +374,7 @@ function render(){
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?'<span class="kw p">KOS pilot</span>':o.kos_why==='tribe'?`<span class="kw t">KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -392,6 +400,7 @@ function render(){
     ` · <em>${(T.locked||[]).length}</em> locked${tby.size?` · <span style="color:var(--warn)">${tby.size} targeting you</span>`:''}` : '';
 
   kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
+  if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
   const sel = objs.find(o=>String(o.ball_id)===selected);
   const denied = (data && data.denied) || {};
   const job = (data && data.job) || {}, jobOn = !!job.running;
@@ -474,8 +483,8 @@ $('rows').addEventListener('contextmenu', e=>{
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
-    (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? `<button class="mi" data-k="del">Remove from hostiles</button>` : `<button class="mi" data-k="add">Mark hostile</button>`)+
-      (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
+    (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
+      (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
@@ -567,8 +576,27 @@ $('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
 $('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true; drawOwn();
   if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
     $('kedit').value = all.filter(n=>!isT(n)).join('\n');
-    $('kedit2').value = all.filter(isT).map(n=>n.replace(/^tribe:\s*/i,'')).join('\n'); } };
+    $('kedit2').value = all.filter(isT).map(n=>n.replace(/^tribe:\s*/i,'')).join('\n');
+    $('kurl').value = (data && data.shared && data.shared.url) || ''; drawShared(); } };
 $('kclose').onclick = () => { $('kpanel').hidden = true; };
+function sharedText(sh){
+  if (!sh || !sh.url) return ['', ''];
+  if (sh.status && sh.status!=='ok') return [sh.status + (sh.pilots+sh.tribes ? ` (keeping the last ${sh.pilots+sh.tribes})` : ''), 'bad'];
+  if (!sh.status) return ['reading…', ''];
+  const ago = sh.age_s==null ? '' : sh.age_s<90 ? ' · read just now' : ` · read ${Math.round(sh.age_s/60)} min ago`;
+  return [`${sh.pilots} pilot${sh.pilots===1?'':'s'}, ${sh.tribes} tribe${sh.tribes===1?'':'s'}${ago}`, 'ok'];
+}
+function drawShared(){ const sh = data && data.shared, [t, c] = sharedText(sh);
+  $('kurls').textContent = t; $('kurls').className = 'ks ' + c; }
+$('kurlb').onclick = async () => {
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'hostile_url', url:$('kurl').value})})).json();
+    if (r.shared){ if (data) data.shared = r.shared; drawShared();
+      msg(r.shared.url ? 'shared list: '+sharedText(r.shared)[0] : 'shared list off', r.shared.status==='ok'||!r.shared.url ? 'good' : 'bad'); }
+    else msg(r.message || r.code || 'not saved','bad');
+  }catch(e){ msg('server not reachable','bad'); }
+};
+$('kurl').addEventListener('keydown', e=>{ if (e.key==='Enter') $('kurlb').click(); });
 $('ksave').onclick = async () => {
   const lines = id => $(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   const names = lines('kedit').map(n=>n.replace(/^tribe:\s*/i,'')).concat(lines('kedit2').map(n=>'tribe: '+n.replace(/^tribe:\s*/i,'')));
