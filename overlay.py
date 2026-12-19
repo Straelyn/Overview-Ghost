@@ -20,6 +20,21 @@ except Exception:
     pass
 
 user32 = ctypes.windll.user32
+
+
+def on_screen(g):
+    """Pull a saved spot back onto the visible desktop (a minimized window sits at -32000 and used to get saved there,
+    so the next launch opened off-screen: in the taskbar but never visible)."""
+    SM_XV, SM_YV, SM_CXV, SM_CYV = 76, 77, 78, 79
+    vx, vy = user32.GetSystemMetrics(SM_XV), user32.GetSystemMetrics(SM_YV)
+    vw, vh = user32.GetSystemMetrics(SM_CXV) or 1920, user32.GetSystemMetrics(SM_CYV) or 1080
+    g["w"] = int(min(max(360, g["w"]), vw)); g["h"] = int(min(max(200, g["h"]), vh))
+    # the title bar must be reachable: at least 120 px of it inside the desktop
+    if not (vx - g["w"] + 120 <= g["x"] <= vx + vw - 120 and vy <= g["y"] <= vy + vh - 40):
+        g["x"], g["y"] = vx + 40, vy + 120
+    return g
+
+
 GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x80000, 0x2
 
 
@@ -126,6 +141,9 @@ def hotkey_watch():
 
 def save():
     try:
+        h = hwnd()
+        if h and (user32.IsIconic(h) or win.x <= -10000 or win.y <= -10000):
+            return      # minimized: keep the last real spot
         geom.update(x=win.x, y=win.y, w=win.width, h=win.height)
         json.dump(geom, open(GEOM, "w"))
     except Exception:
@@ -211,6 +229,7 @@ if not port_busy():
     threading.Thread(target=lambda: server.ThreadingHTTPServer(("127.0.0.1", server.PORT), server.H).serve_forever(),
                      daemon=True).start()
 
+on_screen(geom)
 win = webview.create_window("OVERVIEW//GHOST", f"http://127.0.0.1:{server.PORT}/?overlay=1",
                             js_api=Api(), x=geom["x"], y=geom["y"], width=geom["w"], height=geom["h"],
                             frameless=True, easy_drag=False, on_top=True, resizable=True,
@@ -235,6 +254,11 @@ def game_watch():
 
 def on_shown():
     set_alpha(geom["alpha"])
+    h = hwnd()
+    if h:   # make sure it comes up restored, on top and in front
+        user32.ShowWindow(h, 9)     # SW_RESTORE
+        user32.SetWindowPos(h, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)   # TOPMOST, NOSIZE|NOMOVE|SHOWWINDOW
+        user32.SetForegroundWindow(h)
     # the watchers touch the window, so they start once it exists (started earlier, the window could stay hidden)
     threading.Thread(target=mouse_watch, daemon=True).start()
     threading.Thread(target=hotkey_watch, daemon=True).start()
