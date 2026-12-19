@@ -35,7 +35,7 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 
 Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. **Ack** stops the blinking until someone new shows up, and a pilot who leaves and comes back sets it off again. The **Hostiles** tab lists only them.
 
-**Your own alarm sounds:** put a file called `alarm-arrival.mp3` (played when a hostile comes on grid) and/or `alarm-swarm.mp3` (played when a second hostile shows up, so 2 or more on grid at once) in `%LOCALAPPDATA%\GhostOverview`. `.m4a`, `.wav` and `.ogg` work too. Without them it beeps. No sounds come with the app. The **Hostiles** editor has **Test arrival** / **Test 2+** buttons and an alarm volume (25-100%).
+**Alarm sounds:** one sound when a hostile comes on grid, another when 2 or more are on grid at once. Both come built in. To use your own, open **Hostiles**, press **Choose…** next to Arrival or 2+ on grid and pick an .mp3, .m4a, .wav or .ogg (up to 5 MB). **Default** goes back to the built-in one, **Test** plays it, and the alarm volume sets how loud (25-100%). Your files are kept in `%LOCALAPPDATA%\GhostOverview` as `alarm-arrival.*` / `alarm-swarm.*`.
 
 Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostiles** to edit the list. It has two boxes: **Pilots** (one name per line) and **Tribes** (a tribe name or ticker per line; every member counts). Case is ignored. In the overview a flagged pilot carries a **KOS pilot** or **KOS tribe** tag, and the alarm bar says which tribe set it off. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name. To flag a whole tribe, add a line **tribe: Name** or **tribe: TICKER**, or right-click one of its pilots and choose **Mark whole tribe hostile**.
 
@@ -84,3 +84,8 @@ To build the exe yourself, install `pyinstaller` as well and run `build.ps1`. Th
 - Orbit at Leap speed is experimental. Small orbits may swing wider than the distance you picked.
 - Settings and a travel log live in `%LOCALAPPDATA%\GhostOverview`.
 - A fan project. It is not made by or affiliated with CCP Games. EVE Frontier and Ghost Protocol belong to CCP.
+
+## Credits
+
+- Arrival alarm: notification sound from [Pixabay](https://pixabay.com/) (Pixabay Content License).
+- 2+ alarm: made by Straelyn.

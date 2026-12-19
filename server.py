@@ -4,7 +4,7 @@ One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled ev
 list_overview + list_targets + get_ship_state = 3 light reads per pass.
 Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
-import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib
+import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 FROZEN = getattr(sys, "frozen", False)
@@ -480,12 +480,15 @@ def save_hostiles(names):
     return hostiles["names"]
 
 
-# Alarm sounds are the user's own files in DATA (never shipped): alarm-arrival.* plays when a hostile comes on grid,
-# alarm-swarm.* when there are more than 2 on grid at once. Without them the page beeps.
+# Alarm sounds: arrival plays when a hostile comes on grid, swarm when 2 or more are on grid.
+# The user's own file (DATA/alarm-<kind>.*, set with Choose sound) wins; else the bundled default (sounds/<kind>.*):
+# arrival = Pixabay notification (Pixabay Content License), swarm = the author's own clip.
 SOUND_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg"}
+SOUND_KINDS = ("arrival", "swarm")
+SOUND_MAX = 5 * 1024 * 1024
 
 
-def sound_file(kind):
+def own_sound(kind):
     for ext in SOUND_TYPES:
         f = os.path.join(DATA, f"alarm-{kind}{ext}")
         if os.path.isfile(f):
@@ -493,13 +496,47 @@ def sound_file(kind):
     return None
 
 
+def sound_file(kind):
+    if kind not in SOUND_KINDS:
+        return None
+    f = own_sound(kind)
+    if f:
+        return f
+    for ext in SOUND_TYPES:
+        f = os.path.join(RES, "sounds", f"{kind}{ext}")
+        if os.path.isfile(f):
+            return f
+    return None
+
+
 def sounds():
     out = {}
-    for k in ("arrival", "swarm"):
+    for k in SOUND_KINDS:
         f = sound_file(k)
         if f:
             out[k] = f"/sound/{k}?v={int(os.path.getmtime(f))}"
+    out["own"] = [k for k in SOUND_KINDS if own_sound(k)]
     return out
+
+
+def set_sound(kind, name, b64):
+    """Save the user's chosen file as their alarm (or clear it with b64 None to go back to the default)."""
+    if kind not in SOUND_KINDS:
+        return {"code": "bad_kind"}
+    ext = os.path.splitext(name or "")[1].lower()
+    if b64 is not None and ext not in SOUND_TYPES:
+        return {"code": "bad_type", "message": "use an .mp3, .m4a, .wav or .ogg file"}
+    raw = base64.b64decode(b64) if b64 is not None else None
+    if raw is not None and len(raw) > SOUND_MAX:
+        return {"code": "too_big", "message": "sound files up to 5 MB"}
+    for e in SOUND_TYPES:   # one file per alarm
+        f = os.path.join(DATA, f"alarm-{kind}{e}")
+        if os.path.isfile(f):
+            os.remove(f)
+    if raw is not None:
+        with open(os.path.join(DATA, f"alarm-{kind}{ext}"), "wb") as fh:
+            fh.write(raw)
+    return {"sounds": sounds()}
 
 
 def flag_hostiles(objs):
@@ -1378,6 +1415,8 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
+        if cmd == "sound_set":
+            return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
         if cmd in ("hostile_add", "hostile_remove", "hostile_set"):
             load_hostiles(); cur = list(hostiles["names"])
             if cmd == "hostile_set":

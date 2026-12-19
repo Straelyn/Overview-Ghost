@@ -117,6 +117,9 @@
   .kcheck{flex-basis:100%;font-size:11px;color:var(--text)}
   .kcheck .bad{color:#ff8a82} .kcheck .ok{color:#7c7} .kcheck .sg{color:var(--accent);cursor:pointer;text-decoration:underline dotted}
   .kpanel{flex-wrap:wrap}
+  .ksnd{display:flex;gap:3px;align-items:center}
+  .ksnd .lbl{min-width:84px}
+  .ksnd .kown{font-style:normal;color:var(--accent);text-transform:none;letter-spacing:0}
   .kw{font-style:normal;font-size:10px;font-weight:400;padding:0 4px;margin-left:5px;border:1px solid}
   .kw.p{color:#ff8a82;border-color:rgba(224,68,58,.6)}
   .kw.t{color:#ffb36b;border-color:rgba(255,159,90,.6)}
@@ -167,7 +170,9 @@
     <div class="kcheck" id="kcheck" hidden></div>
     <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
       <span class="lbl">Alarm volume</span><div class="seg" id="kvol"></div>
-      <div style="display:flex;gap:4px"><button class="btn thrub" id="ktest1" title="Play the sound for one hostile arriving">Test arrival</button><button class="btn thrub" id="ktest2" title="Play the sound for 2 or more hostiles on grid">Test 2+</button></div>
+      <div class="ksnd" data-k="arrival"><span class="lbl">Arrival <i class="kown"></i></span><button class="btn thrub" id="ktest1" title="Play the sound for one hostile arriving">Test</button><button class="btn thrub kpick" title="Use your own sound file (.mp3 .m4a .wav .ogg)">Choose…</button><button class="btn thrub kdef" title="Back to the built-in sound">Default</button></div>
+      <div class="ksnd" data-k="swarm"><span class="lbl">2+ on grid <i class="kown"></i></span><button class="btn thrub" id="ktest2" title="Play the sound for 2 or more hostiles on grid">Test</button><button class="btn thrub kpick" title="Use your own sound file (.mp3 .m4a .wav .ogg)">Choose…</button><button class="btn thrub kdef" title="Back to the built-in sound">Default</button></div>
+      <input type="file" id="kfile" accept=".mp3,.m4a,.wav,.ogg,audio/*" hidden>
       <span class="note" id="knote">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
   </div>
   <div class="tabs" id="tabs"></div>
@@ -510,6 +515,23 @@ function drawVol(){ $('kvol').innerHTML = VOLS.map(v=>`<button data-v="${v[1]}" 
 drawVol();
 $('kvol').onclick = e => { const b = e.target.closest('button'); if(!b) return; ui.kosVol = +b.dataset.v; save(); drawVol(); alarm('arrival'); };
 $('ktest1').onclick = () => alarm('arrival');
+function drawOwn(){ const own = (data && data.sounds && data.sounds.own) || [];
+  document.querySelectorAll('.ksnd').forEach(r=>{ const mine = own.includes(r.dataset.k);
+    r.querySelector('.kown').textContent = mine ? '· yours' : '· built-in'; r.querySelector('.kdef').disabled = !mine; }); }
+let pickKind = null;
+document.querySelectorAll('.ksnd .kpick').forEach(b=>b.onclick = e => { pickKind = e.target.closest('.ksnd').dataset.k; $('kfile').value = ''; $('kfile').click(); });
+document.querySelectorAll('.ksnd .kdef').forEach(b=>b.onclick = async e => { const k = e.target.closest('.ksnd').dataset.k;
+  await soundSet({cmd:'sound_set', kind:k, name:'', b64:null}); alarm(k); });
+$('kfile').onchange = async () => { const f = $('kfile').files[0]; if (!f || !pickKind) return;
+  if (f.size > 5*1024*1024){ msg('sound files up to 5 MB','bad'); return; }
+  const b64 = await new Promise(res=>{ const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
+  const k = pickKind; if (await soundSet({cmd:'sound_set', kind:k, name:f.name, b64})) alarm(k); };
+async function soundSet(body){
+  try{ const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
+    if (r.sounds){ if (data) data.sounds = r.sounds; drawOwn(); msg(body.b64 ? 'sound saved: '+body.name : 'back to the built-in sound','good'); return true; }
+    msg(r.message || r.code || 'not saved','bad');
+  }catch(e){ msg('server not reachable','bad'); }
+  return false; }
 $('ktest2').onclick = () => alarm('swarm');
 function drawSnd(){ $('kossnd').textContent = ui.kosSound ? 'Sound on' : 'Sound off'; }
 drawSnd();
@@ -542,7 +564,7 @@ function kosAlarm(list, names){
     .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${k.why==='tribe'?'tribe '+(k.ticker||'')+', ':''}${dist(k.distance)})`).join(' · ');
 }
 $('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
-$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true;
+$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true; drawOwn();
   if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
     $('kedit').value = all.filter(n=>!isT(n)).join('\n');
     $('kedit2').value = all.filter(isT).map(n=>n.replace(/^tribe:\s*/i,'')).join('\n'); } };
@@ -575,6 +597,7 @@ async function kosCmd(cmd, extra){
   }catch(e){ msg('server not reachable','bad'); }
   tick();
 }
+document.querySelectorAll('.ksnd button').forEach(b=>b.addEventListener('mousedown', e=>e.stopPropagation()));
 for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kvol','ktest1','ktest2']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
 
 function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
