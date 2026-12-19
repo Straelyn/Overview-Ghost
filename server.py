@@ -1306,56 +1306,79 @@ FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire a
 fire = {"on": False, "status": "", "stop": False}
 
 
+GUNS_S = 2.0              # re-read the weapons this often: a reloading or just-onlined gun rejoins
+FIRE_GIVE_UP_S = 15.0     # stop when no gun could fire for this long
+WAIT_CODES = ("empty", "offline", "cooldown")
+
+
 def weapons():
-    """Fitted modules that fire with fire_weapon: (module id, name, fire_mode single|beam)."""
-    out = []
+    """Fitted modules that fire with fire_weapon: {module id: {name, mode, ready, why}} (ready = can fire now)."""
+    out = {}
     for m in gp.call("list_abilities").get("modules") or []:
-        if not m.get("online"):
+        act = next((a for a in m.get("abilities") or [] if "fire_weapon" in (a.get("commands") or [])), None)
+        if not act:
             continue
-        if any("fire_weapon" in (a.get("commands") or []) for a in m.get("abilities") or []):
-            out.append((m["module_id"], m.get("name") or "weapon", m.get("fire_mode") or "single"))
+        why = None if m.get("online") else "offline"
+        if why is None and not act.get("usable"):
+            why = act.get("reason") or "not ready"
+        out[m["module_id"]] = {"name": m.get("name") or "weapon", "mode": m.get("fire_mode") or "single",
+                               "active": bool(m.get("active")), "why": why}
     return out
 
 
 def fire_loop():
     held = set()                                  # beams we are holding
     try:
-        guns = weapons()
+        guns, guns_t = weapons(), time.time()
         if not guns:
-            fire["status"] = "fire: no online weapon fitted"; return
-        dead = {}                                 # module id -> why it dropped out (empty, offline...)
-        shots = 0
+            fire["status"] = "fire: no weapon fitted"; return
+        last_ok = time.time()
         while not fire["stop"]:
             tg = state.get("targets") or {}
             act = tg.get("active")
             if not act:
                 fire["status"] = "fire: no active target (lock one and Make active)"; break
+            if time.time() - guns_t >= GUNS_S:
+                fresh = weapons()
+                if fresh:
+                    guns, guns_t = fresh, time.time()
             d = gp.call("get_direction", ball_id=str(act))
             if "direction" not in d:
                 fire["status"] = "fire: target gone"; break
             x, y, z = d["direction"]
             name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
                          if str(o.get("ball_id")) == str(act)), "target")
-            for mid, mname, mode in guns:
-                if mid in dead:
-                    continue
-                if mode == "beam" and mid in held:
+            waiting = {}
+            for mid, g in guns.items():
+                if g["mode"] == "beam" and mid in held:
                     r = gp.call("aim_weapon", module_id=mid, x=x, y=y, z=z)
                     if r.get("code") == "not_firing":
-                        held.discard(mid)
+                        held.discard(mid)         # the game let go (beam_failed): fire it again below next tick
+                    else:
+                        last_ok = time.time()
                     continue
+                if g["why"] in ("empty", "offline"):
+                    waiting[mid] = g["why"]; continue      # rejoins once the re-read says it can fire
                 r = gp.call("fire_weapon", module_id=mid, x=x, y=y, z=z)
                 code = r.get("code")
                 if not code:
-                    shots += 1
-                    if mode == "beam":
+                    last_ok = time.time()
+                    if g["mode"] == "beam":
                         held.add(mid)
-                elif code in ("empty", "offline", "not_a_weapon", "unknown_module"):
-                    dead[mid] = f"{mname}: {plain_error(r).get('message', code)}"
-            if len(dead) == len(guns):
-                fire["status"] = "fire stopped: " + "; ".join(dead.values()); break
-            fire["status"] = f"firing at {name} ({d.get('distance', 0)/1000:,.1f} km)" + \
-                             (f" · {'; '.join(dead.values())}" if dead else "")
+                elif code == "cooldown":
+                    last_ok = time.time()                    # firing, just between shots
+                elif code in ("not_a_weapon", "unknown_module"):
+                    g["why"] = code; waiting[mid] = code
+                else:
+                    if code in WAIT_CODES:
+                        g["why"] = code
+                    waiting[mid] = plain_error(r).get("message", code) if code not in WAIT_CODES else code
+            if time.time() - last_ok > FIRE_GIVE_UP_S:
+                fire["status"] = "fire stopped, no gun could fire: " + \
+                                 "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()); break
+            firing = len(guns) - len(waiting)
+            fire["status"] = f"firing at {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
+                             (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "")
             time.sleep(FIRE_TICK)
     except Exception as e:
         fire["status"] = f"fire stopped on error: {e}"
