@@ -98,6 +98,19 @@
   .cmenu .msep{height:1px;background:var(--line);margin:3px 0}
   .msg{color:var(--dim);font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .msg.bad{color:#fff;background:rgba(224,68,58,.35);padding:2px 6px;border:1px solid var(--hostile)}.msg.good{color:#7c7}
+  tr.kos td{color:#ff6b61;font-weight:600}
+  tr.kos td.ic{box-shadow:inset 3px 0 0 var(--hostile)}
+  .kosbar{display:flex;align-items:center;gap:10px;padding:5px 10px;background:rgba(224,68,58,.28);border-bottom:1px solid var(--hostile);
+    color:#fff;font-size:12px;letter-spacing:.04em;animation:kosb 1s steps(2) infinite}
+  .kosbar b{letter-spacing:.1em}
+  .kosbar .who2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  @keyframes kosb{50%{background:rgba(224,68,58,.5)}}
+  .kosbar.ack{animation:none}
+  .kosbar[hidden],.kpanel[hidden]{display:none}
+  .kpanel{border-bottom:1px solid var(--line2);background:#0c1114;padding:6px 8px;display:flex;gap:8px;align-items:flex-start}
+  .kpanel textarea{flex:1;min-height:90px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);font:inherit;padding:4px 6px;resize:vertical}
+  .kpanel .kc{display:flex;flex-direction:column;gap:4px}
+  .kpanel .note{color:var(--dim);font-size:10px;max-width:180px}
   .banner{padding:30px;text-align:center;color:var(--dim)}
   svg{display:block}
   /* overlay window (overlay.py) */
@@ -132,12 +145,21 @@
       <button class="wbtn x" id="wclose" title="Close">&#10005;</button>
     </span>
   </div>
+  <div class="kosbar" id="kosbar" hidden><b>HOSTILE ON GRID</b><span class="who2" id="koswho"></span>
+    <button class="btn" id="kosack" title="Stop the blinking and sound until someone new shows up">Ack</button></div>
+  <div class="kpanel" id="kpanel" hidden>
+    <textarea id="kedit" spellcheck="false" placeholder="One pilot name per line"></textarea>
+    <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
+      <span class="note">One pilot name per line, case ignored. Paste a list from your tribe, or right-click a pilot &rarr; Mark hostile.</span></div>
+  </div>
   <div class="tabs" id="tabs"></div>
   <div class="tools">
     <input id="q" placeholder="Filter name / type / group" autocomplete="off">
     <span class="lbl">Range</span>
     <div class="seg" id="range"></div>
     <span class="sp" style="flex:1"></span>
+    <button class="btn thrub" id="kosb" title="Edit the known-hostiles list">Hostiles <span id="kosn">0</span></button>
+    <button class="btn thrub" id="kossnd" title="Alarm sound on/off"></button>
     <span class="stat" id="count"></span>
   </div>
   <div class="grid"><table>
@@ -225,6 +247,7 @@ const TABS = [
   ['General', o => true],
   ['Combat',  o => ['ship','drone','sentry'].includes(kind(o)) || hostile(o) || o._tgt],
   ['PvP',     o => !!o.player],
+  ['Hostiles', o => !!o.kos],
   ['Sigs',    o => !!o.ghost],
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
@@ -300,14 +323,14 @@ function render(){
     .filter(o => !q || [o.name,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
   const key = COLS[ui.sort][1];
   rows.sort((a,b)=>{ // threats always on top, then the chosen column
-    const ta = atk.has(String(a.ball_id))*2 + tby.has(String(a.ball_id)), tb = atk.has(String(b.ball_id))*2 + tby.has(String(b.ball_id));
+    const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
     if (ta!==tb) return tb-ta;
     const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
   });
 
   $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
-    const cls = [hostile(o)&&'hostile', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
+    const cls = [hostile(o)&&'hostile', o.kos&&'kos', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
@@ -325,7 +348,8 @@ function render(){
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
-      : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.' : 'Nothing matches this tab and range.'; }
+      : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
+      : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit the list with the Hostiles button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
   $('count').textContent = data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
@@ -335,6 +359,7 @@ function render(){
     `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s · ${esc(s.warp_phase||s.mode_name||'')}` +
     ` · <em>${(T.locked||[]).length}</em> locked${tby.size?` · <span style="color:var(--warn)">${tby.size} targeting you</span>`:''}` : '';
 
+  kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
   const sel = objs.find(o=>String(o.ball_id)===selected);
   const denied = (data && data.denied) || {};
   const job = (data && data.job) || {}, jobOn = !!job.running;
@@ -417,6 +442,7 @@ $('rows').addEventListener('contextmenu', e=>{
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    (o.pilot_name ? '<div class="msep"></div>'+(o.kos ? `<button class="mi" data-k="del">Remove from hostiles</button>` : `<button class="mi" data-k="add">Mark hostile</button>`) : '')+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
@@ -426,6 +452,8 @@ $('rows').addEventListener('contextmenu', e=>{
 });
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
+  if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
+    if (o && o.pilot_name) kosCmd(m.dataset.k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name}); return; }
   closeMenu(); doAct(m.dataset.a, menu.dataset.b, m.dataset.d!=null ? +m.dataset.d : undefined);
 });
 document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
@@ -434,6 +462,52 @@ document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.p
 document.querySelector('.grid').addEventListener('scroll', closeMenu);
 $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
+// ---------- known hostiles: alarm bar, sound, list editor ----------
+ui.kosSound ??= true;
+let kosSeen = new Set(), kosAcked = new Set();
+function drawSnd(){ $('kossnd').textContent = ui.kosSound ? 'Sound on' : 'Sound off'; }
+drawSnd();
+$('kossnd').onclick = () => { ui.kosSound = !ui.kosSound; save(); drawSnd(); if (ui.kosSound) beep(1); };
+let actx = null;
+function beep(n){
+  try{
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    for (let i=0;i<n;i++){
+      const t = actx.currentTime + i*0.28, o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'square'; o.frequency.setValueAtTime(880, t); o.frequency.setValueAtTime(660, t+0.12);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t+0.01); g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t+0.25);
+    }
+  }catch(e){}
+}
+function kosAlarm(list, names){
+  $('kosn').textContent = names.length;
+  const now = new Set(list.map(k=>k.name.toLowerCase()));
+  const fresh = [...now].filter(n=>!kosSeen.has(n));
+  if (fresh.length){ fresh.forEach(n=>kosAcked.delete(n)); if (ui.kosSound) beep(3); }
+  kosSeen = now;
+  for (const n of [...kosAcked]) if (!now.has(n)) kosAcked.delete(n);   // gone again: a return alarms anew
+  const bar = $('kosbar');
+  bar.hidden = !list.length;
+  bar.classList.toggle('ack', list.length>0 && [...now].every(n=>kosAcked.has(n)));
+  $('koswho').textContent = list.slice().sort((a,b)=>(a.distance??1e18)-(b.distance??1e18))
+    .map(k=>`${k.name} (${dist(k.distance)})`).join(' · ');
+}
+$('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
+$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden;
+  if (!p.hidden) $('kedit').value = ((data && data.hostiles) || []).join('\n'); };
+$('kclose').onclick = () => { $('kpanel').hidden = true; };
+$('ksave').onclick = async () => { await kosCmd('hostile_set', {names: $('kedit').value.split(/\r?\n/)}); $('kpanel').hidden = true; };
+async function kosCmd(cmd, extra){
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd}, extra))})).json();
+    if (r.hostiles){ if (data) data.hostiles = r.hostiles; msg(`hostiles list: ${r.hostiles.length} pilot${r.hostiles.length===1?'':'s'}`,'good'); }
+    else msg(r.message || r.code || 'not saved','bad');
+  }catch(e){ msg('server not reachable','bad'); }
+  tick();
+}
+for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
+
 function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
 
 async function tick(){

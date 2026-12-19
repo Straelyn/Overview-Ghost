@@ -257,6 +257,52 @@ def is_invisible(c):
     return not tn or "decor" in tn
 
 
+# ---------- known hostiles (KOS list) ----------
+# One pilot name per line in hostiles.txt (case ignored, # starts a comment), so a tribe can share the same file.
+# A ship whose pilot is on the list is flagged kos; the page raises an alarm when one comes on grid.
+HOSTILES_FILE = os.path.join(DATA, "hostiles.txt")
+hostiles = {"mtime": None, "names": [], "keys": frozenset()}
+
+
+def load_hostiles():
+    try:
+        mt = os.path.getmtime(HOSTILES_FILE)
+    except OSError:
+        hostiles.update(mtime=None, names=[], keys=frozenset()); return
+    if mt == hostiles["mtime"]:
+        return
+    names = []
+    with open(HOSTILES_FILE, encoding="utf-8") as f:
+        for line in f:
+            n = line.split("#")[0].strip()
+            if n and n.lower() not in {x.lower() for x in names}:
+                names.append(n)
+    hostiles.update(mtime=mt, names=names, keys=frozenset(n.lower() for n in names))
+
+
+def save_hostiles(names):
+    seen, out = set(), []
+    for n in names:
+        n = str(n).split("#")[0].strip()[:80]
+        if n and n.lower() not in seen:
+            seen.add(n.lower()); out.append(n)
+    with open(HOSTILES_FILE, "w", encoding="utf-8") as f:
+        f.write("# OVERVIEW//GHOST known hostiles: one pilot name per line\n" + "".join(n + "\n" for n in out))
+    hostiles["mtime"] = None; load_hostiles()
+    return hostiles["names"]
+
+
+def flag_hostiles(objs):
+    load_hostiles()
+    on_grid = []
+    for o in objs:
+        pn = o.get("pilot_name")
+        o["kos"] = bool(pn) and pn.lower() in hostiles["keys"]
+        if o["kos"] and not o.get("ghost"):
+            on_grid.append({"name": pn, "ball_id": str(o.get("ball_id")), "distance": o.get("distance")})
+    return on_grid
+
+
 pilots = {"t": 0, "balls": frozenset(), "ships": []}
 PILOTS_S = 10             # re-read who flies what at least this often, or at once when a new ship appears
 
@@ -404,6 +450,7 @@ def poll():
             if now - sigs["t"] >= SIG_S:
                 sigs.update(t=now, list=gp.call("list_signatures").get("signatures") or [])
             remember_and_match(objs, ship, sigs["list"], now)
+            kos = flag_hostiles(objs)
             nxt = {}
             for o in objs:
                 if o.get("ghost"):
@@ -420,9 +467,9 @@ def poll():
             err = ov.get("code") if "objects" not in ov else None
             state.update(need_pair=False)
             state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
-                         objects=objs, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
+                         objects=objs, kos=kos, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
         else:
-            state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None,
+            state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
                          error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
         time.sleep(max(0.2, POLL_S - (time.time() - t0)))
@@ -1084,9 +1131,10 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/state"):
+            load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
-                                                   pairing=pairing, program=PROGRAM)))
+                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"])))
         if self.path.split("?")[0] in ("/", "/index.html"):
             with open(os.path.join(RES, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
@@ -1100,6 +1148,15 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
+        if cmd in ("hostile_add", "hostile_remove", "hostile_set"):
+            load_hostiles(); cur = list(hostiles["names"])
+            if cmd == "hostile_set":
+                cur = [n for n in (req.get("names") or [])][:2000]
+            elif cmd == "hostile_add":
+                cur.append(req.get("name") or "")
+            else:
+                cur = [n for n in cur if n.lower() != str(req.get("name") or "").strip().lower()]
+            return self._send(200, json.dumps({"hostiles": save_hostiles(cur)}))
         if cmd == "pair":
             if not pairing["running"]:
                 threading.Thread(target=pair, daemon=True).start()

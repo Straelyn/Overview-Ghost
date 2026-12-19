@@ -31,6 +31,12 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
 | Stop | Ends a Leap or an Orbit and stops the ship |
 
+### Known hostiles
+
+Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. **Ack** stops the blinking until someone new shows up, and a pilot who leaves and comes back sets it off again. The **Hostiles** tab lists only them.
+
+Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostiles** to edit the whole list: one pilot name per line, case ignored. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name, because the game doesn't reveal another player's tribe.
+
 The window never catches your mouse while you look around in the game. It only takes the mouse once the cursor has rested on it for a quarter of a second, so sweeping across it, fast or slow, goes straight to the game, and so does a drag that starts in the game. The **Pass-thru** button (or **Ctrl+Alt+O**) makes the window ignore the mouse completely. To turn that off, rest the cursor on the **THROUGH** badge in the title bar, or press the keys again.
 
 The title bar sets how see-through the window is (100 / 90 / 75 / 60%). Drag the title bar to move the window and the bottom-right corner to resize it. It remembers where you left it.
