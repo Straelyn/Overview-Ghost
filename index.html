@@ -172,6 +172,12 @@ function kind(o){
   if (/planet|moon|sun|star|stellar/.test(g)) return 'celestial';
   return 'other';
 }
+// Player ships: the pilot's name, not the hull's "Assembly #XX-XXXX"; an empty ship shows its owner
+function shown(o){
+  if (o.pilot_name) return o.pilot_name;
+  if (o.empty) return (o.owner_name ? o.owner_name+"'s " : '') + (o.type_name||'ship') + ' (empty)';
+  return o.name || o.type_name || '';
+}
 function hostile(o){
   const g = (o.group_name||'').toLowerCase();
   return /conservator|feral|rogue|pirate|hostile|drifter|npc/.test(g) && kind(o)!=='can';
@@ -199,19 +205,20 @@ function icon(o){
 const TABS = [
   ['General', o => true],
   ['Combat',  o => ['ship','drone','sentry'].includes(kind(o)) || hostile(o) || o._tgt],
+  ['PvP',     o => !!o.player],
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
 ];
-const COLL_TAB = 5;
+const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
 const RANGES = [['All',Infinity],['100 km',1e5],['1,000 km',1e6],['10,000 km',1e7]];
 const WARPS = [['2 km',2e3],['10 km',1e4],['30 km',3e4]];
 const ORBITS = [['5 km',5e3],['10 km',1e4],['20 km',2e4],['50 km',5e4]];
 const COLS = [
   ['', null, 'ic'],
   ['Distance', o=>o.distance, 'r'],
-  ['Name', o=>(o.name||o.type_name||'').toLowerCase(), 'nm'],
+  ['Name', o=>shown(o).toLowerCase(), 'nm'],
   ['Type', o=>(o.type_name||'').toLowerCase(), ''],
   ['Group', o=>(o.group_name||'').toLowerCase(), ''],
   ['Rate m/s', o=>o.rate ?? 1e18, 'r'],
@@ -281,10 +288,10 @@ function render(){
   $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
     const cls = [hostile(o)&&'hostile', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
-      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', o.emptied&&'empty', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
+      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm">${esc(o.name||o.type_name)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm">${esc(shown(o))}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -298,7 +305,7 @@ function render(){
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
-      : 'Nothing matches this tab and range.'; }
+      : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
   $('count').textContent = data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
@@ -314,7 +321,7 @@ function render(){
   document.querySelector('.stopb').classList.toggle('live', jobOn);
   if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
-  $('who').innerHTML = sel ? `<b>${esc(sel.name||sel.type_name)}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
+  $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
   ctx = {objs, locked, locking, active, denied, jobOn};
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
@@ -372,7 +379,7 @@ $('rows').addEventListener('contextmenu', e=>{
   const b = selected, o = ctx.objs.find(x=>String(x.ball_id)===b); if(!o) return;
   const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
-  menu.innerHTML = `<div class="mh">${esc(o.name||o.type_name)}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
+  menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');

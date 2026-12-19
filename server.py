@@ -44,7 +44,7 @@ def find_exe():
     return None
 
 
-PORT = 8765
+PORT = int(os.environ.get("GHOST_OVERVIEW_PORT") or 8765)
 POLL_S = 2.0
 COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
 COLL_REACH = 20000.0
@@ -202,6 +202,21 @@ def is_effect(c):
     return solid == 0 and (spheres > 50 or (c.get("radius") or 0) < 5)
 
 
+def merge_pilots(objs):
+    """list_ships names who flies each ship (pilot_name) and who owns it; the overview only has the hull's name."""
+    r = gp.call("list_ships")
+    by_ball = {str(o.get("ball_id")): o for o in objs}
+    for sh in r.get("ships") or []:
+        o = by_ball.get(str(sh.get("ball_id")))
+        if o is None or sh.get("npc"):
+            continue
+        o["player"] = True
+        o["pilot_name"] = sh.get("pilot_name")
+        o["owner_name"] = sh.get("owner_name") or None
+        o["iff"] = sh.get("iff")
+        o["empty"] = sh.get("pilot_name") is None
+
+
 def merge_collidables(objs, ship):
     by_ball = {str(o.get("ball_id")): o for o in objs}
     own = ship.get("radius") or 0
@@ -233,6 +248,7 @@ def poll():
             ov = gp.call("list_overview", limit=500, ships_first=True)
             tg = gp.call("list_targets")
             objs = ov.get("objects") or []
+            merge_pilots(objs)
             merge_collidables(objs, ship)
             now = time.time()
             nxt = {}
