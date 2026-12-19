@@ -141,6 +141,7 @@
   body.ov td{padding:1px 6px}
   .ovonly{display:none}
   body.ov .ovonly{display:flex}
+  .btn.updb{border-color:#3fa66a;color:#bff3cf;background:rgba(63,166,106,.25);margin-right:6px}
   .wbtn{background:none;border:none;color:var(--dim);font:13px/1 "Segoe UI";padding:2px 6px;cursor:pointer}
   .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
   .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
@@ -157,6 +158,7 @@
     <span class="stat" id="shipline"></span>
     <button class="btn pairb" id="pairb" hidden>Pair with game</button>
     <span class="ovonly" style="gap:2px;align-items:center;margin-left:8px">
+      <button class="btn updb" id="updb" hidden title="A newer version is on GitHub: download it, check it and restart into it">Update</button>
       <div class="seg" id="alpha"></div>
       <button class="btn thrub" id="thrub" title="Let the mouse pass through this window to the game (Ctrl+Alt+O)">Pass-thru</button>
       <span class="thru" id="thru" hidden>THROUGH · hover to end</span>
@@ -401,6 +403,7 @@ function render(){
 
   kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
+  if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
   const sel = objs.find(o=>String(o.ball_id)===selected);
   const denied = (data && data.denied) || {};
   const job = (data && data.job) || {}, jobOn = !!job.running;
@@ -654,6 +657,15 @@ if (new URLSearchParams(location.search).has('overlay')){
       api().unlock_rect([b.left*k, b.top*k, b.width*k, b.height*k]); }
   };
   $('thrub').addEventListener('mousedown', e=>e.stopPropagation());
+  // self-update: the app finds a newer GitHub release every few hours and offers it here (it never restarts on its own mid-flight)
+  window.updateReady = tag => { $('updb').hidden = false; $('updb').textContent = 'Update to ' + tag; };
+  $('updb').addEventListener('mousedown', e=>e.stopPropagation());
+  $('updb').onclick = async () => {
+    if (!api()) return;
+    $('updb').disabled = true; $('updb').textContent = 'Updating…';
+    const err = await api().update();
+    if (err){ $('updb').disabled = false; $('updb').textContent = 'Update (retry)'; msg(err, 'bad'); }
+  };
   $('thrub').onclick = async () => {
     if (!api()) return;
     $('thru').hidden = false; $('thrub').hidden = true;          // lay out the badge, then hand its box over

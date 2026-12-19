@@ -70,6 +70,12 @@ The app reads the game every 2 seconds and checks collision hulls less often, sc
 
 Windows may warn that the exe is from an unknown publisher, because it isn't code-signed. If you'd rather not run it, use the Python source below.
 
+## Updates
+
+From 1.6.4 on, the exe keeps itself current. Each time it starts, it asks GitHub for the newest release. If there's a newer one, it downloads it, checks it against the SHA-256 checksum GitHub publishes for the file, swaps it in under the same file name (your shortcut keeps working) and restarts. If anything fails, it carries on with the version you have. While it runs, it checks again every 3 hours and, if something new is out, shows a green **Update** button in the title bar instead of restarting in the middle of a fight. Hover the title to see which version you're on.
+
+To turn this off, start it with `--no-update`, or create an empty file `no-auto-update.txt` in `%LOCALAPPDATA%\GhostOverview`.
+
 ## Running from source
 
 Needs Windows and Python 3 with `pywebview`:

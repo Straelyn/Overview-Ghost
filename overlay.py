@@ -11,6 +11,7 @@ import json, os, socket, threading, ctypes, time, sys, subprocess
 import ctypes.wintypes as wt
 import webview
 import server
+import updater
 
 GEOM = os.path.join(server.DATA, "overlay-window.json")
 geom = {"x": 40, "y": 120, "w": 760, "h": 460, "alpha": 0.9}
@@ -179,6 +180,16 @@ class Api:
     def unlock_rect(self, rect):
         through["unlock"] = [int(v) for v in rect]
 
+    def update(self):
+        """The Update button: fetch the new version, start it, and close this one."""
+        err = updater.apply_now()
+        if err:
+            return err
+        save()
+        server.gp.restart()
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+        return None
+
     def click_through(self, on, rect=None):
         """The title bar button; rect = the badge's box (device pixels) where hovering turns it off again."""
         if rect:
@@ -222,6 +233,15 @@ def port_busy():
         return s.connect_ex(("127.0.0.1", server.PORT)) == 0
 
 
+updater.cleanup()
+if "--updated" in sys.argv:
+    for _ in range(60):           # the old version is closing: wait for it to let go of the port
+        if not port_busy():
+            break
+        time.sleep(0.25)
+elif not port_busy() and updater.at_launch(server.DATA):
+    os._exit(0)                   # the new version is starting in our place
+
 threading.Thread(target=desktop_shortcut, daemon=True).start()
 
 if not port_busy():
@@ -263,6 +283,8 @@ def on_shown():
     threading.Thread(target=mouse_watch, daemon=True).start()
     threading.Thread(target=hotkey_watch, daemon=True).start()
     threading.Thread(target=game_watch, daemon=True).start()
+    threading.Thread(target=updater.watch, daemon=True, args=(server.DATA, lambda info: win.evaluate_js(
+        f"window.updateReady && window.updateReady({json.dumps(info['tag'])})"))).start()
 
 
 win.events.shown += on_shown

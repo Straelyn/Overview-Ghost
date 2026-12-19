@@ -6,6 +6,7 @@ Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
 import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from version import VERSION
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -1488,7 +1489,7 @@ class H(BaseHTTPRequestHandler):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
-                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(),
+                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
