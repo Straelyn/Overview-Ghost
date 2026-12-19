@@ -575,7 +575,17 @@ def pair():
 
 # ---------- Find shade: park on the far side of a solid hull from the sun ----------
 SHADE_MIN_R = 40          # hulls smaller than this (bounding radius, m) cast too small a shadow to hide in
+SHADE_MAX_R = 5000        # bigger bounding spheres are site-wide meshes (Dungeon Decor: 83 km of invisible pieces)
 SHADE_MARGIN = 400        # stop this far past the hull's bounding sphere
+
+
+def shade_ok(o):
+    """A real, visible hull to hide behind: not scenery/decor, not a ship, and a sane size."""
+    tn = ((o.get("type_name") or "") + " " + (o.get("group_name") or "")).lower()
+    r = o.get("radius") or 0
+    return (o.get("collide") and not o.get("scenery") and not o.get("player") and not o.get("ghost")
+            and "decor" not in tn and "set dressing" not in tn and "ship" not in tn and "modular" not in tn
+            and SHADE_MIN_R <= r <= SHADE_MAX_R)
 sun_cache = {}            # solar_system_id -> sun position
 
 
@@ -614,14 +624,14 @@ def find_shade(ball=None):
             return jlog("shade: no ship position")
         t0 = gp.call("get_temperature")
         if ball:
-            rows = [o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)]
+            rows = [o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball) and shade_ok(o)]
+            if not rows:
+                return jlog("shade: can't hide behind that one (scenery, a ship, or too small / too big)")
         else:
-            rows = [o for o in state.get("objects") or []
-                    if o.get("collide") and (o.get("radius") or 0) >= SHADE_MIN_R and not o.get("player")
-                    and not o.get("ghost")]
+            rows = [o for o in state.get("objects") or [] if shade_ok(o)]
             rows = sorted(rows, key=lambda o: o.get("hull_gap") or o.get("distance") or 1e30)[:8]
         if not rows:
-            return jlog("shade: no solid hull within %d km big enough to hide behind" % (COLL_REACH // 1000))
+            return jlog("shade: no rock or structure within %d km to hide behind (scenery doesn't count)" % (COLL_REACH // 1000))
         best = None
         for o in rows:
             p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R)
@@ -633,7 +643,7 @@ def find_shade(ball=None):
             return jlog("shade: can't place the sun or the hull")
         dd, o, p = best
         name = o.get("name") or o.get("type_name") or "hull"
-        jlog(f"shade: flying behind {name} ({dd/1000:.1f} km)")
+        jlog(f"shade: flying behind {name} ({dd/1000:.1f} km away). Don't Leap: it ends the flight")
         r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=50, go_around=True)
         if r.get("code"):
             return jlog("shade: " + plain_error(r).get("message", r.get("code")))
