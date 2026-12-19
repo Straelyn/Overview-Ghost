@@ -77,6 +77,9 @@
   .foot{flex-wrap:wrap}
   .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
   .msg.run{color:var(--accent)}
+  tr.ghost td{color:#9aa6ad}
+  tr.ghost td.nm{font-style:italic}
+  .gt{font-style:normal;font-size:10px;color:var(--accent);border:1px solid rgba(217,164,65,.45);padding:0 4px;margin-left:4px}
   .cmenu{position:fixed;z-index:50;min-width:190px;background:rgba(16,21,25,.98);border:1px solid var(--line2);
     box-shadow:0 6px 24px rgba(0,0,0,.7);padding:3px 0;font-size:12px}
   .cmenu .mh{padding:5px 10px 6px;color:var(--hi);border-bottom:1px solid var(--line2);margin-bottom:3px;white-space:nowrap}
@@ -157,6 +160,7 @@ const $ = id => document.getElementById(id);
 
 // ---------- classification ----------
 function kind(o){
+  if (o.ghost==='blob') return 'sig';
   if (o.scenery) return 'struct';
   const g = (o.group_name||'').toLowerCase(), t = (o.type_name||'').toLowerCase();
   if (/drone/.test(g)) return 'drone';
@@ -172,8 +176,15 @@ function kind(o){
   if (/planet|moon|sun|star|stellar/.test(g)) return 'celestial';
   return 'other';
 }
+function ghostTag(o){
+  if (o.ghost==='sig') return ' <span class="gt">on sig</span>';
+  if (o.ghost==='lost') return ` <span class="gt">last seen ${o.seen_s<90 ? o.seen_s+'s' : Math.round(o.seen_s/60)+'m'} ago</span>`;
+  if (o.ghost==='blob') return o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '';
+  return '';
+}
 // Player ships: the pilot's name, not the hull's "Assembly #XX-XXXX"; an empty ship shows its owner
 function shown(o){
+  if (o.ghost==='blob') return o.name || 'Signature';
   if (o.pilot_name) return o.pilot_name;
   if (o.empty) return (o.owner_name ? o.owner_name+"'s " : '') + (o.type_name||'ship') + ' (empty)';
   return o.name || o.type_name || '';
@@ -182,12 +193,13 @@ function hostile(o){
   const g = (o.group_name||'').toLowerCase();
   return /conservator|feral|rogue|pirate|hostile|drifter|npc/.test(g) && kind(o)!=='can';
 }
-const COL = {sentry:'#ff9f5a',ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
+const COL = {sig:'#8a959c',sentry:'#ff9f5a',ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
   can:'var(--loot)',struct:'var(--struct)',celestial:'#d8d8a0',other:'#8a959c'};
 function icon(o){
   const k = kind(o), h = hostile(o);
   const c = h ? 'var(--hostile)' : o.scenery ? '#7d8a91' : COL[k];
   const shapes = {
+    sig:'<circle cx="7" cy="7" r="5" fill="none" stroke-dasharray="1.5 1.5" stroke-width="1.3"/><circle cx="7" cy="7" r="1.2"/>',
     sentry:'<circle cx="7" cy="9" r="3.2" fill="none" stroke-width="1.4"/><path d="M7 6 L7 1.5 M5 2 H9" stroke-width="1.4"/>',
     ship:'<path d="M7 1 L13 13 L7 10 L1 13 Z" fill="none" stroke-width="1.4"/>',
     drone:'<path d="M7 3 L11 11 L3 11 Z" stroke-width="1.4" fill-opacity=".35"/>',
@@ -206,6 +218,7 @@ const TABS = [
   ['General', o => true],
   ['Combat',  o => ['ship','drone','sentry'].includes(kind(o)) || hostile(o) || o._tgt],
   ['PvP',     o => !!o.player],
+  ['Sigs',    o => !!o.ghost],
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
@@ -288,10 +301,10 @@ function render(){
   $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
     const cls = [hostile(o)&&'hostile', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
-      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
+      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm">${esc(shown(o))}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm">${esc(shown(o))}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -336,6 +349,8 @@ function canDo(a, b){
   if (busy) return false;
   if (a==='stop_travel') return true;
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
+  if (a==='dscan') return !!o.ghost && o.scan_id!=null;
+  if (o.ghost) return false;
   const isL = ctx.locked.has(b);
   switch(a){
     case 'lock_target': return !isL && !ctx.locking.has(b);
@@ -358,6 +373,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
 });
 async function doAct(a, b, distance){
   const body = {cmd:a, ball_id:b};
+  if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
   if (distance!=null) body.distance = distance;
   busy = true; render(); msg(a.replace('_',' ')+'…','');
   try{
@@ -381,6 +397,7 @@ $('rows').addEventListener('contextmenu', e=>{
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
+    (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;

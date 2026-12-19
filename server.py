@@ -238,6 +238,76 @@ def merge_collidables(objs, ship):
     objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
 
 
+# ---------- remembered ships: a d-scan resolves a blob, then it drops back to a signature ----------
+REMEMBER_S = 600          # keep a lost ship this long after it was last placed (resolved or on a matched signature)
+MATCH_MIN_M = 20000       # a signature within its blur (or this, if bigger) of where the ship was counts as that ship
+memory = {}               # ball_id -> {"obj": last row, "pos": [x,y,z], "t": time placed, "sys": system}
+
+
+def world_dir(az, el):
+    """list_overview's bearing is in world axes: azimuth = atan2(z, x), elevation = asin(y)."""
+    a, e = math.radians(az), math.radians(el)
+    return [math.cos(e) * math.cos(a), math.sin(e), math.cos(e) * math.sin(a)]
+
+
+def _sig_fields(sg):
+    d = sg.get("direction") or sg.get("world_direction") or [0, 0, 0]
+    blur = sg.get("blur_radius") or sg.get("blur") or sg.get("radius") or 0
+    sid = sg.get("scan_id") or sg.get("id") or sg.get("signature_id")
+    return d, sg.get("distance") or 0, blur, sid
+
+
+def remember_and_match(objs, ship, sigs, now):
+    """Remember where each player ship was while resolved; when it drops back to a blob, keep its row on the
+    matching signature (or as last seen) instead of letting it vanish. Unmatched blobs get rows of their own."""
+    me = ship.get("position") or [0, 0, 0]
+    sysid = ship.get("solar_system_id")
+    here = {str(o.get("ball_id")) for o in objs}
+    for o in objs:
+        if o.get("player") and o.get("azimuth") is not None and o.get("distance") is not None:
+            u = world_dir(o["azimuth"], o["elevation"])
+            memory[str(o["ball_id"])] = {"obj": dict(o), "pos": [me[i] + u[i] * o["distance"] for i in range(3)],
+                                         "t": now, "sys": sysid}
+    blobs = []
+    for sg in sigs:
+        d, dist, blur, sid = _sig_fields(sg)
+        blobs.append({"sg": sg, "pos": [me[i] + d[i] * dist for i in range(3)], "dist": dist, "dir": d,
+                      "blur": blur, "sid": sid, "used": False})
+    for b, m in list(memory.items()):
+        if m["sys"] != sysid or now - m["t"] > REMEMBER_S:
+            memory.pop(b); continue
+        if b in here:
+            continue
+        best = None
+        for bl in blobs:
+            if bl["used"]:
+                continue
+            gap = math.dist(bl["pos"], m["pos"])
+            if gap <= max(bl["blur"] * 1.5, MATCH_MIN_M) and (best is None or gap < best[0]):
+                best = (gap, bl)
+        row = dict(m["obj"])
+        row.pop("rate", None); row.pop("collide", None)
+        if best:
+            bl = best[1]; bl["used"] = True
+            m["pos"], m["t"] = bl["pos"], now
+            row.update(distance=bl["dist"], ghost="sig", scan_id=bl["sid"], blur=bl["blur"],
+                       azimuth=round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
+                       elevation=round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1))
+        else:
+            row.update(distance=math.dist(me, m["pos"]), ghost="lost", seen_s=int(now - m["t"]))
+        objs.append(row)
+    for bl in blobs:
+        if bl["used"]:
+            continue
+        sg = bl["sg"]
+        objs.append({"ball_id": f"sig:{bl['sid']}", "type_name": "Signature", "group_name": "Signature",
+                     "name": sg.get("title") or "Signature", "distance": bl["dist"], "ghost": "blob",
+                     "scan_id": bl["sid"], "blur": bl["blur"], "count": sg.get("count"),
+                     "azimuth": round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
+                     "elevation": round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1)})
+    objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
+
+
 def poll():
     global prev
     while True:
@@ -251,8 +321,12 @@ def poll():
             merge_pilots(objs)
             merge_collidables(objs, ship)
             now = time.time()
+            sg = gp.call("list_signatures")
+            remember_and_match(objs, ship, sg.get("signatures") or [], now)
             nxt = {}
             for o in objs:
+                if o.get("ghost"):
+                    continue
                 b = str(o.get("ball_id"))
                 d = o.get("distance")
                 if b in prev and d is not None:
@@ -542,6 +616,15 @@ class H(BaseHTTPRequestHandler):
             if not pairing["running"]:
                 threading.Thread(target=pair, daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd == "dscan":
+            mods = gp.call("list_modules").get("modules", [])
+            sc = next((m["module_id"] for m in mods if m.get("type_name") == "Directional Scanner" and m.get("online")), None)
+            if not sc:
+                return self._send(200, json.dumps({"code": "no_scanner", "message": "no online Directional Scanner fitted"}))
+            args = {"module_id": sc, "angle": float(req.get("angle") or 5.0)}
+            if req.get("scan_id") is not None:
+                args["scan_id"] = req["scan_id"]
+            return self._send(200, json.dumps(gp.call("directional_scan", **args)))
         if cmd == "stop_travel":
             return self._send(200, json.dumps(stop_travel()))
         if cmd == "orbit":
