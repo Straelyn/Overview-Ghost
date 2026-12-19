@@ -35,7 +35,11 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 
 Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. **Ack** stops the blinking until someone new shows up, and a pilot who leaves and comes back sets it off again. The **Hostiles** tab lists only them.
 
-Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostiles** to edit the whole list: one pilot name per line, case ignored. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name, because the game doesn't reveal another player's tribe.
+Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostiles** to edit the whole list: one pilot name per line, case ignored. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name. To flag a whole tribe, add a line **tribe: Name** or **tribe: TICKER**, or right-click one of its pilots and choose **Mark whole tribe hostile**.
+
+### Tribes
+
+The game hides another player's tribe, but Cycle 8 keeps every pilot on the public Sui chain, and CCP's public World API names the tribes. So each pilot's row shows their tribe ticker, like **[SAINT] Scav** (hover for the full name), and your own tribe's pilots are shown in green. Each pilot is looked up once and remembered for 6 hours (`tribes.json` next to the hostile list). The look-up reads only public data and never touches the game.
 
 The window never catches your mouse while you look around in the game. It only takes the mouse once the cursor has rested on it for a quarter of a second, so sweeping across it, fast or slow, goes straight to the game, and so does a drag that starts in the game. The **Pass-thru** button (or **Ctrl+Alt+O**) makes the window ignore the mouse completely. To turn that off, rest the cursor on the **THROUGH** badge in the title bar, or press the keys again.
 

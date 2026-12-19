@@ -4,7 +4,7 @@ One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled ev
 list_overview + list_targets + get_ship_state = 3 light reads per pass.
 Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
-import json, math, subprocess, threading, time, os, sys, glob
+import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 FROZEN = getattr(sys, "frozen", False)
@@ -257,6 +257,124 @@ def is_invisible(c):
     return not tn or "decor" in tn
 
 
+# ---------- pilot tribes, from public data ----------
+# The game withholds another player's tribe, but Cycle 8 keeps every pilot on the public Sui chain: the Character
+# entity's id is derived from the in-game pilot id, and its identity component holds tribe_id. CCP's public World API
+# names the tribe. Verified 2026-12-19: Straelyn -> 98000806 -> The Saints [SAINT], same as get_tribe in game.
+# Chain ids: CCP's live world-contracts deployment (release 1.1.31, Sui testnet); see saints-look-v2/c8-config.js.
+C8_REGISTRY = "0x38c29224449f6ddac6ea6c0d0680ebb318c4c373daeb25d6847e9c366f0e2ac8"
+C8_CORE = "0x69391a9f041505d76bca1377f013a71c3330512925a2ba8b66585cd459a63c68"
+C8_TENANT = "stillness"
+SUI_GQL = "https://graphql.testnet.sui.io/graphql"
+WORLD_API = "https://world-api-stillness.live.pub.evefrontier.com/v2/tribes/"
+TRIBE_FILE = os.path.join(DATA, "tribes.json")
+TRIBE_TTL = 6 * 3600          # re-check a pilot's tribe after this long (people change tribes)
+tribes = {"pilots": {}, "names": {}, "queue": [], "mine": None, "busy": False}
+try:
+    _tf = json.load(open(TRIBE_FILE, encoding="utf-8"))
+    tribes["pilots"].update(_tf.get("pilots", {})); tribes["names"].update(_tf.get("names", {}))
+except Exception:
+    pass
+
+
+def _uleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _bstr(x):
+    x = x.encode(); return _uleb(len(x)) + x
+
+
+def _addr(h):
+    return bytes.fromhex(h[2:].rjust(64, "0"))
+
+
+def _struct_tag(a, mod, name, params=()):
+    return b"\x07" + _addr(a) + _bstr(mod) + _bstr(name) + _uleb(len(params)) + b"".join(params)
+
+
+def pilot_object_id(game_id):
+    """Chain object id of a pilot's Character entity (sui derived object keyed EntityKey{id, tenant})."""
+    key = int(game_id).to_bytes(8, "little") + _bstr(C8_TENANT)
+    tag = _struct_tag("0x2", "derived_object", "DerivedObjectKey", [_struct_tag(C8_CORE, "entity_key", "EntityKey")])
+    data = b"\xf0" + _addr(C8_REGISTRY) + len(key).to_bytes(8, "little") + key + tag
+    return "0x" + hashlib.blake2b(data, digest_size=32).hexdigest()
+
+
+def _http_json(url, body=None):
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"content-type": "application/json", "user-agent": "overview-ghost"})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        return json.loads(r.read().decode())
+
+
+def lookup_tribe(game_id):
+    q = ("query($a:SuiAddress!){object(address:$a){dynamicFields(first:50){nodes{value{... on MoveValue{type{repr} json}}}}}}")
+    d = _http_json(SUI_GQL, {"query": q, "variables": {"a": pilot_object_id(game_id)}})
+    for n in (((d.get("data") or {}).get("object") or {}).get("dynamicFields") or {}).get("nodes") or []:
+        v = n.get("value") or {}
+        if "identity::Identity" in ((v.get("type") or {}).get("repr") or ""):
+            return ((v.get("json") or {}).get("inner") or {}).get("tribe_id")
+    return None
+
+
+def tribe_name(tid):
+    k = str(tid)
+    if k not in tribes["names"]:
+        try:
+            t = _http_json(WORLD_API + k)
+            tribes["names"][k] = {"name": t.get("name") or k, "ticker": t.get("nameShort") or ""}
+        except Exception:
+            return None
+    return tribes["names"][k]
+
+
+def tribe_worker():
+    """One lookup at a time, off the poll thread, so a slow chain read never stalls the overview."""
+    if tribes["mine"] is None:
+        t = gp.call("get_tribe")
+        if t.get("tribe_id"):
+            tribes["mine"] = str(t["tribe_id"]); tribe_name(t["tribe_id"])
+    while tribes["queue"]:
+        pid = tribes["queue"].pop(0)
+        try:
+            tid = lookup_tribe(pid)
+            if tid is not None:
+                tribe_name(tid)
+            tribes["pilots"][pid] = {"tribe": str(tid) if tid is not None else None, "t": time.time()}
+        except Exception:
+            tribes["pilots"][pid] = {"tribe": None, "t": time.time() - TRIBE_TTL + 300}   # try again in 5 min
+        time.sleep(0.3)
+    try:
+        json.dump({"pilots": tribes["pilots"], "names": tribes["names"]}, open(TRIBE_FILE, "w", encoding="utf-8"))
+    except Exception:
+        pass
+    tribes["busy"] = False
+
+
+def tribe_of(pid):
+    """Cached tribe for a pilot id, or None (and queue a lookup)."""
+    if not pid:
+        return None
+    pid = str(pid)
+    c = tribes["pilots"].get(pid)
+    if (c is None or time.time() - c["t"] > TRIBE_TTL) and pid not in tribes["queue"]:
+        tribes["queue"].append(pid)
+    if tribes["queue"] and not tribes["busy"]:
+        tribes["busy"] = True
+        threading.Thread(target=tribe_worker, daemon=True).start()
+    if not c or not c.get("tribe"):
+        return None
+    n = tribes["names"].get(c["tribe"]) or {}
+    return {"id": c["tribe"], "name": n.get("name") or c["tribe"], "ticker": n.get("ticker") or "",
+            "mine": c["tribe"] == tribes["mine"]}
+
+
 # ---------- known hostiles (KOS list) ----------
 # One pilot name per line in hostiles.txt (case ignored, # starts a comment), so a tribe can share the same file.
 # A ship whose pilot is on the list is flagged kos; the page raises an alarm when one comes on grid.
@@ -274,16 +392,23 @@ def load_hostiles():
     names = []
     with open(HOSTILES_FILE, encoding="utf-8") as f:
         for line in f:
-            n = line.split("#")[0].strip()
+            n = norm_hostile(line)
             if n and n.lower() not in {x.lower() for x in names}:
                 names.append(n)
     hostiles.update(mtime=mt, names=names, keys=frozenset(n.lower() for n in names))
 
 
+def norm_hostile(n):
+    n = str(n).split("#")[0].strip()[:80]
+    if n.lower().startswith("tribe:"):
+        n = "tribe: " + n[6:].strip()
+    return n
+
+
 def save_hostiles(names):
     seen, out = set(), []
     for n in names:
-        n = str(n).split("#")[0].strip()[:80]
+        n = norm_hostile(n)
         if n and n.lower() not in seen:
             seen.add(n.lower()); out.append(n)
     with open(HOSTILES_FILE, "w", encoding="utf-8") as f:
@@ -295,11 +420,16 @@ def save_hostiles(names):
 def flag_hostiles(objs):
     load_hostiles()
     on_grid = []
+    tkeys = {k[6:].strip() for k in hostiles["keys"] if k.startswith("tribe:")}
     for o in objs:
         pn = o.get("pilot_name")
-        o["kos"] = bool(pn) and pn.lower() in hostiles["keys"]
+        by_name = bool(pn) and pn.lower() in hostiles["keys"]
+        by_tribe = bool(o.get("tribe")) and (o["tribe"].lower() in tkeys or (o.get("tribe_ticker") or "").lower() in tkeys)
+        o["kos"] = by_name or by_tribe
+        o["kos_why"] = "pilot" if by_name else ("tribe" if by_tribe else None)
         if o["kos"] and not o.get("ghost"):
-            on_grid.append({"name": pn, "ball_id": str(o.get("ball_id")), "distance": o.get("distance")})
+            on_grid.append({"name": pn, "ball_id": str(o.get("ball_id")), "distance": o.get("distance"),
+                            "ticker": o.get("tribe_ticker") or "", "why": o["kos_why"]})
     return on_grid
 
 
@@ -326,6 +456,10 @@ def merge_pilots(objs):
         o["pilot_name"] = sh.get("pilot_name")
         o["owner_name"] = sh.get("owner_name") or None
         o["iff"] = sh.get("iff")
+        o["pilot_id"] = sh.get("pilot_id")
+        tr = tribe_of(sh.get("pilot_id"))
+        if tr:
+            o["tribe"], o["tribe_ticker"], o["own_tribe"] = tr["name"], tr["ticker"], tr["mine"]
         o["empty"] = sh.get("pilot_name") is None
 
 
@@ -1155,7 +1289,7 @@ class H(BaseHTTPRequestHandler):
             elif cmd == "hostile_add":
                 cur.append(req.get("name") or "")
             else:
-                cur = [n for n in cur if n.lower() != str(req.get("name") or "").strip().lower()]
+                cur = [n for n in cur if n.lower() != norm_hostile(req.get("name") or "").lower()]
             return self._send(200, json.dumps({"hostiles": save_hostiles(cur)}))
         if cmd == "pair":
             if not pairing["running"]:

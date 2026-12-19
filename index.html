@@ -99,6 +99,9 @@
   .msg{color:var(--dim);font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .msg.bad{color:#fff;background:rgba(224,68,58,.35);padding:2px 6px;border:1px solid var(--hostile)}.msg.good{color:#7c7}
   tr.kos td{color:#ff6b61;font-weight:600}
+  .tk{color:var(--dim);font-weight:400;margin-right:5px;font-size:11px}
+  tr.own td.nm{color:#7fc7a8}
+  tr.own .tk{color:#5fa889}
   tr.kos td.ic{box-shadow:inset 3px 0 0 var(--hostile)}
   .kosbar{display:flex;align-items:center;gap:10px;padding:5px 10px;background:rgba(224,68,58,.28);border-bottom:1px solid var(--hostile);
     color:#fff;font-size:12px;letter-spacing:.04em;animation:kosb 1s steps(2) infinite}
@@ -148,9 +151,9 @@
   <div class="kosbar" id="kosbar" hidden><b>HOSTILE ON GRID</b><span class="who2" id="koswho"></span>
     <button class="btn" id="kosack" title="Stop the blinking and sound until someone new shows up">Ack</button></div>
   <div class="kpanel" id="kpanel" hidden>
-    <textarea id="kedit" spellcheck="false" placeholder="One pilot name per line"></textarea>
+    <textarea id="kedit" spellcheck="false" placeholder="One pilot name per line&#10;tribe: SOMETRIBE"></textarea>
     <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
-      <span class="note">One pilot name per line, case ignored. Paste a list from your tribe, or right-click a pilot &rarr; Mark hostile.</span></div>
+      <span class="note">One pilot name per line, case ignored. A whole tribe: <b>tribe: Name</b> or <b>tribe: TICKER</b>. Paste a list from your tribe, or right-click a pilot.</span></div>
   </div>
   <div class="tabs" id="tabs"></div>
   <div class="tools">
@@ -320,7 +323,7 @@ function render(){
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
   let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
-    .filter(o => !q || [o.name,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
+    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
   const key = COLS[ui.sort][1];
   rows.sort((a,b)=>{ // threats always on top, then the chosen column
     const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
@@ -330,11 +333,11 @@ function render(){
 
   $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
-    const cls = [hostile(o)&&'hostile', o.kos&&'kos', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
+    const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm">${esc(shown(o))}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${o.tribe_ticker?`<span class="tk">[${esc(o.tribe_ticker)}]</span>`:''}${esc(shown(o))}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -442,7 +445,8 @@ $('rows').addEventListener('contextmenu', e=>{
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
-    (o.pilot_name ? '<div class="msep"></div>'+(o.kos ? `<button class="mi" data-k="del">Remove from hostiles</button>` : `<button class="mi" data-k="add">Mark hostile</button>`) : '')+
+    (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? `<button class="mi" data-k="del">Remove from hostiles</button>` : `<button class="mi" data-k="add">Mark hostile</button>`)+
+      (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
@@ -453,7 +457,11 @@ $('rows').addEventListener('contextmenu', e=>{
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
   if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
-    if (o && o.pilot_name) kosCmd(m.dataset.k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name}); return; }
+    const k = m.dataset.k;
+    if (o && (k==='add'||k==='del') && o.pilot_name) kosCmd(k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name});
+    if (o && k==='tadd' && o.tribe) kosCmd('hostile_add', {name:'tribe: '+o.tribe});
+    if (o && k==='tdel' && o.tribe){ (async()=>{ for (const n of [o.tribe, o.tribe_ticker].filter(Boolean)) await kosCmd('hostile_remove', {name:'tribe: '+n}); })(); }
+    return; }
   closeMenu(); doAct(m.dataset.a, menu.dataset.b, m.dataset.d!=null ? +m.dataset.d : undefined);
 });
 document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
@@ -491,7 +499,7 @@ function kosAlarm(list, names){
   bar.hidden = !list.length;
   bar.classList.toggle('ack', list.length>0 && [...now].every(n=>kosAcked.has(n)));
   $('koswho').textContent = list.slice().sort((a,b)=>(a.distance??1e18)-(b.distance??1e18))
-    .map(k=>`${k.name} (${dist(k.distance)})`).join(' · ');
+    .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${dist(k.distance)})`).join(' · ');
 }
 $('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
 $('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden;
