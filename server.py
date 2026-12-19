@@ -372,6 +372,79 @@ def jlog(msg):
         pass
 
 
+# ---------- braking: each ship coasts by its own time constant ----------
+# Speed eases off exponentially (EVE-style physics): v(t) = v0 * exp(-t/tau), so letting go at speed v the ship
+# coasts about tau * v before it is slow. Under Leap it speeds up by the same law, v = vmax * (1 - exp(-t/tau)),
+# so tau is measured on every trip, before letting go: heavier ships and full holds show a bigger tau.
+BRAKE_FILE = os.path.join(DATA, "leap-brake.json")
+BRAKE_PAD_M = 2000        # let go this much earlier than the estimate on top
+DEFAULT_TAU = 9.0         # seconds, when nothing is measured or stored yet (cautious)
+
+
+def _brake_db():
+    try:
+        return json.load(open(BRAKE_FILE))
+    except Exception:
+        return {}
+
+
+class Brake:
+    """Per trip: collects (time, speed) while the Leap speeds up, fits tau, and says when to let go.
+    After the trip, records how far the ship really coasted so the next trip in this ship is corrected."""
+
+    def __init__(self, ship):
+        self.key = str(ship.get("ship_item_id") or ship.get("type_name") or "ship")
+        self.saved = _brake_db().get(self.key, {})
+        self.samples = []
+        self.tau_fit = None
+
+    def sample(self, v, vmax):
+        if vmax > 500 and 0.08 * vmax < v < 0.92 * vmax:
+            self.samples.append((time.time(), math.log(vmax - v)))
+            if len(self.samples) >= 4 and self.samples[-1][0] - self.samples[0][0] > 1.5:
+                ts, ys = [p[0] for p in self.samples], [p[1] for p in self.samples]
+                mt, my = sum(ts) / len(ts), sum(ys) / len(ys)
+                den = sum((t - mt) ** 2 for t in ts)
+                slope = sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den if den else 0
+                if slope < 0:
+                    self.tau_fit = min(60.0, max(1.0, -1 / slope))
+
+    def tau(self):
+        t = self.tau_fit or self.saved.get("tau") or DEFAULT_TAU
+        return t * self.saved.get("ratio", 1.1)          # learned correction (starts 10% cautious)
+
+    def coast(self, v):
+        return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M
+
+    def learn(self, v0, coasted):
+        """coasted = metres from letting go to under 100 m/s, at release speed v0."""
+        t = self.tau_fit or self.saved.get("tau") or DEFAULT_TAU
+        if v0 < 500 or coasted <= 0:
+            return
+        ratio = coasted / (t * (v0 - 100))
+        old = self.saved.get("ratio", 1.1)
+        db = _brake_db()
+        db[self.key] = {"tau": round(t, 2), "ratio": round(min(3.0, max(0.5, 0.4 * old + 0.6 * ratio)), 3),
+                        "last_v": round(v0), "last_coast_m": round(coasted)}
+        try:
+            json.dump(db, open(BRAKE_FILE, "w"), indent=1)
+        except Exception:
+            pass
+        jlog(f"braking learned: tau {t:.1f} s, coasted {coasted/1000:.1f} km from {v0:,.0f} m/s")
+
+
+def settle(brake, v0, p0):
+    """After letting go: wait until slow, then teach the brake how far the ship really coasted."""
+    sh = {}
+    for _ in range(90):
+        sh = gp.call("get_ship_state")
+        if (sh.get("speed") or 0) < 100:
+            break
+        time.sleep(0.5)
+    if p0 and "position" in sh:
+        brake.learn(v0, math.dist(p0, sh["position"]))
+
+
 def leap_module():
     mods = gp.call("list_modules").get("modules", [])
     leaps = [m for m in mods if m.get("type_name") == "Leap" and m.get("online")]
@@ -408,16 +481,19 @@ def leap_to(ball, gap):
         if r.get("code"):
             return jlog("Leap refused: " + r.get("message", r["code"]))
         d0 = gp.call("get_direction", ball_id=ball).get("distance", dist)
-        deadline = time.time() + d0 / 2000 + 20
+        deadline = time.time() + d0 / 2000 + 30
         last = d0
+        brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
         while time.time() < deadline and not job["stop"]:
             d = gp.call("get_direction", ball_id=ball).get("distance")
             sh = gp.call("get_ship_state")
             v = sh.get("speed") or 0
+            brake.sample(v, sh.get("max_speed") or 0)
             if d is None:
                 jlog("target lost: letting go"); break
-            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s")
-            if d < gap + BRAKE_M + v * LEAD_S:
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s (coast ~{brake.coast(v)/1000:,.0f} km)")
+            p_rel = sh.get("position")
+            if d < gap + brake.coast(v):
                 break
             if d > last + 200:
                 jlog("gap opening (passed it): letting go"); break
@@ -427,10 +503,7 @@ def leap_to(ball, gap):
         gp.call("deactivate_module", module_id=leap)
         leap = None
         gp.call("stop")
-        for _ in range(25):
-            if (gp.call("get_ship_state").get("speed") or 0) < 100:
-                break
-            time.sleep(1)
+        settle(brake, v, p_rel)
         if job["stop"]:
             return
         d = gp.call("get_direction", ball_id=ball).get("distance")
@@ -702,11 +775,14 @@ def leap_point(p):
         if r.get("code"):
             jlog("Leap refused: " + plain_error(r).get("message", r["code"])); return
         last, deadline = 1e30, time.time() + 120
+        brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
         while time.time() < deadline and not job["stop"]:
             sh = gp.call("get_ship_state")
             d, v = math.dist(sh["position"], p), sh.get("speed") or 0
-            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s")
-            if d < BRAKE_M + v * LEAD_S or d > last + 200:
+            brake.sample(v, sh.get("max_speed") or 0)
+            p_rel = sh["position"]
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s (coast ~{brake.coast(v)/1000:,.0f} km)")
+            if d < brake.coast(v) or d > last + 200:
                 break
             last = d
             if (sh.get("max_speed") or 0) < 500:
@@ -714,10 +790,10 @@ def leap_point(p):
     finally:
         gp.call("deactivate_module", module_id=leap)
         gp.call("stop")
-        for _ in range(25):
-            if (gp.call("get_ship_state").get("speed") or 0) < 100:
-                break
-            time.sleep(1)
+        try:
+            settle(brake, v, p_rel)
+        except NameError:               # left before the Leap started
+            pass
 
 
 def find_shade(ball=None):
