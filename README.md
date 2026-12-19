@@ -35,6 +35,8 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 
 Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. **Ack** stops the blinking until someone new shows up, and a pilot who leaves and comes back sets it off again. The **Hostiles** tab lists only them.
 
+**Your own alarm sounds:** put a file called `alarm-arrival.mp3` (played when a hostile comes on grid) and/or `alarm-swarm.mp3` (played when a third hostile shows up, so more than 2 on grid at once) in `%LOCALAPPDATA%\GhostOverview`. `.m4a`, `.wav` and `.ogg` work too. Without them it beeps. No sounds come with the app.
+
 Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostiles** to edit the list. It has two boxes: **Pilots** (one name per line) and **Tribes** (a tribe name or ticker per line; every member counts). Case is ignored. In the overview a flagged pilot carries a **KOS pilot** or **KOS tribe** tag, and the alarm bar says which tribe set it off. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name. To flag a whole tribe, add a line **tribe: Name** or **tribe: TICKER**, or right-click one of its pilots and choose **Mark whole tribe hostile**.
 
 ### Tribes

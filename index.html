@@ -494,10 +494,17 @@ $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
 // ---------- known hostiles: alarm bar, sound, list editor ----------
 ui.kosSound ??= true;
-let kosSeen = new Set(), kosAcked = new Set();
+let kosSeen = new Set(), kosAcked = new Set(), kosCount = 0, playing = null;
+const SWARM = 3;   // this many hostiles on grid at once (more than 2) plays the swarm sound instead
+// Your own sound files (alarm-arrival.*, alarm-swarm.* next to the hostile list); a beep when there are none
+function alarm(kind){
+  const url = data && data.sounds && data.sounds[kind];
+  if (!url){ beep(kind==='swarm' ? 6 : 3); return; }
+  try{ if (playing) playing.pause(); playing = new Audio(url); playing.play().catch(()=>beep(3)); }catch(e){ beep(3); }
+}
 function drawSnd(){ $('kossnd').textContent = ui.kosSound ? 'Sound on' : 'Sound off'; }
 drawSnd();
-$('kossnd').onclick = () => { ui.kosSound = !ui.kosSound; save(); drawSnd(); if (ui.kosSound) beep(1); };
+$('kossnd').onclick = () => { ui.kosSound = !ui.kosSound; save(); drawSnd(); if (ui.kosSound) alarm('arrival'); else if (playing) playing.pause(); };
 let actx = null;
 function beep(n){
   try{
@@ -515,8 +522,9 @@ function kosAlarm(list, names){
   $('kosn').textContent = nt ? `${names.length-nt} · ${nt} tribe${nt===1?'':'s'}` : names.length;
   const now = new Set(list.map(k=>k.name.toLowerCase()));
   const fresh = [...now].filter(n=>!kosSeen.has(n));
-  if (fresh.length){ fresh.forEach(n=>kosAcked.delete(n)); if (ui.kosSound) beep(3); }
-  kosSeen = now;
+  if (fresh.length){ fresh.forEach(n=>kosAcked.delete(n));
+    if (ui.kosSound) alarm(now.size >= SWARM && kosCount < SWARM ? 'swarm' : 'arrival'); }
+  kosSeen = now; kosCount = now.size;
   for (const n of [...kosAcked]) if (!now.has(n)) kosAcked.delete(n);   // gone again: a return alarms anew
   const bar = $('kosbar');
   bar.hidden = !list.length;

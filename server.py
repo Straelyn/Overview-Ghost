@@ -480,6 +480,28 @@ def save_hostiles(names):
     return hostiles["names"]
 
 
+# Alarm sounds are the user's own files in DATA (never shipped): alarm-arrival.* plays when a hostile comes on grid,
+# alarm-swarm.* when there are more than 2 on grid at once. Without them the page beeps.
+SOUND_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg"}
+
+
+def sound_file(kind):
+    for ext in SOUND_TYPES:
+        f = os.path.join(DATA, f"alarm-{kind}{ext}")
+        if os.path.isfile(f):
+            return f
+    return None
+
+
+def sounds():
+    out = {}
+    for k in ("arrival", "swarm"):
+        f = sound_file(k)
+        if f:
+            out[k] = f"/sound/{k}?v={int(os.path.getmtime(f))}"
+    return out
+
+
 def flag_hostiles(objs):
     load_hostiles()
     on_grid = []
@@ -1335,7 +1357,14 @@ class H(BaseHTTPRequestHandler):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
-                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"])))
+                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"],
+                                                   sounds=sounds())))
+        if self.path.startswith("/sound/"):
+            f = sound_file(self.path.split("/")[2].split("?")[0])
+            if not f:
+                return self._send(404, "{}")
+            with open(f, "rb") as fh:
+                return self._send(200, fh.read(), SOUND_TYPES[os.path.splitext(f)[1]])
         if self.path.split("?")[0] in ("/", "/index.html"):
             with open(os.path.join(RES, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
