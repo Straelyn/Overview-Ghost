@@ -160,7 +160,11 @@ function kind(o){
   if (o.scenery) return 'struct';
   const g = (o.group_name||'').toLowerCase(), t = (o.type_name||'').toLowerCase();
   if (/drone/.test(g)) return 'drone';
-  if (/ship|assembly|hauler|frigate|cruiser|corvette/.test(g)) return 'ship';
+  if (/beacon/.test(g+' '+t)) return 'struct';
+  // deployed guns: Cycle 8's Field Sentry is in group Payload; older turrets are Defense / Mobile ... Sentry
+  if (/sentry|turret|payload|defen[cs]e|battery/.test(g) || /sentry|turret/.test(t)) return 'sentry';
+  // Cycle 8 player ships are Assemblies in group Modular (category Ship)
+  if (/ship|assembly|modular|hauler|frigate|cruiser|corvette/.test(g) || t==='assembly') return 'ship';
   if (/asteroid|rock|regolith/.test(g)) return 'rock';
   if (/rift|rupture|anomal/.test(g) || /rupture|rift/.test(t)) return 'rift';
   if (/container|cache|wreck|can/.test(g)) return 'can';
@@ -172,12 +176,13 @@ function hostile(o){
   const g = (o.group_name||'').toLowerCase();
   return /conservator|feral|rogue|pirate|hostile|drifter|npc/.test(g) && kind(o)!=='can';
 }
-const COL = {ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
+const COL = {sentry:'#ff9f5a',ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
   can:'var(--loot)',struct:'var(--struct)',celestial:'#d8d8a0',other:'#8a959c'};
 function icon(o){
   const k = kind(o), h = hostile(o);
   const c = h ? 'var(--hostile)' : o.scenery ? '#7d8a91' : COL[k];
   const shapes = {
+    sentry:'<circle cx="7" cy="9" r="3.2" fill="none" stroke-width="1.4"/><path d="M7 6 L7 1.5 M5 2 H9" stroke-width="1.4"/>',
     ship:'<path d="M7 1 L13 13 L7 10 L1 13 Z" fill="none" stroke-width="1.4"/>',
     drone:'<path d="M7 3 L11 11 L3 11 Z" stroke-width="1.4" fill-opacity=".35"/>',
     rock:'<circle cx="7" cy="7" r="4.5" fill="none" stroke-dasharray="2 1.5" stroke-width="1.4"/>',
@@ -193,10 +198,10 @@ function icon(o){
 // ---------- tabs / presets ----------
 const TABS = [
   ['General', o => true],
-  ['Combat',  o => kind(o)==='ship' || kind(o)==='drone' || hostile(o) || o._tgt],
+  ['Combat',  o => ['ship','drone','sentry'].includes(kind(o)) || hostile(o) || o._tgt],
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
-  ['Structures', o => kind(o)==='struct' || kind(o)==='celestial'],
+  ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
 ];
 const COLL_TAB = 5;
