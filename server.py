@@ -162,7 +162,10 @@ def plain_error(out):
 gp = GP()
 state = {"ok": False, "t": 0, "ship": None, "targets": None, "objects": [], "error": "starting"}
 prev = {}  # ball_id -> (distance, time)
-coll = {"t": 0, "sys": None, "objects": []}
+coll = {"t": 0, "sys": None, "objects": [], "reach": None, "every": None}
+COLL_SLOW_S = 0.8         # a scan slower than this stalls the game (Dungeon Decor sites: 3.5 s at 20 km)
+COLL_SMALL = 5000         # ... so such systems are scanned only this far (0.2 s there)
+COLL_BUDGET = 0.04        # and never more than this share of the game's time
 perm = {"t": 0, "denied": {}}  # action -> message, for actions this program's pairing does not allow
 
 
@@ -182,9 +185,16 @@ def collidables(ship):
     """Hulls you can fly into within COLL_REACH, cached COLL_S seconds."""
     now = time.time()
     if coll["sys"] != ship.get("solar_system_id"):
-        coll.update(t=0, sys=ship.get("solar_system_id"), objects=[])
-    if now - coll["t"] >= COLL_S:
-        r = gp.call("list_collision_objects", reach=COLL_REACH)
+        coll.update(t=0, sys=ship.get("solar_system_id"), objects=[], reach=COLL_REACH, every=COLL_S)
+    if job["running"]:
+        return coll["objects"]        # travelling: keep the game free for the flight
+    if now - coll["t"] >= coll["every"]:
+        t0 = time.time()
+        r = gp.call("list_collision_objects", reach=coll["reach"])
+        took = time.time() - t0
+        if took > COLL_SLOW_S and coll["reach"] > COLL_SMALL:
+            coll["reach"] = COLL_SMALL
+        coll["every"] = max(COLL_S, took / COLL_BUDGET)
         if "objects" in r:
             coll.update(t=now, objects=r["objects"])
         elif r.get("code") != "too_soon":
@@ -208,9 +218,20 @@ def is_invisible(c):
     return not tn or "decor" in tn
 
 
+pilots = {"t": 0, "balls": frozenset(), "ships": []}
+PILOTS_S = 10             # re-read who flies what at least this often, or at once when a new ship appears
+
+
 def merge_pilots(objs):
     """list_ships names who flies each ship (pilot_name) and who owns it; the overview only has the hull's name."""
-    r = gp.call("list_ships")
+    ships_now = frozenset(str(o.get("ball_id")) for o in objs
+                          if any(w in ((o.get("type_name") or "") + (o.get("group_name") or "")).lower()
+                                 for w in ("assembly", "modular", "ship")))
+    if not (ships_now <= pilots["balls"]) or time.time() - pilots["t"] >= PILOTS_S:
+        r = gp.call("list_ships")
+        if "ships" in r:
+            pilots.update(t=time.time(), balls=ships_now, ships=r["ships"])
+    r = {"ships": pilots["ships"]}
     by_ball = {str(o.get("ball_id")): o for o in objs}
     for sh in r.get("ships") or []:
         o = by_ball.get(str(sh.get("ball_id")))
@@ -316,6 +337,10 @@ def remember_and_match(objs, ship, sigs, now):
     objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
 
 
+SIG_S = 6                 # signatures change slowly: read them every 6 s, not every pass
+sigs = {"t": 0, "list": []}
+
+
 def poll():
     global prev
     while True:
@@ -329,8 +354,9 @@ def poll():
             merge_pilots(objs)
             merge_collidables(objs, ship)
             now = time.time()
-            sg = gp.call("list_signatures")
-            remember_and_match(objs, ship, sg.get("signatures") or [], now)
+            if now - sigs["t"] >= SIG_S:
+                sigs.update(t=now, list=gp.call("list_signatures").get("signatures") or [])
+            remember_and_match(objs, ship, sigs["list"], now)
             nxt = {}
             for o in objs:
                 if o.get("ghost"):
@@ -347,7 +373,7 @@ def poll():
             err = ov.get("code") if "objects" not in ov else None
             state.update(need_pair=False)
             state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
-                         objects=objs, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=COLL_REACH, error=(ov.get("message") if err else None))
+                         objects=objs, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
         else:
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None,
                          need_pair=ship.get("code") == "not_paired",
@@ -377,6 +403,7 @@ def jlog(msg):
 # coasts about tau * v before it is slow. Under Leap it speeds up by the same law, v = vmax * (1 - exp(-t/tau)),
 # so tau is measured on every trip, before letting go: heavier ships and full holds show a bigger tau.
 BRAKE_FILE = os.path.join(DATA, "leap-brake.json")
+LEAP_TICK = 0.35          # seconds between reads while Leaping (no faster: it makes the game stutter)
 BRAKE_PAD_M = 2000        # let go this much earlier than the estimate on top
 DEFAULT_TAU = 9.0         # seconds, when nothing is measured or stored yet (cautious)
 
@@ -414,7 +441,7 @@ class Brake:
         return t * self.saved.get("ratio", 1.1)          # learned correction (starts 10% cautious)
 
     def coast(self, v):
-        return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M
+        return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M + v * (LEAP_TICK + 0.3)   # + travel until the next read
 
     def learn(self, v0, coasted):
         """coasted = metres from letting go to under 100 m/s, at release speed v0."""
@@ -485,6 +512,7 @@ def leap_to(ball, gap):
         last = d0
         brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
         while time.time() < deadline and not job["stop"]:
+            time.sleep(LEAP_TICK)
             d = gp.call("get_direction", ball_id=ball).get("distance")
             sh = gp.call("get_ship_state")
             v = sh.get("speed") or 0
@@ -777,6 +805,7 @@ def leap_point(p):
         last, deadline = 1e30, time.time() + 120
         brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
         while time.time() < deadline and not job["stop"]:
+            time.sleep(LEAP_TICK)
             sh = gp.call("get_ship_state")
             d, v = math.dist(sh["position"], p), sh.get("speed") or 0
             brake.sample(v, sh.get("max_speed") or 0)
