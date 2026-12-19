@@ -70,6 +70,10 @@ The app reads the game every 2 seconds and checks collision hulls less often, sc
 
 Windows may warn that the exe is from an unknown publisher, because it isn't code-signed. If you'd rather not run it, use the Python source below.
 
+## Several game clients
+
+If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+
 ## Updates
 
 From 1.6.4 on, the exe keeps itself current. Each time it starts, it asks GitHub for the newest release. If there's a newer one, it downloads it, checks it against the SHA-256 checksum GitHub publishes for the file, swaps it in under the same file name (your shortcut keeps working) and restarts. If anything fails, it carries on with the version you have. While it runs, it checks again every 3 hours and, if something new is out, shows a green **Update** button in the title bar instead of restarting in the middle of a fight. Hover the title to see which version you're on.

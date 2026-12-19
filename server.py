@@ -82,6 +82,95 @@ def game_running():
     return None
 
 
+# ---------- several game clients: one overview, a button per logged-in character ----------
+CHAR_FILE = os.path.join(DATA, "character.txt")   # the character you picked last
+client = {"pid": None, "name": None, "list": [], "t": 0}
+
+
+def clients():
+    """Running game clients from the registry (pid checked, since a crash can leave its file), oldest first."""
+    if time.time() - client["t"] < 3:
+        return client["list"]
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    out = []
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            if d.get("pid") and _pid_alive(d["pid"]):
+                out.append({"pid": int(d["pid"]), "name": d.get("character_name") or f"client {d['pid']}",
+                            "started": d.get("started_at") or 0})
+        except Exception:
+            pass
+    out.sort(key=lambda c: c["started"])
+    client.update(list=[{"pid": c["pid"], "name": c["name"]} for c in out], t=time.time())
+    return client["list"]
+
+
+def pick_client():
+    """Keep following the chosen character; if it logged off, take the one you used last, else the first."""
+    cl = clients()
+    if any(c["pid"] == client["pid"] for c in cl):
+        return
+    want = None
+    try:
+        want = open(CHAR_FILE, encoding="utf-8").read().strip().lower()
+    except Exception:
+        pass
+    pick = next((c for c in cl if want and c["name"].lower() == want), None) or (cl[0] if cl else None)
+    switch_client(pick["pid"] if pick else None, save=False)
+
+
+def switch_client(pid, save=True):
+    """Point Ghost Protocol at another client and forget everything about the old one's grid."""
+    c = next((c for c in clients() if c["pid"] == pid), None)
+    if pid is not None and not c:
+        return {"code": "no_client", "message": "that game client is not running any more"}
+    if pid == client["pid"]:
+        return {"client": pid}
+    client.update(pid=pid, name=c["name"] if c else None)
+    if save and c:
+        with open(CHAR_FILE, "w", encoding="utf-8") as f:
+            f.write(c["name"])
+    if job["running"]:
+        job["stop"] = True            # a Leap or shade run belongs to the old ship
+    if fire["on"]:
+        fire["stop"] = True
+    point["until"] = 0
+    gp.restart()
+    memory.clear()
+    coll.update(t=0, sys=None, objects=[], reach=None, every=None)
+    pilots.update(t=0, balls=frozenset(), ships=[])
+    sigs.update(t=0, list=[])
+    perm["t"] = 0
+    global prev
+    prev = {}
+    state.update(ship={}, objects=[], targets=None, kos=[], error=None)
+    return {"client": pid}
+
+
+def pid_args():
+    return ["--pid", str(client["pid"])] if client["pid"] else []
+
+
+sys_names = {}            # solar_system_id -> name (list_landmarks gives it; once per system)
+
+
+def system_name(sysid):
+    if not sysid:
+        return None
+    if sysid not in sys_names:
+        r = gp.call("list_landmarks", kind="sun")
+        if r.get("solar_system_name"):
+            sys_names[sysid] = r["solar_system_name"]
+            suns = r.get("landmarks") or []
+            if suns and sysid not in sun_cache:
+                sun_cache[sysid] = suns[0]["position"]
+        else:
+            return None
+    return sys_names[sysid]
+
+
 PORT = int(os.environ.get("GHOST_OVERVIEW_PORT") or 8765)
 POLL_S = 2.0
 COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
@@ -102,7 +191,7 @@ class GP:
         if not exe:
             raise FileNotFoundError("game_not_found")
         self.started = time.time()
-        self.p = subprocess.Popen([exe, "--program", PROGRAM, "mcp"], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen([exe, "--program", PROGRAM] + pid_args() + ["mcp"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                                   creationflags=NO_WINDOW)
         self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -770,8 +859,11 @@ def poll():
                          error="game not running")
             time.sleep(3)
             continue
+        pick_client()
         check_perms()
         ship = gp.call("get_ship_state")
+        if ship.get("solar_system_id"):
+            ship["solar_system_name"] = system_name(ship["solar_system_id"])
         if ship.get("in_space"):
             ov = gp.call("list_overview", limit=500, ships_first=True)
             tg = gp.call("list_targets")
@@ -1091,7 +1183,7 @@ def pair():
         exe = find_exe()
         if not exe:
             pairing["status"] = REASONS["game_not_found"]; return
-        p = subprocess.run([exe, "--program", PROGRAM, "pair", "--scopes", SCOPES], capture_output=True, text=True,
+        p = subprocess.run([exe, "--program", PROGRAM] + pid_args() + ["pair", "--scopes", SCOPES], capture_output=True, text=True,
                            timeout=300, creationflags=NO_WINDOW)
         out = (p.stdout or "") + (p.stderr or "")
         if '"scopes"' in out and p.returncode == 0:
@@ -1490,6 +1582,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
+                                                   clients=clients(), client=client["pid"],
                                                    sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
@@ -1512,6 +1605,11 @@ class H(BaseHTTPRequestHandler):
         cmd = req.get("cmd")
         if cmd == "sound_set":
             return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
+        if cmd == "client":
+            try:
+                return self._send(200, json.dumps(switch_client(int(req.get("pid")))))
+            except (TypeError, ValueError):
+                return self._send(400, json.dumps({"code": "bad_pid"}))
         if cmd == "hostile_url":
             return self._send(200, json.dumps(set_shared_url(req.get("url"))))
         if cmd in ("hostile_add", "hostile_remove", "hostile_set"):

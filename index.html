@@ -137,6 +137,7 @@
   body.ov .win{inset:0;border-color:#2f3b44}
   body.ov .title{cursor:move;white-space:nowrap}
   body.ov #gpl{display:none}
+  .seg.chars{margin-right:8px;flex-shrink:0} .seg.chars[hidden]{display:none} .seg.chars button{padding:2px 8px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #shipline{overflow:hidden;text-overflow:ellipsis;min-width:0}
   body.ov td{padding:1px 6px}
   .ovonly{display:none}
@@ -155,6 +156,7 @@
   <div class="title">
     <span class="dot off" id="dot"></span><b>OVERVIEW//GHOST</b><span class="stat" id="gpl">Ghost Protocol</span>
     <span class="sp"></span>
+    <div class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this overview follows"></div>
     <span class="stat" id="shipline"></span>
     <button class="btn pairb" id="pairb" hidden>Pair with game</button>
     <span class="ovonly" style="gap:2px;align-items:center;margin-left:8px">
@@ -397,13 +399,14 @@ function render(){
   $('count').textContent = data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
   const s = data && data.ship;
   $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
-  $('shipline').innerHTML = s && s.in_space ? `<em>${esc(s.ship_name||s.type_name)}</em> · system <em>${s.solar_system_id}</em> · `+
+  $('shipline').innerHTML = s && s.in_space ? `<em>${esc(s.ship_name||s.type_name)}</em> · <em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em> · `+
     `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s · ${esc(s.warp_phase||s.mode_name||'')}` +
     ` · <em>${(T.locked||[]).length}</em> locked${tby.size?` · <span style="color:var(--warn)">${tby.size} targeting you</span>`:''}` : '';
 
   kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
   if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
+  drawChars();
   const sel = objs.find(o=>String(o.ball_id)===selected);
   const denied = (data && data.denied) || {};
   const job = (data && data.job) || {}, jobOn = !!job.running;
@@ -575,6 +578,26 @@ function kosAlarm(list, names){
   $('koswho').textContent = list.slice().sort((a,b)=>(a.distance??1e18)-(b.distance??1e18))
     .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${k.why==='tribe'?'tribe '+(k.ticker||'')+', ':''}${dist(k.distance)})`).join(' · ');
 }
+// ---------- several game clients: a button per logged-in character ----------
+let charsKey = '';
+function drawChars(){
+  const cl = (data && data.clients) || [], cur = data && data.client;
+  const key = JSON.stringify([cl, cur]);
+  if (key === charsKey) return;
+  charsKey = key;
+  $('chars').hidden = cl.length < 2;
+  $('chars').innerHTML = cl.map(c => `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}" title="${esc(c.name)} (game pid ${c.pid})">${esc(c.name)}</button>`).join('');
+}
+$('chars').addEventListener('mousedown', e=>e.stopPropagation());
+$('chars').onclick = async e => {
+  const b = e.target.closest('button'); if (!b || b.classList.contains('on')) return;
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'client', pid:+b.dataset.pid})})).json();
+    if (r.code) msg(r.message || r.code, 'bad');
+    else { msg('now following ' + b.textContent, 'good'); selected = null; }
+  }catch(err){ msg('server not reachable','bad'); }
+  tick();
+};
 $('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
 $('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true; drawOwn();
   if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
