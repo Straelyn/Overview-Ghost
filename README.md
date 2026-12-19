@@ -1,0 +1,63 @@
+# OVERVIEW//GHOST
+
+An EVE Online–style **overview** for **EVE Frontier**, shown as a small always-on-top window over the game.
+
+EVE Frontier has no overview. This app reads what your ship can see through **Ghost Protocol**, CCP's official API for outside programs, which ships with the game. It does not read game memory, inject input or touch network traffic. Everything it does goes through Ghost Protocol, and only after you click **Allow** in the game.
+
+## What it shows
+
+- Everything your HUD labels around you, nearest first: distance, name, type, group, how fast it's closing or opening, and its bearing.
+- Tabs: **General**, **Combat**, **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
+- Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
+- Range buttons, a text filter, and columns you sort by clicking their headers.
+
+## What it can do
+
+Select a row and use the buttons along the bottom, or **right-click** a row to open a menu with every option for it:
+
+| Action | What it does |
+|---|---|
+| Lock / Unlock / Make active | The same as the game's targeting |
+| Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
+| Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
+| Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
+| Stop | Ends a Leap or an Orbit and stops the ship |
+
+The title bar sets how see-through the window is (100 / 90 / 75 / 60%). Drag the title bar to move the window and the bottom-right corner to resize it. It remembers where you left it.
+
+## Getting started
+
+1. Download **GhostOverview.exe** from the [Releases](../../releases) page.
+2. In EVE Frontier, open **Settings > GHOST PROTOCOL** and tick **Allow external programs**.
+3. Run the game **Windowed** or **Borderless**. Exclusive fullscreen draws over every other window.
+4. Start `GhostOverview.exe` and press **Pair with game**. A prompt opens in the game: click **Allow**.
+
+It pairs as the program `ghost-overview` and asks for these permissions:
+
+| Permission | Used for |
+|---|---|
+| observe | Reading the grid, your targets and your ship |
+| nav | Approach, Orbit, Stop, flying the last stretch |
+| combat | Lock, Unlock, Make active |
+| ship | Turning the Leap module on and off |
+
+The app reads the game every 2 seconds, plus collision hulls every 6 seconds, so it stays light on the client.
+
+Windows may warn that the exe is from an unknown publisher, because it isn't code-signed. If you'd rather not run it, use the Python source below.
+
+## Running from source
+
+Needs Windows and Python 3 with `pywebview`:
+
+```powershell
+py -m pip install pywebview
+py overlay.py
+```
+
+To build the exe yourself, install `pyinstaller` as well and run `build.ps1`. The result is `dist\GhostOverview.exe`.
+
+## Notes
+
+- Orbit at Leap speed is experimental. Small orbits may swing wider than the distance you picked.
+- Settings and a travel log live in `%LOCALAPPDATA%\GhostOverview`.
+- A fan project. It is not made by or affiliated with CCP Games. EVE Frontier and Ghost Protocol belong to CCP.

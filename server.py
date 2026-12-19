@@ -1,0 +1,564 @@
+"""OVERVIEW//GHOST: an EVE-style overview for EVE Frontier, fed by Ghost Protocol.
+
+One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled every POLL_S seconds:
+list_overview + list_targets + get_ship_state = 3 light reads per pass.
+Serves the page on http://127.0.0.1:8765  (run: py server.py)
+"""
+import json, math, subprocess, threading, time, os, sys, glob
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+FROZEN = getattr(sys, "frozen", False)
+# Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
+RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+# Files the app writes (window position, travel log).
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "GhostOverview") if FROZEN \
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs")
+os.makedirs(DATA, exist_ok=True)
+# The name this app pairs under in the game (Settings > GHOST PROTOCOL lists it).
+PROGRAM = os.environ.get("GHOST_OVERVIEW_PROGRAM") or "ghost-overview"
+SCOPES = "observe,nav,combat,ship"   # read the grid; fly (approach, orbit); lock; Leap module
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # no console window flashing up for ghostprotocol.exe
+
+
+def find_exe():
+    """ghostprotocol.exe of the running game: each client writes registry/<client>.json with its install root."""
+    env = os.environ.get("GHOSTPROTOCOL_EXE")
+    if env and os.path.isfile(env):
+        return env
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    best = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            exe = os.path.join(d.get("root", ""), "bin64", "ghostprotocol.exe")
+            if os.path.isfile(exe) and (best is None or d.get("heartbeat", 0) > best[0]):
+                best = (d.get("heartbeat", 0), exe)
+        except Exception:
+            pass
+    if best:
+        return best[1]
+    for root in (r"C:\CCP\EVE Frontier", os.path.expandvars(r"%ProgramFiles%\CCP\EVE Frontier")):
+        for exe in glob.glob(os.path.join(root, "*", "bin64", "ghostprotocol.exe")):
+            return exe
+    return None
+
+
+PORT = 8765
+POLL_S = 2.0
+COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
+COLL_REACH = 20000.0
+ACTIONS = {"approach", "lock_target", "unlock_target", "select_target"}
+
+
+class GP:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.p = None
+        self.n = 0
+        self.unpaired = False
+        self.started = 0
+
+    def _start(self):
+        exe = find_exe()
+        if not exe:
+            raise FileNotFoundError("game_not_found")
+        self.started = time.time()
+        self.p = subprocess.Popen([exe, "--program", PROGRAM, "mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                  creationflags=NO_WINDOW)
+        self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                 "clientInfo": {"name": "overview", "version": "1"}})
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.p.stdin.flush()
+        # An unpaired program is offered only Ghost Protocol's general tools, none of the game's commands
+        # (calls then fail "unknown command").
+        tools = (self._rpc("tools/list", {}).get("result") or {}).get("tools") or []
+        self.unpaired = not any(t.get("name") == "get_ship_state" for t in tools)
+
+    def _rpc(self, method, params):
+        self.n += 1
+        rid = self.n
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError("ghostprotocol closed")
+            msg = json.loads(line)
+            if msg.get("id") == rid:
+                return msg
+
+    def call(self, cmd, **args):
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.p is None or self.p.poll() is not None:
+                        self._start()
+                    if self.unpaired:
+                        if time.time() - self.started > 10:   # look again now and then (paired from elsewhere)
+                            self.restart_nolock(); self._start()
+                        if self.unpaired:
+                            return {"code": "not_paired", "message": REASONS["not_paired"]}
+                    msg = self._rpc("tools/call", {"name": cmd, "arguments": args})
+                    if "error" in msg:
+                        return plain_error(dict(msg["error"]))
+                    res = msg["result"]
+                    text = "".join(c.get("text", "") for c in res.get("content", []))
+                    try:
+                        out = json.loads(text)
+                    except Exception:
+                        out = {"code": "error" if res.get("isError") else "text", "message": text[:300]}
+                    if res.get("isError") and isinstance(out, dict):
+                        out.setdefault("code", "error")
+                    return plain_error(out)
+                except Exception as e:
+                    try:
+                        self.p.kill()
+                    except Exception:
+                        pass
+                    self.p = None
+                    if attempt == 2:
+                        if str(e) == "game_not_found":
+                            return {"code": "game_not_found", "message": REASONS["game_not_found"]}
+                        return {"code": "offline", "message": str(e)[:200]}
+
+    def restart_nolock(self):
+        try:
+            self.p and self.p.kill()
+        except Exception:
+            pass
+        self.p = None
+
+    def restart(self):
+        with self.lock:
+            self.restart_nolock()
+
+
+REASONS = {
+    "DeniedTargetInvulnerable": "the game won't lock it: target is invulnerable",
+    "no_autohelm": "Approach needs an auto-approach module fitted and online",
+    "not_approachable": "this can't be approached",
+    "unresolved": "not resolved yet: fly closer or scan it",
+    "warp_replaced": "warp is gone: casting replaces it",
+    "too_close": "too close to warp (needs 10,000 km)",
+    "not_locked": "it isn't locked",
+    "not_paired": "not paired with the game yet: press Pair, then click Allow in the game",
+    "game_not_found": "EVE Frontier isn't running, or Ghost Protocol is off (game Settings > GHOST PROTOCOL > Allow external programs)",
+}
+
+
+def plain_error(out):
+    """Turn Ghost Protocol's error shapes into {code, message} with the game's reason up front."""
+    if not isinstance(out, dict) or "code" not in out:
+        return out
+    det = (out.get("data") or {}).get("detail") or {}
+    reason = det.get("game_reason") or det.get("reason") or (out.get("data") or {}).get("code") or out.get("code")
+    if isinstance(reason, int):
+        reason = "error"
+    return {"code": str(reason), "message": REASONS.get(str(reason), out.get("message") or "")}
+
+
+gp = GP()
+state = {"ok": False, "t": 0, "ship": None, "targets": None, "objects": [], "error": "starting"}
+prev = {}  # ball_id -> (distance, time)
+coll = {"t": 0, "sys": None, "objects": []}
+perm = {"t": 0, "denied": {}}  # action -> message, for actions this program's pairing does not allow
+
+
+def check_perms():
+    """Which overlay actions the pairing refuses (scope_denied); re-checked every 60 s."""
+    if time.time() - perm["t"] < 60:
+        return
+    r = gp.call("available_commands")
+    cmds = r.get("commands")
+    if isinstance(cmds, list):
+        perm["denied"] = {c["name"]: c.get("message", "") for c in cmds
+                          if c.get("name") in ACTIONS and c.get("reason") == "scope_denied"}
+        perm["t"] = time.time()
+
+
+def collidables(ship):
+    """Hulls you can fly into within COLL_REACH, cached COLL_S seconds."""
+    now = time.time()
+    if coll["sys"] != ship.get("solar_system_id"):
+        coll.update(t=0, sys=ship.get("solar_system_id"), objects=[])
+    if now - coll["t"] >= COLL_S:
+        r = gp.call("list_collision_objects", reach=COLL_REACH)
+        if "objects" in r:
+            coll.update(t=now, objects=r["objects"])
+        elif r.get("code") != "too_soon":
+            coll.update(t=now, objects=[])
+    return coll["objects"]
+
+
+def is_effect(c):
+    """Effect volumes, not hulls: screen-effect anchors and sphere-only clouds (rift fuel spills)."""
+    tn = (c.get("type_name") or "").lower()
+    if tn.startswith("postprocess"):
+        return True
+    solid = (c.get("pieces") or 0) + (c.get("boxes") or 0)
+    spheres = c.get("spheres") or 0
+    return solid == 0 and (spheres > 50 or (c.get("radius") or 0) < 5)
+
+
+def merge_collidables(objs, ship):
+    by_ball = {str(o.get("ball_id")): o for o in objs}
+    own = ship.get("radius") or 0
+    for c in collidables(ship):
+        b = str(c.get("ball_id"))
+        if b == str(ship.get("ball_id")) or is_effect(c):
+            continue
+        surf = max(0.0, (c.get("gap") or 0) - own)  # gap is from our centre; make it surface-to-surface like the overview
+        o = by_ball.get(b)
+        if o is None:
+            tn = c.get("type_name") or ""
+            o = {"ball_id": b, "type_name": tn or "Unnamed hull", "name": "",
+                 "group_name": "Set dressing" if not tn else "Collidable", "distance": surf, "scenery": True}
+            objs.append(o)
+            by_ball[b] = o
+        o["collide"] = True
+        o["radius"] = c.get("radius")
+        o["hull_gap"] = surf
+    objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
+
+
+def poll():
+    global prev
+    while True:
+        t0 = time.time()
+        check_perms()
+        ship = gp.call("get_ship_state")
+        if ship.get("in_space"):
+            ov = gp.call("list_overview", limit=500, ships_first=True)
+            tg = gp.call("list_targets")
+            objs = ov.get("objects") or []
+            merge_collidables(objs, ship)
+            now = time.time()
+            nxt = {}
+            for o in objs:
+                b = str(o.get("ball_id"))
+                d = o.get("distance")
+                if b in prev and d is not None:
+                    pd, pt = prev[b]
+                    if now - pt > 0.2:
+                        o["rate"] = (d - pd) / (now - pt)  # + opening, - closing
+                if d is not None:
+                    nxt[b] = (d, now)
+            prev = nxt
+            err = ov.get("code") if "objects" not in ov else None
+            state.update(need_pair=False)
+            state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
+                         objects=objs, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=COLL_REACH, error=(ov.get("message") if err else None))
+        else:
+            state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None,
+                         need_pair=ship.get("code") == "not_paired",
+                         error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
+        time.sleep(max(0.2, POLL_S - (time.time() - t0)))
+
+
+# ---------- Leap travel (Cycle 8 has no warp) ----------
+LEAP_MIN_M = 20000        # Leap only for targets farther than this; nearer ones use Approach
+BRAKE_M = 8000            # let go this far before the stop point, plus LEAD_S of travel (mine.py: brake eats ~13 km)
+LEAD_S = 4.0
+LOG = os.path.join(DATA, "overview-leap.log")
+job = {"running": False, "status": "", "stop": False}
+
+
+def jlog(msg):
+    job["status"] = msg
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+def leap_module():
+    mods = gp.call("list_modules").get("modules", [])
+    leaps = [m for m in mods if m.get("type_name") == "Leap" and m.get("online")]
+    return leaps[0]["module_id"] if leaps else None
+
+
+def leap_to(ball, gap):
+    """Turn onto the target, hold Leap, let go BRAKE_M + LEAD_S of travel before gap, brake, fly the rest."""
+    job.update(running=True, stop=False)
+    leap = None
+    try:
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return jlog("can't see the target: " + plain_error(d).get("message", ""))
+        dist = d["distance"]
+        if dist <= max(gap, LEAP_MIN_M):
+            gp.call("fly_to", ball_id=ball, distance=gap, go_around=True)
+            return jlog(f"close already ({dist/1000:.0f} km): flying the rest")
+        leap = leap_module()
+        if not leap:
+            return jlog("no online Leap module")
+        jlog(f"aligning on target, {dist/1000:,.0f} km")
+        r = gp.call("fly_to", ball_id=ball, distance=gap)
+        if r.get("code"):
+            return jlog("can't turn onto it: " + r.get("message", r["code"]))
+        t_end = time.time() + 45
+        while time.time() < t_end and not job["stop"]:
+            if gp.call("get_direction", ball_id=ball).get("angle_off_nose", 99) < 3:
+                break
+            time.sleep(1)
+        if job["stop"]:
+            return
+        r = gp.call("activate_module", module_id=leap)
+        if r.get("code"):
+            return jlog("Leap refused: " + r.get("message", r["code"]))
+        d0 = gp.call("get_direction", ball_id=ball).get("distance", dist)
+        deadline = time.time() + d0 / 2000 + 20
+        last = d0
+        while time.time() < deadline and not job["stop"]:
+            d = gp.call("get_direction", ball_id=ball).get("distance")
+            sh = gp.call("get_ship_state")
+            v = sh.get("speed") or 0
+            if d is None:
+                jlog("target lost: letting go"); break
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s")
+            if d < gap + BRAKE_M + v * LEAD_S:
+                break
+            if d > last + 200:
+                jlog("gap opening (passed it): letting go"); break
+            last = d
+            if (sh.get("max_speed") or 0) < 500:   # Leap dropped: press again
+                gp.call("activate_module", module_id=leap)
+        gp.call("deactivate_module", module_id=leap)
+        leap = None
+        gp.call("stop")
+        for _ in range(25):
+            if (gp.call("get_ship_state").get("speed") or 0) < 100:
+                break
+            time.sleep(1)
+        if job["stop"]:
+            return
+        d = gp.call("get_direction", ball_id=ball).get("distance")
+        if d is not None and d > gap + 1000:
+            gp.call("fly_to", ball_id=ball, distance=gap, go_around=True)
+            jlog(f"Leap done, {d/1000:,.1f} km out: flying the last bit")
+        else:
+            jlog(f"arrived, {0 if d is None else d/1000:,.1f} km out")
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        if leap:
+            gp.call("deactivate_module", module_id=leap)
+            gp.call("stop")
+        if job["stop"]:
+            jlog("stopped")
+        job["running"] = False
+
+
+def _norm(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+ORBIT_STEP_DEG = 25       # aim this far ahead round the circle
+ORBIT_TICK_S = 3.0        # re-aim every few seconds (3 light reads per tick)
+
+
+def _dot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+LEAP_TICK_S = 0.4         # at Leap speed, re-aim every few tenths of a second (the client sends 4 key changes/s)
+STEER_GAIN = 3.0          # full stick at ~19 deg off
+
+
+def _keys(yaw=0.0, pitch=0.0):
+    return gp.call("set_flight_input", yaw=yaw, pitch=pitch, roll=0.0, brake=0.0,
+                   vertical_strafe=0.0, horizontal_strafe=0.0)
+
+
+def orbit(ball, gap):
+    """No orbit command in Ghost Protocol: aim at a point a little ahead on the circle, re-aimed every tick.
+    Normal speed: fly_to that point. While Leap is held fly_to is refused (leap_engaged), so steer with the
+    flight keys instead (manual flight), and hand back to fly_to when Leap is let go."""
+    job.update(running=True, stop=False)
+    axis = None
+    manual = False            # we switched Assisted Flight off to steer with keys
+    try:
+        jlog(f"orbiting at {gap/1000:,.0f} km")
+        while not job["stop"]:
+            t0 = time.time()
+            d = gp.call("get_direction", ball_id=ball)
+            sh = gp.call("get_ship_state")
+            if "distance" not in d or not sh.get("position"):
+                jlog("target lost: orbit ended"); break
+            me = sh["position"]
+            v = sh.get("speed") or 0
+            leaping = (sh.get("max_speed") or 0) > 500
+            u = d["direction"]                                  # ship -> target
+            tgt = [me[i] + u[i] * d["centre_distance"] for i in range(3)]
+            R = gap + (d["centre_distance"] - d["distance"])   # surface gap -> centre radius
+            r = _norm([-x for x in u])                          # target -> ship
+            if axis is None:                                    # orbit plane: keep the current motion's sense
+                vel = sh.get("velocity") or [0, 0, 0]
+                axis = _cross(r, vel) if math.sqrt(_dot(vel, vel)) > 5 else [0, 1, 0]
+                if math.sqrt(_dot(_cross(axis, r), _cross(axis, r))) < 1e-3:
+                    axis = [1, 0, 0]
+                axis = _norm(axis)
+            t = _norm(_cross(axis, r))
+            # aim further round the circle the faster we go (about 3 s of travel, 25..100 deg)
+            step = max(ORBIT_STEP_DEG, min(100.0, math.degrees(v * 3.0 / max(R, 1.0))))
+            a = math.radians(step)
+            p = _norm([r[i] * math.cos(a) + t[i] * math.sin(a) for i in range(3)])
+            way = [tgt[i] + p[i] * R for i in range(3)]
+            if job["stop"]:
+                break
+            if not leaping:
+                if manual:                                      # Leap let go: release keys, Assisted Flight back
+                    _keys(); gp.call("set_flight_mode", assisted=True); manual = False
+                res = gp.call("fly_to", ball_id=0, x=way[0], y=way[1], z=way[2], distance=100, go_around=True)
+                if "leap" in (str(res.get("code", "")) + str(res.get("message", ""))).lower():
+                    leaping = True
+                elif res.get("code"):
+                    jlog("orbit refused: " + res.get("message", res["code"])); break
+            if leaping:
+                if not manual:
+                    m = gp.call("set_flight_mode", assisted=False)
+                    if m.get("code"):
+                        jlog("can't steer under Leap: " + m.get("message", m["code"])); break
+                    manual = True
+                fi = gp.call("get_flight_input")
+                fwd, up = fi.get("forward"), fi.get("up")
+                if not fwd or not up:
+                    time.sleep(LEAP_TICK_S); continue
+                right = _cross(fwd, up)                         # the game's frame: right = forward x up
+                w = _norm([way[i] - me[i] for i in range(3)])
+                ahead = _dot(w, fwd)
+                ang_r = math.atan2(_dot(w, right), ahead)
+                ang_u = math.atan2(_dot(w, up), ahead)
+                yaw = -max(-1.0, min(1.0, ang_r * STEER_GAIN))   # -1 = nose right
+                pitch = -max(-1.0, min(1.0, ang_u * STEER_GAIN))  # -1 = nose up
+                k = _keys(yaw, pitch)
+                if k.get("code"):
+                    jlog("keys refused: " + k.get("message", k["code"])); break
+            jlog(f"orbiting at {gap/1000:,.0f} km{' (Leap)' if leaping else ''}: now {d['distance']/1000:,.1f} km, {v:,.0f} m/s")
+            time.sleep(max(0.05, (LEAP_TICK_S if leaping else ORBIT_TICK_S) - (time.time() - t0)))
+    except Exception as e:
+        jlog(f"orbit stopped on error: {e}")
+    finally:
+        if manual:
+            _keys()
+            gp.call("set_flight_mode", assisted=True)
+        if job["stop"]:
+            gp.call("stop")   # a re-aim may have gone out just as Stop was pressed
+            jlog("stopped")
+        job["running"] = False
+
+
+pairing = {"running": False, "status": ""}
+
+
+def pair():
+    """Ask the game to pair this app (the player clicks Allow in the game)."""
+    pairing.update(running=True, status="waiting for you to click Allow in the game…")
+    try:
+        exe = find_exe()
+        if not exe:
+            pairing["status"] = REASONS["game_not_found"]; return
+        p = subprocess.run([exe, "--program", PROGRAM, "pair", "--scopes", SCOPES], capture_output=True, text=True,
+                           timeout=300, creationflags=NO_WINDOW)
+        out = (p.stdout or "") + (p.stderr or "")
+        if '"scopes"' in out and p.returncode == 0:
+            pairing["status"] = "paired"
+            gp.restart()
+            perm["t"] = 0
+        else:
+            pairing["status"] = "pairing failed: " + out.strip()[:200]
+    except subprocess.TimeoutExpired:
+        pairing["status"] = "pairing timed out: press Pair again"
+    except Exception as e:
+        pairing["status"] = f"pairing failed: {e}"
+    finally:
+        pairing["running"] = False
+
+
+def stop_travel():
+    job["stop"] = True
+    leap = leap_module()
+    if leap:
+        gp.call("deactivate_module", module_id=leap)
+    r = gp.call("stop")
+    jlog("stopped")
+    return r
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.startswith("/state"):
+            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
+                                                   pairing=pairing, program=PROGRAM)))
+        if self.path.split("?")[0] in ("/", "/index.html"):
+            with open(os.path.join(RES, "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        self._send(404, "{}")
+
+    def do_POST(self):
+        if self.path != "/act":
+            return self._send(404, "{}")
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except Exception:
+            return self._send(400, json.dumps({"code": "bad_json"}))
+        cmd = req.get("cmd")
+        if cmd == "pair":
+            if not pairing["running"]:
+                threading.Thread(target=pair, daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "stop_travel":
+            return self._send(200, json.dumps(stop_travel()))
+        if cmd == "orbit":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            gap = float(req.get("distance") or 0) or 5000.0
+            threading.Thread(target=orbit, args=(str(req.get("ball_id")), gap), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "leap_to":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            gap = float(req.get("distance") or 0) or 2000.0
+            threading.Thread(target=leap_to, args=(str(req.get("ball_id")), gap), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd not in ACTIONS:
+            return self._send(400, json.dumps({"code": "not_allowed"}))
+        args = {"ball_id": str(req.get("ball_id"))}
+        if cmd == "approach" and req.get("distance") is not None:
+            args["distance"] = float(req["distance"])
+        r = gp.call(cmd, **args)
+        if cmd == "approach" and r.get("code") in ("not_approachable", "no_autohelm", "refused"):
+            # NPCs and pilots fly themselves, so the game's Approach refuses them: steer there by hand instead
+            f = gp.call("fly_to", ball_id=args["ball_id"], distance=args.get("distance") or 2500.0, go_around=True)
+            if not f.get("code"):
+                f["note"] = "steering by hand (the game won't Approach this)"
+            r = f
+        self._send(200, json.dumps(r))
+
+
+if __name__ == "__main__":
+    threading.Thread(target=poll, daemon=True).start()
+    print(f"Overview on http://127.0.0.1:{PORT}  (poll {POLL_S}s, Ctrl+C to stop)", flush=True)
+    try:
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    except KeyboardInterrupt:
+        sys.exit(0)

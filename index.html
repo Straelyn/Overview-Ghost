@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OVERVIEW//GHOST</title>
+<style>
+  :root{
+    --bg:#07090b; --panel:rgba(14,18,21,.94); --line:#1d252b; --line2:#2a353d;
+    --text:#c9d2d8; --dim:#6f7d86; --hi:#ffffff; --accent:#d9a441;
+    --hostile:#e0443a; --hostile-bg:rgba(224,68,58,.16); --warn:#e8862a; --warn-bg:rgba(232,134,42,.12);
+    --loot:#e3c25b; --ship:#9fd3ff; --struct:#8fb9a8; --rock:#a89a86; --rift:#c08bff; --sel:rgba(217,164,65,.18);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:12px/1.25 "Segoe UI",Tahoma,sans-serif}
+  body{background:radial-gradient(ellipse at 70% 10%,#12202a 0%,#07090b 60%)}
+  .win{position:absolute;inset:12px;display:flex;flex-direction:column;background:var(--panel);
+    border:1px solid var(--line2);box-shadow:0 0 0 1px #000,0 8px 30px rgba(0,0,0,.6)}
+  .title{display:flex;align-items:center;gap:10px;padding:5px 8px;border-bottom:1px solid var(--line2);
+    background:linear-gradient(#182026,#11171b);letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+  .title b{color:var(--hi);font-weight:600}
+  .title .sp{flex:1}
+  .stat{color:var(--dim);font-variant-numeric:tabular-nums;text-transform:none;letter-spacing:0}
+  .stat em{color:var(--text);font-style:normal}
+  .dot{width:7px;height:7px;border-radius:50%;background:#3a4;display:inline-block;box-shadow:0 0 6px #3a4}
+  .dot.off{background:var(--hostile);box-shadow:0 0 6px var(--hostile)}
+  .tabs{display:flex;gap:1px;padding:4px 6px 0;border-bottom:1px solid var(--line2);background:#0c1013}
+  .tab{padding:4px 12px;border:1px solid var(--line);border-bottom:none;background:#10161a;color:var(--dim);
+    cursor:pointer;font-size:11px;letter-spacing:.04em;user-select:none}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:#1a232a;color:var(--hi);border-color:var(--line2);box-shadow:inset 0 2px 0 var(--accent)}
+  .tab .n{color:var(--dim);margin-left:5px;font-size:10px}
+  .tools{display:flex;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line)}
+  .tools input{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;width:180px;font:inherit}
+  .seg{display:flex;border:1px solid var(--line2)}
+  .seg button{background:#0f1418;color:var(--dim);border:none;border-right:1px solid var(--line2);
+    padding:3px 8px;font:inherit;font-size:11px;cursor:pointer}
+  .seg button:last-child{border-right:none}
+  .seg button.on{background:#1f2a31;color:var(--hi)}
+  .lbl{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+  .grid{flex:1;overflow:auto}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  thead th{position:sticky;top:0;background:#141b20;color:var(--dim);font-weight:400;text-align:left;
+    padding:3px 6px;border-bottom:1px solid var(--line2);border-right:1px solid var(--line);cursor:pointer;
+    white-space:nowrap;font-size:11px;user-select:none}
+  thead th.s{color:var(--hi)}
+  thead th.s::after{content:" \25BE";color:var(--accent)}
+  thead th.s.up::after{content:" \25B4"}
+  td{padding:2px 6px;border-bottom:1px solid rgba(29,37,43,.7);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;max-width:260px}
+  tbody tr{cursor:default}
+  tbody tr:hover{background:rgba(255,255,255,.04)}
+  tbody tr.sel{background:var(--sel)}
+  td.r{text-align:right}
+  td.ic{width:22px;padding:1px 2px 1px 6px}
+  tr.hostile td{color:#f08a83}
+  tr.tgt td{background:var(--warn-bg)}
+  tr.atk td{background:var(--hostile-bg);animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{background:rgba(224,68,58,.32)}}
+  tr.locked td.nm::before{content:"\25A3 ";color:var(--hi)}
+  tr.active td.nm::before{content:"\25C9 ";color:var(--accent)}
+  tr.locking td.nm::before{content:"\25CC ";color:var(--dim)}
+  tr.empty td{color:var(--dim)}
+  tr.scen td{color:#9aa6ad;font-style:italic}
+  tr.near td:nth-child(2){color:var(--warn)}
+  .closing{color:#e7a95d}.opening{color:#6f9fb3}
+  .foot{border-top:1px solid var(--line2);padding:6px 8px;display:flex;gap:8px;align-items:center;min-height:38px;
+    background:#0c1114}
+  .foot .who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .foot .who b{color:var(--hi)}
+  .btn{background:#162027;color:var(--text);border:1px solid var(--line2);padding:4px 10px;font:inherit;cursor:pointer}
+  .btn:hover{border-color:var(--accent);color:var(--hi)}
+  .btn:disabled{opacity:.35;cursor:default;border-color:var(--line2)}
+  .btn.warn{border-color:#6a3b20}
+  .btn.nope{text-decoration:line-through}
+  .pairb{margin-left:8px;padding:2px 10px;border-color:var(--accent);color:var(--hi);text-transform:none;letter-spacing:0}
+  .foot{flex-wrap:wrap}
+  .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
+  .msg.run{color:var(--accent)}
+  .cmenu{position:fixed;z-index:50;min-width:190px;background:rgba(16,21,25,.98);border:1px solid var(--line2);
+    box-shadow:0 6px 24px rgba(0,0,0,.7);padding:3px 0;font-size:12px}
+  .cmenu .mh{padding:5px 10px 6px;color:var(--hi);border-bottom:1px solid var(--line2);margin-bottom:3px;white-space:nowrap}
+  .cmenu .mh span{display:block;color:var(--dim);font-size:10px;margin-top:1px}
+  .cmenu .mi{display:block;width:100%;text-align:left;background:none;border:none;color:var(--text);
+    padding:4px 12px;font:inherit;cursor:pointer}
+  .cmenu .mi:hover:not(:disabled){background:var(--sel);color:var(--hi)}
+  .cmenu .mi:disabled{color:#3d4850;cursor:default}
+  .cmenu .mrow{display:flex;align-items:center;padding:0 6px 0 12px}
+  .cmenu .mrow .ml{flex:1;color:var(--text);white-space:nowrap;padding-right:8px}
+  .cmenu .mrow .mi{display:inline-block;width:auto;padding:4px 6px;color:var(--dim);border:1px solid transparent}
+  .cmenu .mrow .mi:hover:not(:disabled){border-color:var(--accent)}
+  .cmenu .msep{height:1px;background:var(--line);margin:3px 0}
+  .msg{color:var(--dim);font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .msg.bad{color:#fff;background:rgba(224,68,58,.35);padding:2px 6px;border:1px solid var(--hostile)}.msg.good{color:#7c7}
+  .banner{padding:30px;text-align:center;color:var(--dim)}
+  svg{display:block}
+  /* overlay window (overlay.py) */
+  body.ov{background:#0e1215}
+  body.ov .win{inset:0;border-color:#2f3b44}
+  body.ov .title{cursor:move;white-space:nowrap}
+  body.ov #gpl{display:none}
+  #shipline{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  body.ov td{padding:1px 6px}
+  .ovonly{display:none}
+  body.ov .ovonly{display:flex}
+  .wbtn{background:none;border:none;color:var(--dim);font:13px/1 "Segoe UI";padding:2px 6px;cursor:pointer}
+  .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
+  .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
+    background:linear-gradient(135deg,transparent 50%,var(--line2) 50%,var(--line2) 60%,transparent 60%,transparent 72%,var(--line2) 72%,var(--line2) 82%,transparent 82%)}
+  @media (max-width:640px){ th:nth-child(5),td:nth-child(5),th:nth-child(8),td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
+  @media (max-width:480px){ th:nth-child(4),td:nth-child(4){display:none} .tools input{width:110px} }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="title">
+    <span class="dot off" id="dot"></span><b>OVERVIEW//GHOST</b><span class="stat" id="gpl">Ghost Protocol</span>
+    <span class="sp"></span>
+    <span class="stat" id="shipline"></span>
+    <button class="btn pairb" id="pairb" hidden>Pair with game</button>
+    <span class="ovonly" style="gap:2px;align-items:center;margin-left:8px">
+      <div class="seg" id="alpha"></div>
+      <button class="wbtn" id="wmin" title="Minimize">&#8211;</button>
+      <button class="wbtn x" id="wclose" title="Close">&#10005;</button>
+    </span>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <div class="tools">
+    <input id="q" placeholder="Filter name / type / group" autocomplete="off">
+    <span class="lbl">Range</span>
+    <div class="seg" id="range"></div>
+    <span class="sp" style="flex:1"></span>
+    <span class="stat" id="count"></span>
+  </div>
+  <div class="grid"><table>
+    <thead><tr id="head"></tr></thead>
+    <tbody id="rows"></tbody>
+  </table><div class="banner" id="banner" hidden></div></div>
+  <div class="foot">
+    <div class="who" id="who">Click a row to select</div>
+    <button class="btn" data-a="lock_target">Lock</button>
+    <button class="btn" data-a="unlock_target">Unlock</button>
+    <button class="btn" data-a="select_target">Make active</button>
+    <button class="btn" data-a="approach">Approach</button>
+    <button class="btn" data-a="orbit">Orbit</button>
+    <div class="seg" id="orbd"></div>
+    <button class="btn warn" data-a="leap_to">Leap to</button>
+    <span class="lbl">stop at</span>
+    <div class="seg" id="warpd"></div>
+    <button class="btn stopb" data-a="stop_travel">Stop</button>
+    <span class="msg" id="msg"></span>
+  </div>
+  <div class="grip ovonly" id="grip"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+
+// ---------- classification ----------
+function kind(o){
+  if (o.scenery) return 'struct';
+  const g = (o.group_name||'').toLowerCase(), t = (o.type_name||'').toLowerCase();
+  if (/drone/.test(g)) return 'drone';
+  if (/ship|assembly|hauler|frigate|cruiser|corvette/.test(g)) return 'ship';
+  if (/asteroid|rock|regolith/.test(g)) return 'rock';
+  if (/rift|rupture|anomal/.test(g) || /rupture|rift/.test(t)) return 'rift';
+  if (/container|cache|wreck|can/.test(g)) return 'can';
+  if (/structure|gate|station|slingshot|static|megastructure|node|refuge|dock|beacon|ruin/.test(g)) return 'struct';
+  if (/planet|moon|sun|star|stellar/.test(g)) return 'celestial';
+  return 'other';
+}
+function hostile(o){
+  const g = (o.group_name||'').toLowerCase();
+  return /conservator|feral|rogue|pirate|hostile|drifter|npc/.test(g) && kind(o)!=='can';
+}
+const COL = {ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
+  can:'var(--loot)',struct:'var(--struct)',celestial:'#d8d8a0',other:'#8a959c'};
+function icon(o){
+  const k = kind(o), h = hostile(o);
+  const c = h ? 'var(--hostile)' : o.scenery ? '#7d8a91' : COL[k];
+  const shapes = {
+    ship:'<path d="M7 1 L13 13 L7 10 L1 13 Z" fill="none" stroke-width="1.4"/>',
+    drone:'<path d="M7 3 L11 11 L3 11 Z" stroke-width="1.4" fill-opacity=".35"/>',
+    rock:'<circle cx="7" cy="7" r="4.5" fill="none" stroke-dasharray="2 1.5" stroke-width="1.4"/>',
+    rift:'<path d="M7 1.5 L12.5 7 L7 12.5 L1.5 7 Z" fill="none" stroke-width="1.4"/><circle cx="7" cy="7" r="1.6"/>',
+    can:'<rect x="3" y="3" width="8" height="8" fill="none" stroke-width="1.4"/><path d="M3 6.5H11" stroke-width="1"/>',
+    struct:'<rect x="2.5" y="2.5" width="9" height="9" fill="none" stroke-width="1.4"/><rect x="5.5" y="5.5" width="3" height="3"/>',
+    celestial:'<circle cx="7" cy="7" r="5" fill="none" stroke-width="1.4"/><circle cx="7" cy="7" r="2"/>',
+    other:'<circle cx="7" cy="7" r="2.2"/>'
+  };
+  return `<svg width="14" height="14" viewBox="0 0 14 14" stroke="${c}" fill="${c}">${shapes[k]}</svg>`;
+}
+
+// ---------- tabs / presets ----------
+const TABS = [
+  ['General', o => true],
+  ['Combat',  o => kind(o)==='ship' || kind(o)==='drone' || hostile(o) || o._tgt],
+  ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
+  ['Loot',    o => o.lootable],
+  ['Structures', o => kind(o)==='struct' || kind(o)==='celestial'],
+  ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
+];
+const COLL_TAB = 5;
+const RANGES = [['All',Infinity],['100 km',1e5],['1,000 km',1e6],['10,000 km',1e7]];
+const WARPS = [['2 km',2e3],['10 km',1e4],['30 km',3e4]];
+const ORBITS = [['5 km',5e3],['10 km',1e4],['20 km',2e4],['50 km',5e4]];
+const COLS = [
+  ['', null, 'ic'],
+  ['Distance', o=>o.distance, 'r'],
+  ['Name', o=>(o.name||o.type_name||'').toLowerCase(), 'nm'],
+  ['Type', o=>(o.type_name||'').toLowerCase(), ''],
+  ['Group', o=>(o.group_name||'').toLowerCase(), ''],
+  ['Rate m/s', o=>o.rate ?? 1e18, 'r'],
+  ['Size', o=>o.radius ?? -1, 'r'],
+  ['Bearing', o=>o.azimuth ?? 999, 'r'],
+];
+
+const ui = JSON.parse(localStorage.getItem('gp-overview') || '{}');
+ui.tab ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
+const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
+let data = null, selected = null, busy = false, lastJob = '';
+
+function seg(el, list, key, after){
+  el.innerHTML = list.map((x,i)=>`<button data-i="${i}" class="${ui[key]===i?'on':''}">${x[0]}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('button'); if(!b) return;
+    ui[key] = +b.dataset.i; save(); seg(el,list,key,after); after&&after(); };
+}
+seg($('range'), RANGES, 'range', render);
+seg($('warpd'), WARPS, 'warp');
+seg($('orbd'), ORBITS, 'orb');
+$('q').oninput = render;
+$('head').onclick = e => { const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
+  const i = +th.dataset.i; if (ui.sort===i) ui.up = !ui.up; else { ui.sort = i; ui.up = true; } save(); render(); };
+$('tabs').onclick = e => { const t = e.target.closest('.tab'); if(!t) return; ui.tab = +t.dataset.i; save(); render(); };
+$('rows').onclick = e => { const tr = e.target.closest('tr'); if(!tr) return; selected = tr.dataset.b; render(); };
+
+// ---------- formatting ----------
+const nf0 = new Intl.NumberFormat('en-US',{maximumFractionDigits:0});
+const nf1 = new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
+function dist(m){
+  if (m==null) return '—';
+  if (m < 10000) return nf0.format(m)+' m';
+  if (m < 1.496e10) return nf0.format(m/1000)+' km';
+  if (m < 9.461e14) return nf1.format(m/1.496e11)+' AU';
+  return nf1.format(m/9.461e15)+' ly';
+}
+function rate(v){
+  if (v==null) return '';
+  const a = Math.abs(v), s = a<10 ? '0' : (v<0?'−':'+')+nf0.format(a);
+  return a<10 ? '<span>0</span>' : `<span class="${v<0?'closing':'opening'}">${s}</span>`;
+}
+const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- render ----------
+function render(){
+  const objs = (data && data.objects) || [];
+  const T = data && data.targets || {};
+  const set = a => new Set((a||[]).map(String));
+  const locked = set(T.locked), locking = set(T.locking), tby = set(T.targeted_by), atk = set(T.attacking_me);
+  const active = T.active!=null ? String(T.active) : null;
+  for (const o of objs){ const b = String(o.ball_id); o._tgt = tby.has(b) || atk.has(b); }
+
+  const counts = TABS.map(t => objs.filter(t[1]).length);
+  $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n">${counts[i]}</span></div>`).join('');
+  $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
+
+  const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
+  let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
+    .filter(o => !q || [o.name,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
+  const key = COLS[ui.sort][1];
+  rows.sort((a,b)=>{ // threats always on top, then the chosen column
+    const ta = atk.has(String(a.ball_id))*2 + tby.has(String(a.ball_id)), tb = atk.has(String(b.ball_id))*2 + tby.has(String(b.ball_id));
+    if (ta!==tb) return tb-ta;
+    const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
+  });
+
+  $('rows').innerHTML = rows.map(o=>{
+    const b = String(o.ball_id);
+    const cls = [hostile(o)&&'hostile', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
+      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', o.emptied&&'empty', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
+    const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
+    return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
+      `<td class="nm">${esc(o.name||o.type_name)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
+  }).join('');
+
+  const ban = $('banner');
+  const pr = (data && data.pairing) || {};
+  const needPair = !!(data && (data.need_pair || Object.keys(data.denied||{}).length));
+  $('pairb').hidden = !needPair && !pr.running;
+  $('pairb').disabled = !!pr.running;
+  $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
+  if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
+    if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
+  else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
+      ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
+      : 'Nothing matches this tab and range.'; }
+  else ban.hidden = true;
+
+  $('count').textContent = data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
+  const s = data && data.ship;
+  $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
+  $('shipline').innerHTML = s && s.in_space ? `<em>${esc(s.ship_name||s.type_name)}</em> · system <em>${s.solar_system_id}</em> · `+
+    `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s · ${esc(s.warp_phase||s.mode_name||'')}` +
+    ` · <em>${(T.locked||[]).length}</em> locked${tby.size?` · <span style="color:var(--warn)">${tby.size} targeting you</span>`:''}` : '';
+
+  const sel = objs.find(o=>String(o.ball_id)===selected);
+  const denied = (data && data.denied) || {};
+  const job = (data && data.job) || {}, jobOn = !!job.running;
+  document.querySelector('.stopb').classList.toggle('live', jobOn);
+  if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
+  if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
+  $('who').innerHTML = sel ? `<b>${esc(sel.name||sel.type_name)}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
+  ctx = {objs, locked, locking, active, denied, jobOn};
+  document.querySelectorAll('.foot .btn').forEach(bt=>{
+    const a = bt.dataset.a;
+    bt.title = denied[a] ? 'Not allowed yet: press Pair with game (needs the combat permission)' : '';
+    bt.classList.toggle('nope', !!denied[a]);
+    bt.disabled = !canDo(a, selected);
+  });
+}
+
+let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
+function canDo(a, b){
+  if (busy) return false;
+  if (a==='stop_travel') return true;
+  const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
+  const isL = ctx.locked.has(b);
+  switch(a){
+    case 'lock_target': return !isL && !ctx.locking.has(b);
+    case 'unlock_target': return isL;
+    case 'select_target': return isL && ctx.active!==b;
+    case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
+    case 'orbit': return !ctx.jobOn;
+    default: return true;
+  }
+}
+
+// ---------- actions (inline confirm for warp) ----------
+let armed = null;
+document.querySelector('.foot').addEventListener('click', async e=>{
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && bt.dataset.a!=='stop_travel')) return;
+  const a = bt.dataset.a;
+  if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
+  armed = null; if (a==='leap_to') bt.textContent='Leap to';
+  doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
+});
+async function doAct(a, b, distance){
+  const body = {cmd:a, ball_id:b};
+  if (distance!=null) body.distance = distance;
+  busy = true; render(); msg(a.replace('_',' ')+'…','');
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
+    if (r.code) msg(r.message || r.code,'bad');
+    else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
+    else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');
+    $('msg').title = r.code ? r.code+': '+(r.message||'') : '';
+  }catch(err){ msg('server not reachable','bad'); }
+  busy = false; render();
+}
+
+// ---------- right-click menu ----------
+const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidden = true; document.body.appendChild(menu);
+function closeMenu(){ menu.hidden = true; }
+$('rows').addEventListener('contextmenu', e=>{
+  const tr = e.target.closest('tr'); if(!tr) return;
+  e.preventDefault(); selected = tr.dataset.b; render();
+  const b = selected, o = ctx.objs.find(x=>String(x.ball_id)===b); if(!o) return;
+  const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
+  const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
+  menu.innerHTML = `<div class="mh">${esc(o.name||o.type_name)}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
+    it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
+    '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+
+    '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(e.clientX, innerWidth - r.width - 4)+'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - r.height - 4)+'px';
+  menu.dataset.b = b;
+});
+menu.addEventListener('click', e=>{
+  const m = e.target.closest('.mi'); if(!m || m.disabled) return;
+  closeMenu(); doAct(m.dataset.a, menu.dataset.b, m.dataset.d!=null ? +m.dataset.d : undefined);
+});
+document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeMenu(); });
+document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); });
+document.querySelector('.grid').addEventListener('scroll', closeMenu);
+$('pairb').addEventListener('mousedown', e=>e.stopPropagation());
+$('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
+function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
+
+async function tick(){
+  try{ data = await (await fetch('/state')).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
+  render();
+}
+tick(); setInterval(tick, 1000);
+
+// ---------- overlay window (overlay.py / pywebview) ----------
+if (new URLSearchParams(location.search).has('overlay')){
+  document.body.classList.add('ov');
+  const title = document.querySelector('.title');
+  title.classList.add('pywebview-drag-region');
+  const api = () => window.pywebview && window.pywebview.api;
+  const ALPHA = [['100',1],['90',.9],['75',.75],['60',.6]];
+  const drawAlpha = cur => { $('alpha').innerHTML = ALPHA.map(a=>`<button data-a="${a[1]}" class="${Math.abs(a[1]-cur)<.01?'on':''}">${a[0]}%</button>`).join(''); };
+  $('alpha').onclick = async e => { const b=e.target.closest('button'); if(!b||!api()) return; drawAlpha(await api().opacity(+b.dataset.a)); };
+  $('wmin').onclick = () => api() && api().minimize();
+  $('wclose').onclick = () => api() && api().close();
+  for (const el of [$('alpha'),$('wmin'),$('wclose')]) el.addEventListener('mousedown', e=>e.stopPropagation());
+  window.addEventListener('pywebviewready', async () => drawAlpha(await api().get_opacity()));
+  // resize grip
+  $('grip').onmousedown = async e => {
+    e.preventDefault(); if(!api()) return;
+    const [w0,h0] = await api().size(), x0 = e.screenX, y0 = e.screenY; let pend = false;
+    const mv = ev => { if (pend) return; pend = true;
+      api().resize(w0 + ev.screenX - x0, h0 + ev.screenY - y0).then(()=>pend=false); };
+    const up = () => { removeEventListener('mousemove',mv); removeEventListener('mouseup',up); };
+    addEventListener('mousemove',mv); addEventListener('mouseup',up);
+  };
+}
+</script>
+</body>
+</html>
