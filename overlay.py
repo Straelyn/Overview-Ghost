@@ -183,15 +183,35 @@ win = webview.create_window("OVERVIEW//GHOST", f"http://127.0.0.1:{server.PORT}/
                             js_api=Api(), x=geom["x"], y=geom["y"], width=geom["w"], height=geom["h"],
                             frameless=True, easy_drag=False, on_top=True, resizable=True,
                             background_color="#0e1215", min_size=(360, 200))
+def game_watch():
+    """Close with the game: once a game was seen, its exit (twice in a row, 2 s apart) closes the overview."""
+    gone = 0
+    while True:
+        time.sleep(2)
+        if server.game_running():
+            gone = 0
+        elif server.game["seen"]:
+            gone += 1
+            if gone >= 2:
+                save()
+                server.gp.restart()
+                try:
+                    win.destroy()
+                finally:
+                    os._exit(0)
+
+
 def on_shown():
     set_alpha(geom["alpha"])
     # the watchers touch the window, so they start once it exists (started earlier, the window could stay hidden)
     threading.Thread(target=mouse_watch, daemon=True).start()
     threading.Thread(target=hotkey_watch, daemon=True).start()
+    threading.Thread(target=game_watch, daemon=True).start()
 
 
 win.events.shown += on_shown
 win.events.moved += lambda *a: save()
 win.events.resized += lambda *a: save()
 win.events.closing += lambda: save()
+win.events.closed += lambda: server.gp.restart()     # never leave ghostprotocol.exe running behind us
 webview.start()

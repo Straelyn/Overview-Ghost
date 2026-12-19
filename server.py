@@ -44,6 +44,43 @@ def find_exe():
     return None
 
 
+def _pid_alive(pid):
+    """True while that process runs (Windows: open it and ask whether it has ended)."""
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x100000 | 0x1000, False, int(pid))   # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            return k.WaitForSingleObject(h, 0) == 0x102            # WAIT_TIMEOUT = still running
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return True
+
+
+game = {"pid": None, "seen": False}
+
+
+def game_running():
+    """The pid of a running game client (registry files can outlive a crash, so the pid is checked)."""
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    if game["pid"] and _pid_alive(game["pid"]):
+        return game["pid"]
+    game["pid"] = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            pid = json.load(open(f, encoding="utf-8")).get("pid")
+            if pid and _pid_alive(pid):
+                game.update(pid=pid, seen=True)
+                return pid
+        except Exception:
+            pass
+    return None
+
+
 PORT = int(os.environ.get("GHOST_OVERVIEW_PORT") or 8765)
 POLL_S = 2.0
 COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
@@ -345,6 +382,14 @@ def poll():
     global prev
     while True:
         t0 = time.time()
+        if not game_running():
+            # no game: let go of ghostprotocol.exe (it runs from the game's bin64; holding it can get in the way
+            # of the launcher) and don't start it again until a game is up
+            gp.restart()
+            state.update(ok=False, t=time.time(), ship={}, objects=[], targets=None, need_pair=False,
+                         error="game not running")
+            time.sleep(3)
+            continue
         check_perms()
         ship = gp.call("get_ship_state")
         if ship.get("in_space"):
