@@ -8,7 +8,8 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 
 - Everything your HUD labels around you, nearest first: distance, name (for player ships, the pilot's name; an empty ship shows its owner), type, group, how fast it's closing or opening, and its bearing.
 - Tabs: **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
-- **Find shade** flies you to the far side of the nearest big solid hull (a rock or structure within 20 km), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
+- **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
+- Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
 - Player ships stay listed after a d-scan resolves them. When one drops back to a signature blob, its row stays, tagged **on sig**, on the matching blob, or **last seen** with its last known distance. It stays up to 10 minutes after it was last placed. Right-click a signature to d-scan it with a 5° cone.
 - Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
 - Range buttons, a text filter, and columns you sort by clicking their headers.

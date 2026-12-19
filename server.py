@@ -202,6 +202,12 @@ def is_effect(c):
     return solid == 0 and (spheres > 50 or (c.get("radius") or 0) < 5)
 
 
+def is_invisible(c):
+    """Hulls with nothing to see: unnamed set dressing the client holds, and site-wide decor meshes."""
+    tn = (c.get("type_name") or "").lower()
+    return not tn or "decor" in tn
+
+
 def merge_pilots(objs):
     """list_ships names who flies each ship (pilot_name) and who owns it; the overview only has the hull's name."""
     r = gp.call("list_ships")
@@ -226,6 +232,8 @@ def merge_collidables(objs, ship):
             continue
         surf = max(0.0, (c.get("gap") or 0) - own)  # gap is from our centre; make it surface-to-surface like the overview
         o = by_ball.get(b)
+        if o is None and is_invisible(c):
+            continue
         if o is None:
             tn = c.get("type_name") or ""
             o = {"ball_id": b, "type_name": tn or "Unnamed hull", "name": "",
@@ -579,13 +587,31 @@ SHADE_MAX_R = 5000        # bigger bounding spheres are site-wide meshes (Dungeo
 SHADE_MARGIN = 400        # stop this far past the hull's bounding sphere
 
 
-def shade_ok(o):
-    """A real, visible hull to hide behind: not scenery/decor, not a ship, and a sane size."""
+SHADE_RANGE = 150000      # look this far for something to hide behind (Leap covers the trip)
+
+
+def shade_kind_ok(o):
+    """A real, visible, still thing: not scenery/decor, not a ship, drone or signature."""
     tn = ((o.get("type_name") or "") + " " + (o.get("group_name") or "")).lower()
+    return (not o.get("scenery") and not o.get("player") and not o.get("ghost")
+            and not any(w in tn for w in ("decor", "set dressing", "ship", "modular", "assembly", "drone",
+                                          "frigate", "destroyer", "cruiser", "rogue", "npc")))
+
+
+def shade_ok(o):
+    """A real, visible hull of a sane size (radius known)."""
     r = o.get("radius") or 0
-    return (o.get("collide") and not o.get("scenery") and not o.get("player") and not o.get("ghost")
-            and "decor" not in tn and "set dressing" not in tn and "ship" not in tn and "modular" not in tn
-            and SHADE_MIN_R <= r <= SHADE_MAX_R)
+    return shade_kind_ok(o) and SHADE_MIN_R <= r <= SHADE_MAX_R
+
+
+def hull_radius(o):
+    """Radius from the collision data when it is within 20 km, else centre distance minus surface distance."""
+    if o.get("radius"):
+        return o["radius"]
+    d = gp.call("get_direction", ball_id=str(o["ball_id"]))
+    if "centre_distance" in d and "distance" in d:
+        return max(0.0, d["centre_distance"] - d["distance"])
+    return 0
 sun_cache = {}            # solar_system_id -> sun position
 
 
@@ -628,22 +654,37 @@ def find_shade(ball=None):
             if not rows:
                 return jlog("shade: can't hide behind that one (scenery, a ship, or too small / too big)")
         else:
-            rows = [o for o in state.get("objects") or [] if shade_ok(o)]
-            rows = sorted(rows, key=lambda o: o.get("hull_gap") or o.get("distance") or 1e30)[:8]
+            rows = [o for o in state.get("objects") or [] if shade_kind_ok(o)
+                    and (o.get("distance") or 1e30) <= SHADE_RANGE]
+            rows = sorted(rows, key=lambda o: o.get("hull_gap") or o.get("distance") or 1e30)[:10]
+            for o in rows:
+                o["radius"] = hull_radius(o)
+            rows = [o for o in rows if shade_ok(o)]
         if not rows:
-            return jlog("shade: no rock or structure within %d km to hide behind (scenery doesn't count)" % (COLL_REACH // 1000))
+            return jlog("shade: no rock or structure within %d km to hide behind (scenery doesn't count)" % (SHADE_RANGE // 1000))
         best = None
         for o in rows:
             p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R)
             if p:
                 dd = math.dist(ship["position"], p)
-                if best is None or dd < best[0]:
-                    best = (dd, o, p)
+                r = o.get("radius") or 0
+                drifting = "drift" in (o.get("type_name") or "").lower()
+                score = dd * (1 if r >= 150 and not drifting else 3)   # big, still rocks give real cover
+                if best is None or score < best[3]:
+                    best = (dd, o, p, score)
         if not best:
             return jlog("shade: can't place the sun or the hull")
-        dd, o, p = best
+        dd, o, p, _ = best
         name = o.get("name") or o.get("type_name") or "hull"
-        jlog(f"shade: flying behind {name} ({dd/1000:.1f} km away). Don't Leap: it ends the flight")
+        if dd > LEAP_MIN_M:
+            jlog(f"shade: Leaping to {name} ({dd/1000:.0f} km)")
+            leap_to(str(o["ball_id"]), (o.get("radius") or 0) + 3000)
+            job["running"] = True
+            if job["stop"]:
+                return
+            ship = gp.call("get_ship_state")
+            p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R) or p
+        jlog(f"shade: flying behind {name}. Don't press Leap now: it ends the flight")
         r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=50, go_around=True)
         if r.get("code"):
             return jlog("shade: " + plain_error(r).get("message", r.get("code")))
