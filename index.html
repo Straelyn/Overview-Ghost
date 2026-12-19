@@ -166,6 +166,8 @@
       <textarea id="kedit2" spellcheck="false" placeholder="Bad Corp&#10;BADC"></textarea></div>
     <div class="kcheck" id="kcheck" hidden></div>
     <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
+      <span class="lbl">Alarm volume</span><div class="seg" id="kvol"></div>
+      <div style="display:flex;gap:4px"><button class="btn thrub" id="ktest1" title="Play the sound for one hostile arriving">Test arrival</button><button class="btn thrub" id="ktest2" title="Play the sound for 2 or more hostiles on grid">Test 2+</button></div>
       <span class="note" id="knote">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
   </div>
   <div class="tabs" id="tabs"></div>
@@ -500,8 +502,15 @@ const SWARM = 2;   // this many hostiles on grid at once (2 or more) plays the s
 function alarm(kind){
   const url = data && data.sounds && data.sounds[kind];
   if (!url){ beep(kind==='swarm' ? 6 : 3); return; }
-  try{ if (playing) playing.pause(); playing = new Audio(url); playing.play().catch(()=>beep(3)); }catch(e){ beep(3); }
+  try{ if (playing) playing.pause(); playing = new Audio(url); playing.volume = ui.kosVol; playing.play().catch(()=>beep(3)); }catch(e){ beep(3); }
 }
+ui.kosVol ??= 1;
+const VOLS = [['25%',.25],['50%',.5],['75%',.75],['100%',1]];
+function drawVol(){ $('kvol').innerHTML = VOLS.map(v=>`<button data-v="${v[1]}" class="${Math.abs(ui.kosVol-v[1])<.01?'on':''}">${v[0]}</button>`).join(''); }
+drawVol();
+$('kvol').onclick = e => { const b = e.target.closest('button'); if(!b) return; ui.kosVol = +b.dataset.v; save(); drawVol(); alarm('arrival'); };
+$('ktest1').onclick = () => alarm('arrival');
+$('ktest2').onclick = () => alarm('swarm');
 function drawSnd(){ $('kossnd').textContent = ui.kosSound ? 'Sound on' : 'Sound off'; }
 drawSnd();
 $('kossnd').onclick = () => { ui.kosSound = !ui.kosSound; save(); drawSnd(); if (ui.kosSound) alarm('arrival'); else if (playing) playing.pause(); };
@@ -512,7 +521,7 @@ function beep(n){
     for (let i=0;i<n;i++){
       const t = actx.currentTime + i*0.28, o = actx.createOscillator(), g = actx.createGain();
       o.type = 'square'; o.frequency.setValueAtTime(880, t); o.frequency.setValueAtTime(660, t+0.12);
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t+0.01); g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.001, 0.18*ui.kosVol), t+0.01); g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
       o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t+0.25);
     }
   }catch(e){}
@@ -566,7 +575,7 @@ async function kosCmd(cmd, extra){
   }catch(e){ msg('server not reachable','bad'); }
   tick();
 }
-for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
+for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kvol','ktest1','ktest2']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
 
 function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
 
