@@ -3,8 +3,9 @@
 Run: py overlay.py, or GhostOverview.exe (starts the overview server too, unless one already runs on port 8765)
 The game must run Windowed or Borderless (Fixed Window); exclusive Fullscreen draws over every other window.
 Drag the title bar to move, the bottom-right grip to resize; the window remembers where it was.
-Mouse pass-through: a drag that starts outside the window (looking around in the game) passes through it until
-the button is let go; Ctrl+Alt+O makes the whole window click-through until pressed again.
+Mouse pass-through: the window only takes the mouse once the cursor has rested on it for a moment, so sweeping
+across it while looking around in the game never gets caught; the Click-through button or Ctrl+Alt+O makes it
+ignore the mouse entirely (rest on its badge to turn that off).
 """
 import json, os, socket, threading, ctypes, time
 import ctypes.wintypes as wt
@@ -46,7 +47,18 @@ def set_alpha(a):
 
 
 WS_EX_TRANSPARENT = 0x20
-through = {"manual": False, "applied": False}
+through = {"manual": False, "applied": False, "unlock": None}   # unlock = badge rect in window pixels
+UNLOCK_DWELL_S = 0.7      # rest the cursor on the badge this long to turn click-through off
+
+
+def set_manual(on):
+    """Click-through on/off (button, badge hover or Ctrl+Alt+O); tells the page so the badge shows."""
+    through["manual"] = on
+    set_through(on)
+    try:
+        win.evaluate_js(f"window.setThrough && window.setThrough({str(on).lower()})")
+    except Exception:
+        pass
 
 
 def set_through(on):
@@ -59,23 +71,43 @@ def set_through(on):
     through["applied"] = on
 
 
+HOVER_S = 0.25            # the cursor must rest on the window this long before the window takes the mouse
+
+
 def mouse_watch():
-    """A press that starts outside the window is the game's (camera drag): pass it through until let go."""
-    was_down, from_game = False, False
+    """The window ignores the mouse (it goes to the game) unless the cursor has rested on it for HOVER_S.
+    A fast sweep while looking around never gets caught; a press that starts in the game stays the game's
+    until it is let go; a press on the window (buttons, moving, resizing) keeps the window until let go."""
+    was_down, held_by_window, inside_t, dwell = False, False, 0.0, 0.0
     pt, r = wt.POINT(), wt.RECT()
+    last = time.time()
     while True:
         try:
+            now = time.time(); dt = now - last; last = now
             down = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04))  # left, right, middle
+            h = hwnd()
+            user32.GetCursorPos(ctypes.byref(pt))
+            user32.GetWindowRect(h, ctypes.byref(r))
+            inside = r.left <= pt.x < r.right and r.top <= pt.y < r.bottom
             if down and not was_down:
-                h = hwnd()
-                user32.GetCursorPos(ctypes.byref(pt))
-                user32.GetWindowRect(h, ctypes.byref(r))
-                inside = r.left <= pt.x < r.right and r.top <= pt.y < r.bottom
-                from_game = not inside
+                held_by_window = inside and not through["applied"]
             if not down:
-                from_game = False
+                held_by_window = False
+            inside_t = inside_t + dt if (inside and (not down or held_by_window)) else 0.0
             was_down = down
-            set_through(through["manual"] or from_game)
+            if through["manual"]:
+                # click-through is on: the window can't be clicked, so resting on the badge turns it off
+                u = through["unlock"]
+                if u and not down and r.left + u[0] <= pt.x < r.left + u[0] + u[2] and r.top + u[1] <= pt.y < r.top + u[1] + u[3]:
+                    dwell += dt
+                    if dwell >= UNLOCK_DWELL_S:
+                        dwell = 0.0
+                        set_manual(False)
+                else:
+                    dwell = 0.0
+                set_through(True)
+            else:
+                set_through(not (held_by_window or (inside and inside_t >= HOVER_S)))
         except Exception:
             pass
         time.sleep(0.01)
@@ -89,12 +121,7 @@ def hotkey_watch():
     msg = wt.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         if msg.message == WM_HOTKEY:
-            through["manual"] = not through["manual"]
-            set_through(through["manual"])
-            try:
-                win.evaluate_js(f"window.setThrough && window.setThrough({str(through['manual']).lower()})")
-            except Exception:
-                pass
+            set_manual(not through["manual"])
 
 
 def save():
@@ -130,6 +157,16 @@ class Api:
 
     def moved(self):
         save()
+
+    def unlock_rect(self, rect):
+        through["unlock"] = [int(v) for v in rect]
+
+    def click_through(self, on, rect=None):
+        """The title bar button; rect = the badge's box (device pixels) where hovering turns it off again."""
+        if rect:
+            through["unlock"] = [int(v) for v in rect]
+        set_manual(bool(on))
+        return through["manual"]
 
 
 def port_busy():
