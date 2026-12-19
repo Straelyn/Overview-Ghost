@@ -154,6 +154,7 @@
     <button class="btn warn" data-a="leap_to">Leap to</button>
     <span class="lbl">stop at</span>
     <div class="seg" id="warpd"></div>
+    <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     <button class="btn stopb" data-a="stop_travel">Stop</button>
     <span class="msg" id="msg"></span>
   </div>
@@ -352,6 +353,7 @@ let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{},
 function canDo(a, b){
   if (busy) return false;
   if (a==='stop_travel') return true;
+  if (a==='shade' && !b) return !ctx.jobOn;
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
   if (a==='dscan') return !!o.ghost && o.scan_id!=null;
   if (o.ghost) return false;
@@ -362,6 +364,7 @@ function canDo(a, b){
     case 'select_target': return isL && ctx.active!==b;
     case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
     case 'orbit': return !ctx.jobOn;
+    case 'shade': return !ctx.jobOn;
     default: return true;
   }
 }
@@ -369,7 +372,7 @@ function canDo(a, b){
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && bt.dataset.a!=='stop_travel')) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a;
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
@@ -377,6 +380,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
 });
 async function doAct(a, b, distance){
   const body = {cmd:a, ball_id:b};
+  if (a==='shade'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || !o.collide || o.player) body.ball_id = null; }
   if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
   if (distance!=null) body.distance = distance;
   busy = true; render(); msg(a.replace('_',' ')+'…','');
@@ -402,7 +406,7 @@ $('rows').addEventListener('contextmenu', e=>{
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
-    '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+
+    '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;
   const r = menu.getBoundingClientRect();

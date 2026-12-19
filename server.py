@@ -573,6 +573,92 @@ def pair():
         pairing["running"] = False
 
 
+# ---------- Find shade: park on the far side of a solid hull from the sun ----------
+SHADE_MIN_R = 40          # hulls smaller than this (bounding radius, m) cast too small a shadow to hide in
+SHADE_MARGIN = 400        # stop this far past the hull's bounding sphere
+sun_cache = {}            # solar_system_id -> sun position
+
+
+def sun_pos(sysid):
+    if sysid not in sun_cache:
+        r = gp.call("list_landmarks", kind="sun")
+        suns = r.get("landmarks") or []
+        if not suns:
+            return None
+        sun_cache[sysid] = suns[0]["position"]
+    return sun_cache[sysid]
+
+
+def shade_spot(ship, ball, radius):
+    """World point straight behind the hull from the sun, just outside its bounding sphere; None if unseen."""
+    me = ship["position"]
+    d = gp.call("get_direction", ball_id=ball)
+    if "direction" not in d:
+        return None
+    cd = d.get("centre_distance") or d.get("distance")
+    c = [me[i] + d["direction"][i] * cd for i in range(3)]
+    sun = sun_pos(ship.get("solar_system_id"))
+    if not sun:
+        return None
+    away = [c[i] - sun[i] for i in range(3)]
+    n = math.sqrt(sum(v * v for v in away)) or 1
+    out = radius + SHADE_MARGIN
+    return [c[i] + away[i] / n * out for i in range(3)]
+
+
+def find_shade(ball=None):
+    job.update(running=True, stop=False)
+    try:
+        ship = gp.call("get_ship_state")
+        if "position" not in ship:
+            return jlog("shade: no ship position")
+        t0 = gp.call("get_temperature")
+        if ball:
+            rows = [o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)]
+        else:
+            rows = [o for o in state.get("objects") or []
+                    if o.get("collide") and (o.get("radius") or 0) >= SHADE_MIN_R and not o.get("player")
+                    and not o.get("ghost")]
+            rows = sorted(rows, key=lambda o: o.get("hull_gap") or o.get("distance") or 1e30)[:8]
+        if not rows:
+            return jlog("shade: no solid hull within %d km big enough to hide behind" % (COLL_REACH // 1000))
+        best = None
+        for o in rows:
+            p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R)
+            if p:
+                dd = math.dist(ship["position"], p)
+                if best is None or dd < best[0]:
+                    best = (dd, o, p)
+        if not best:
+            return jlog("shade: can't place the sun or the hull")
+        dd, o, p = best
+        name = o.get("name") or o.get("type_name") or "hull"
+        jlog(f"shade: flying behind {name} ({dd/1000:.1f} km)")
+        r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=50, go_around=True)
+        if r.get("code"):
+            return jlog("shade: " + plain_error(r).get("message", r.get("code")))
+        time.sleep(2)
+        while not job["stop"]:
+            fi = gp.call("get_flight_input").get("guided") or {}
+            if not fi.get("flight"):
+                break
+            time.sleep(2)
+        if job["stop"]:
+            return
+        gp.call("stop")
+        time.sleep(3)
+        t1 = gp.call("get_temperature")
+        e0, e1 = t0.get("external"), t1.get("external")
+        end = fi.get("last_end") or "done"
+        if e0 is not None and e1 is not None:
+            verdict = "in shade" if e1 < e0 - 1 else "no cooler here"
+            jlog(f"shade: {end} behind {name}: outside {e0:.0f} K -> {e1:.0f} K ({verdict})")
+        else:
+            jlog(f"shade: {end} behind {name}")
+    finally:
+        job["running"] = False
+
+
 def stop_travel():
     job["stop"] = True
     leap = leap_module()
@@ -632,6 +718,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
             gap = float(req.get("distance") or 0) or 5000.0
             threading.Thread(target=orbit, args=(str(req.get("ball_id")), gap), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "shade":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            threading.Thread(target=find_shade, args=(req.get("ball_id"),), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "leap_to":
             if job["running"]:
