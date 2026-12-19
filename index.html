@@ -495,7 +495,7 @@ $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:J
 // ---------- known hostiles: alarm bar, sound, list editor ----------
 ui.kosSound ??= true;
 let kosSeen = new Set(), kosAcked = new Set(), kosCount = 0, playing = null;
-const SWARM = 3;   // this many hostiles on grid at once (more than 2) plays the swarm sound instead
+const SWARM = 2;   // this many hostiles on grid at once (2 or more) plays the swarm sound instead
 // Your own sound files (alarm-arrival.*, alarm-swarm.* next to the hostile list); a beep when there are none
 function alarm(kind){
   const url = data && data.sounds && data.sounds[kind];
