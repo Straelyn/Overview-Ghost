@@ -1565,6 +1565,10 @@ fire = Slot(on=False, status="", stop=False)
 GUNS_S = 2.0              # re-read the weapons this often: a reloading or just-onlined gun rejoins
 FIRE_GIVE_UP_S = 15.0     # stop when no gun could fire for this long
 WAIT_CODES = ("empty", "offline", "cooldown")
+# Beam reach by module type, from the game files (neotypeproperty "Range" rolls per crafted module: Cutting Laser
+# 9.9-14.4 km; players see ~12 km). Fire holds beams until the target is this close: out of reach they light up and do nothing.
+REACH_M = {"Cutting Laser": 12500}
+REFIRE_GAP_S = 1.5        # a dropped beam only takes again after a stop and a short pause
 
 
 def weapons():
@@ -1578,12 +1582,14 @@ def weapons():
         if why is None and not act.get("usable"):
             why = act.get("reason") or "not ready"
         out[m["module_id"]] = {"name": m.get("name") or "weapon", "mode": m.get("fire_mode") or "single",
+                               "reach": REACH_M.get(m.get("type_name") or m.get("name") or ""),
                                "active": bool(m.get("active")), "why": why}
     return out
 
 
 def fire_loop():
     held = set()                                  # beams we are holding
+    rest = {}                                     # beam -> time it may fire again after the game dropped it
     try:
         guns, guns_t = weapons(), time.time()
         if not guns:
@@ -1609,13 +1615,23 @@ def fire_loop():
                 name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
                              if str(o.get("ball_id")) == str(act)), name)
             waiting = {}
+            dist = d.get("distance", 0) or 0
             for mid, g in guns.items():
+                if g.get("reach") and dist > g["reach"]:
+                    if mid in held:
+                        gp.call("stop_weapon", module_id=mid); held.discard(mid)
+                    waiting[mid] = f"out of reach (~{g['reach'] / 1000:g} km)"
+                    last_ok = time.time()                    # not a failure: it fires once the target is close enough
+                    continue
                 if g["mode"] == "beam" and mid in held:
                     r = gp.call("aim_weapon", module_id=mid, x=x, y=y, z=z)
                     if r.get("code") == "not_firing":
-                        held.discard(mid)         # the game let go (beam_failed): fire it again below next tick
+                        # the game let go: a straight refire doesn't take, so stop it and fire fresh after a pause
+                        held.discard(mid); gp.call("stop_weapon", module_id=mid); rest[mid] = time.time() + REFIRE_GAP_S
                     else:
                         last_ok = time.time()
+                    continue
+                if time.time() < rest.get(mid, 0):
                     continue
                 if g["why"] in ("empty", "offline"):
                     waiting[mid] = g["why"]; continue      # rejoins once the re-read says it can fire
@@ -1637,6 +1653,9 @@ def fire_loop():
                 fire["status"] = "fire stopped, no gun could fire: " + \
                                  "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()); break
             firing = len(guns) - len(waiting)
+            if waiting and all(str(w).startswith("out of reach") for w in waiting.values()) and len(waiting) == len(guns):
+                fire["status"] = f"holding fire: {name} at {dist / 1000:,.1f} km, out of reach (~{max(g['reach'] for g in guns.values() if g.get('reach')) / 1000:g} km): get closer"
+                time.sleep(FIRE_TICK); continue
             fire["status"] = f"firing at {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
                              (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "")
             time.sleep(FIRE_TICK)
