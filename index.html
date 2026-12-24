@@ -166,11 +166,125 @@
   @media (max-width:640px){ th:nth-child(5),td:nth-child(5),th:nth-child(8),td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
   @media (max-width:480px){ th:nth-child(4),td:nth-child(4){display:none} .tools input{width:110px} }
 </style>
+<!-- FRONTIER//NEXUS look, the same as CRAFT//GHOST. Fonts load without holding up the page; offline the fallbacks do -->
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
+<style id="nexus">
+  /* cyan = frame, lines, active tab; amber = counts and what's running; red stays for hostiles and GTFO only */
+  :root{
+    --bg:#030506; --panel:#070b0c; --line:#5f7c7926; --line2:#5ad8d344; --field:#050809;
+    --text:#d2dcda; --dim:#7d8d8a; --silver:#a2afac; --hi:#eefdfb; --title:#dcf6f3; --accent:#f2b45c; --cyan:#5ad8d3; --amber-pale:#ffd9a0;
+    --sel:#5ad8d326;
+    --display:"Rajdhani","Bahnschrift","Segoe UI",sans-serif; --data:"IBM Plex Mono",Consolas,monospace; --term:"Share Tech Mono",Consolas,monospace;
+  }
+  *{scrollbar-width:thin;scrollbar-color:#5ad8d344 transparent}
+  html,body{font:11.5px/1.3 var(--data)}
+  body,body.ov{background:var(--bg)}
+  .win,body.ov .win{border-color:#5ad8d355;
+    background:radial-gradient(ellipse 60% 45% at 18% 0%,#0f2121 0%,transparent 70%),linear-gradient(180deg,#0a1011,#030506)}
+  .title{position:relative;overflow:hidden;background:none;border-bottom:1px solid var(--line2);text-transform:none;letter-spacing:0;padding:4px 8px}
+  .title::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;pointer-events:none;
+    background:linear-gradient(90deg,transparent,#5ad8d388 14%,#e2fbf9 32%,#5ad8d388 56%,#5ad8d322 86%,transparent)}
+  .title>*{position:relative;z-index:1}
+  .title b{font:600 18px/1 var(--display);letter-spacing:.13em;color:var(--title);text-shadow:0 0 14px #5ad8d355;white-space:nowrap;flex:none}
+  .caret{display:inline-block;width:.45em;height:.08em;vertical-align:-.1em;margin-left:.05em;background:var(--cyan);box-shadow:0 0 6px var(--cyan)}
+  .stat{color:var(--silver);font-family:var(--term)} .stat em{color:var(--amber-pale)}
+  .dot{flex:none;border-radius:0;transform:rotate(45deg);background:#8fe0b8;box-shadow:0 0 6px #8fe0b8}
+  .tabs{gap:4px;padding:5px 6px;background:none;border-bottom:1px solid #5ad8d333}
+  .tab{padding:4px 8px;border:1px solid var(--line2);background:radial-gradient(ellipse 140% 170% at 30% 0%,#5ad8d31c,transparent 72%),var(--panel);
+    color:var(--silver);font:600 12px/1.1 var(--display);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;
+    clip-path:polygon(5px 0,100% 0,100% calc(100% - 5px),calc(100% - 5px) 100%,0 100%,0 5px)}
+  .tab:hover{color:var(--title);border-color:#5ad8d3cc}
+  .tab.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 12px #5ad8d333 inset}
+  .tab .n{font:10px/1 var(--data);letter-spacing:0;color:#f2b45c99;margin-left:4px} .tab.on .n{color:var(--accent)}
+  .lbl{font:600 11px/1.1 var(--display);letter-spacing:.1em;color:var(--dim)}
+  .tools input,.ptools input,.kpanel textarea,.kurl input,.foot .num{background:var(--field);border-color:#5f7c7955}
+  input::placeholder,textarea::placeholder{color:var(--dim)}
+  input:not([type=checkbox]):focus,textarea:focus{outline:1px solid var(--cyan)}
+  button:focus-visible{outline:1px solid var(--cyan);outline-offset:1px}
+  .btn,.seg button,.gtb{font:600 12px/1.2 var(--display);letter-spacing:.06em;text-transform:uppercase}
+  .btn{background:var(--panel);color:var(--title);border-color:#5ad8d355;padding:4px 8px}
+  .btn:hover{border-color:#5ad8d3aa;box-shadow:0 0 10px #5ad8d333}
+  .btn:disabled,.btn:disabled:hover{border-color:var(--line2);box-shadow:none}
+  .btn.warn{border-color:#f2b45c88;color:var(--amber-pale)} .btn.warn:hover{border-color:var(--accent)}
+  .thrub,.pairb{font-size:11px;padding:2px 7px;letter-spacing:.05em;text-transform:uppercase}
+  .pairb{border-color:var(--accent);color:var(--amber-pale)}
+  .seg{border-color:var(--line2)} .seg button{background:var(--panel);color:var(--silver);border-right-color:#5ad8d333;font-size:11px;padding:3px 7px}
+  .seg button:hover{color:var(--hi)}
+  .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 8px #5ad8d333,inset 0 -2px 0 var(--cyan)}
+  .btn.stopb.live{border-color:var(--accent);color:var(--amber-pale);background:#3a2a14}
+  .btn.fireb.live{border-color:var(--accent);color:var(--amber-pale);background:#4a3519}
+  .gtb{font-weight:700;padding:4px 12px;letter-spacing:.1em}
+  .gtl{font:600 11px/1 var(--display);letter-spacing:.05em}
+  thead th{background:#080d0e;color:var(--dim);font:600 11px/1.2 var(--display);letter-spacing:.12em;text-transform:uppercase;border-bottom-color:#5ad8d333;border-right:none}
+  thead th.s{color:var(--cyan)}
+  td{border-bottom-color:#5f7c791c}
+  tbody tr:hover{background:#5ad8d30d}
+  tbody tr.sel{background:var(--sel);box-shadow:inset 2px 0 0 var(--cyan)}
+  .foot,.kpanel,.ptools{background:#030506b0} .foot{border-top-color:#5ad8d333}
+  .ptools,.tools{border-bottom-color:var(--line)}
+  .cmenu{background:#060a0b;border-color:#5ad8d366} .cmenu .mh{font:600 13px/1.2 var(--display);letter-spacing:.06em;color:var(--title)}
+  .cmenu .mh span{font:10px/1.3 var(--data);letter-spacing:0} .cmenu .mi{font-size:11.5px}
+  .cmenu .mi:disabled{color:#4c5957}
+  .title,.tabs,.tools,.ptools,.kosbar,.foot{flex-shrink:0} .kpanel{flex:0 1 auto;min-height:0;overflow-y:auto} .grid{min-height:0}
+  .foot{gap:5px 6px} .foot .who{flex:1 1 150px;min-width:150px} .foot .btn{padding:4px 7px}
+  .kosbar b{font:700 14px/1 var(--display)}
+  .pb:hover:not(:disabled){border-color:var(--cyan)}
+  .btn,.seg button,.tools .stat{white-space:nowrap}
+  .tools input{flex:0 1 180px;min-width:70px}
+  .tabs{flex-wrap:wrap}
+  @media (max-width:820px){
+    .tabs{gap:3px;padding:4px 5px} .tab{padding:4px 5px;letter-spacing:0;font-size:11.5px} .tab .n{margin-left:3px}
+    .tools .lbl{display:none} .tools .seg button{padding:3px 5px;letter-spacing:0}
+    th,td{padding-left:4px;padding-right:4px} td{max-width:210px} td:nth-child(4),td:nth-child(5){max-width:128px}
+  }
+  @media (max-width:640px){ .title b{font-size:15px;letter-spacing:.06em} .tools #count{display:none} .tools{gap:4px} td{max-width:190px} }
+
+  /* overlay window: grab any edge or corner to resize */
+  .edge{position:absolute;z-index:20} .grip{z-index:21}
+  .edge.n,.edge.s{left:0;right:0;height:4px;cursor:ns-resize} .edge.w,.edge.e{top:0;bottom:0;width:4px;cursor:ew-resize}
+  .edge.n,.edge.nw,.edge.ne{top:0} .edge.s,.edge.sw{bottom:0} .edge.w,.edge.nw,.edge.sw{left:0} .edge.e,.edge.ne{right:0}
+  .edge.nw,.edge.ne,.edge.sw{width:9px;height:9px;z-index:21} .edge.nw{cursor:nwse-resize} .edge.ne,.edge.sw{cursor:nesw-resize}
+  .edge:hover{background:#5ad8d355}
+  /* calm pass: no box around every control; frames only where you type, on hover and on what's running */
+  .title{padding:3px 6px 3px 8px;gap:8px} .title b{font-size:16px;letter-spacing:.09em}
+  .title .seg{border:none} .title .thrub,.title .seg button{background:none;border-color:transparent;color:var(--silver);margin:0;padding:2px 5px}
+  .title .thrub:hover,.title .seg button:hover{color:var(--hi);box-shadow:none}
+  .title .seg.chars button.on{color:var(--hi);box-shadow:inset 0 -2px 0 var(--cyan)}
+  .tabs{gap:0 2px;padding:2px 4px 0}
+  .tab,.tab.on{background:none;border:none;box-shadow:none;clip-path:none}
+  .tab{padding:3px 6px 4px;font-size:12px;letter-spacing:.03em;border-bottom:2px solid transparent}
+  .tab.on{border-bottom:2px solid var(--cyan)} .tab .n.z{color:#4c5957}
+  .tools,.ptools{padding:3px 6px;gap:4px 6px}
+  .tools .seg,.foot .seg{border:none} .tools .seg button,.foot .seg button{background:none;border:none;padding:3px 5px;letter-spacing:.02em;text-transform:none}
+  .tools .seg button.on,.foot .seg button.on{background:none;box-shadow:inset 0 -2px 0 var(--cyan)}
+  .thrub{margin-right:0}
+  .btn{background:#5ad8d312;border-color:transparent;letter-spacing:.03em;text-transform:none;font-size:12.5px}
+  .btn:hover{background:#5ad8d322} .btn:disabled,.btn:disabled:hover{border-color:transparent;background:#5ad8d30a}
+  .btn.warn{border-color:transparent} .btn.updb{border-color:#3fa66a} .btn.pairb{border-color:var(--accent)}
+  td,body.ov td{border-bottom:none;padding:1px 6px} thead th{padding:2px 6px;letter-spacing:.06em;text-transform:none}
+  .objs th:nth-child(2),.objs th:nth-child(n+6){text-align:right}
+  .objs tr:not(.kos):not(.atk) td:nth-child(n+4){color:var(--dim)}
+  .foot{gap:4px 10px;padding:4px 6px 6px;min-height:0}
+  .foot .fline{flex:1 0 100%;display:flex;align-items:center;gap:10px;min-width:0;height:18px}
+  .foot .who{flex:1 1 0;min-width:0} .foot .msg{flex:0 1 auto;min-width:0;max-width:62%} .msg.bad{padding:0 6px}
+  .foot .fg{display:flex;align-items:center;gap:3px} .foot .fg.end{margin-left:auto;gap:6px}
+  .foot .btn{padding:3px 7px} .foot .num{width:38px;padding:2px 4px} .unit{color:var(--dim);font-size:11px}
+  .gtb{padding:3px 10px;letter-spacing:.06em}
+  @media (max-width:820px){ .objs th:nth-child(5),.objs td:nth-child(5){display:none} .tab{padding:3px 5px 4px} }
+  @media (max-width:640px){
+    .title b{font-size:14px;letter-spacing:.04em} .tabs{padding:1px 3px 0} .tab{padding:2px 4px;font-size:11.5px}
+    .tools input{flex:1 1 70px} #kosn,.gtl .wide{display:none}
+    .foot{gap:3px 6px} .foot .btn{padding:2px 6px;font-size:12px} .foot .fg.end{gap:4px}
+    .foot .fg{order:2} .foot .fline,.foot .fline+.fg,.foot .fg.end{order:1}   /* Stop and GTFO share the first button row */
+    .objs td.nm{max-width:240px} .gtb{padding:3px 7px}
+  }
+  @media (max-width:480px){ .title{gap:5px} .title b{font-size:13px;letter-spacing:.02em} .title .ovonly{margin-left:0!important} .title .thrub,.title .seg button{padding:2px 3px} }
+</style>
 </head>
 <body>
 <div class="win">
   <div class="title">
-    <span class="dot off" id="dot"></span><b>OVERVIEW//GHOST</b><span class="stat" id="gpl">Ghost Protocol</span>
+    <span class="dot off" id="dot"></span><b>&gt;_OVERVIEW//GHOST<span class="caret" aria-hidden="true"></span></b><span class="stat" id="gpl">Ghost Protocol</span>
     <span class="sp"></span>
     <div class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this overview follows"></div>
     <span class="stat" id="shipline"></span>
@@ -209,7 +323,7 @@
     <span class="lbl">Range</span>
     <div class="seg" id="range"></div>
     <span class="sp" style="flex:1"></span>
-    <button class="btn thrub" id="kosb" title="Edit the known-hostiles list">Hostiles <span id="kosn">0</span></button>
+    <button class="btn thrub" id="kosb" title="Edit the known-hostiles list">Hostile list <span id="kosn">0</span></button>
     <button class="btn thrub" id="kossnd" title="Alarm sound on/off"></button>
     <span class="stat" id="count"></span>
   </div>
@@ -243,27 +357,32 @@
     <tbody id="rows"></tbody>
   </table><div class="banner" id="banner" hidden></div></div>
   <div class="foot">
-    <div class="who" id="who">Click a row to select</div>
-    <button class="btn" data-a="lock_target">Lock</button>
-    <button class="btn" data-a="unlock_target">Unlock</button>
-    <button class="btn" data-a="select_target">Make active</button>
-    <button class="btn fireb" data-a="fire" title="Keep every weapon firing at the active target until it dies, or press again">Fire</button>
-    <button class="btn" data-a="approach">Approach</button>
-    <button class="btn" data-a="orbit">Orbit</button>
-    <div class="seg" id="orbd"></div>
-    <button class="btn warn" data-a="leap_to">Leap to</button>
-    <span class="lbl">stop at</span>
-    <div class="seg" id="warpd"></div>
-    <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
-    <button class="btn" data-a="scoop" title="Fly to and take every loose pile (ore, salvage, cut debris) in this range. Cans and wrecks are left alone.">Scoop</button>
-    <span class="lbl">within</span>
-    <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="lbl">km</span>
-    <button class="btn stopb" data-a="stop_travel">Stop</button>
-    <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
-    <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto on hostile</label>
-    <span class="msg" id="msg"></span>
+    <div class="fline"><div class="who" id="who">Click a row to select</div><span class="msg" id="msg"></span></div>
+    <div class="fg">
+      <button class="btn" data-a="lock_target">Lock</button>
+      <button class="btn" data-a="unlock_target">Unlock</button>
+      <button class="btn" data-a="select_target">Make active</button>
+      <button class="btn fireb" data-a="fire" title="Keep every weapon firing at the active target until it dies, or press again">Fire</button>
+    </div>
+    <div class="fg">
+      <button class="btn" data-a="approach">Approach</button>
+      <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
+      <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
+      <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
+    </div>
+    <div class="fg">
+      <button class="btn" data-a="scoop" title="Fly to and take every loose pile (ore, salvage, cut debris) in this range. Cans and wrecks are left alone.">Scoop</button>
+      <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
+    </div>
+    <div class="fg end">
+      <button class="btn stopb" data-a="stop_travel">Stop</button>
+      <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
+      <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
+    </div>
   </div>
-  <div class="grip ovonly" id="grip"></div>
+  <div class="ovonly"><i class="edge n" data-edge="n"></i><i class="edge s" data-edge="s"></i><i class="edge w" data-edge="w"></i><i class="edge e" data-edge="e"></i>
+    <i class="edge nw" data-edge="nw"></i><i class="edge ne" data-edge="ne"></i><i class="edge sw" data-edge="sw"></i></div>
+  <div class="grip ovonly" id="grip" data-edge="se"></div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -348,9 +467,9 @@ const TABS = [
 const isRock = o => o.group_name==='Asteroid' && !o.ghost;
 const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
 const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
-const RANGES = [['All',Infinity],['100 km',1e5],['1,000 km',1e6],['10,000 km',1e7]];
-const WARPS = [['2 km',2e3],['10 km',1e4],['30 km',3e4]];
-const ORBITS = [['5 km',5e3],['10 km',1e4],['20 km',2e4],['50 km',5e4]];
+const RANGES = [['All',Infinity],['100',1e5],['1,000',1e6],['10,000 km',1e7]];
+const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
+const ORBITS = [['5',5e3],['10',1e4],['20',2e4],['50 km',5e4]];
 const COLS = [
   ['', null, 'ic'],
   ['Distance', o=>o.distance, 'r'],
@@ -422,8 +541,9 @@ function render(){
   counts[PLACE_TAB] = P.own.length + P.tribe.length;
   const onPlaces = ui.tab===PLACE_TAB;
   $('ptools').hidden = !onPlaces;
+  document.querySelector('.grid').classList.toggle('objs', !onPlaces);   // which columns drop out on narrow windows
   $('rtools').hidden = TABS[ui.tab][0]!=='Mining'; drawRockTools();
-  $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n">${counts[i]}</span></div>`).join('');
+  $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n${counts[i]?'':' z'}">${counts[i]}</span></div>`).join('');
   if (!onPlaces) $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
@@ -461,15 +581,19 @@ function render(){
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
       : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
-      : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit the list with the Hostiles button.' : 'Nothing matches this tab and range.'; }
+      : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
-  $('count').textContent = onPlaces ? `${nPlaces} shown` : data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
+  $('count').textContent = onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
   const s = data && data.ship;
   $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
-  $('shipline').innerHTML = s && s.in_space ? `<em>${esc(s.ship_name||s.type_name)}</em> · <em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em> · `+
-    `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s · ${esc(s.warp_phase||s.mode_name||'')}` +
-    ` · <em>${(T.locked||[]).length}</em> locked${tby.size?` · <span style="color:var(--warn)">${tby.size} targeting you</span>`:''}` : '';
+// most important first: the end is cut off on a narrow window
+  $('shipline').innerHTML = s && s.in_space ? [
+    tby.size && `<span style="color:var(--warn)">${tby.size} targeting you</span>`,
+    `<em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em>`,
+    `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s`,
+    (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
+    esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
 
   kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
@@ -878,7 +1002,8 @@ if (new URLSearchParams(location.search).has('overlay')){
   title.classList.add('pywebview-drag-region');
   const api = () => window.pywebview && window.pywebview.api;
   const ALPHA = [['100',1],['90',.9],['75',.75],['60',.6]];
-  const drawAlpha = cur => { $('alpha').innerHTML = ALPHA.map(a=>`<button data-a="${a[1]}" class="${Math.abs(a[1]-cur)<.01?'on':''}">${a[0]}%</button>`).join(''); };
+  const drawAlpha = cur => { const i = Math.max(0, ALPHA.findIndex(a=>Math.abs(a[1]-cur)<.01)), nx = ALPHA[(i+1)%ALPHA.length];
+    $('alpha').innerHTML = `<button data-a="${nx[1]}" title="Window opacity: click for ${nx[0]}%">${ALPHA[i][0]}%</button>`; };
   $('alpha').onclick = async e => { const b=e.target.closest('button'); if(!b||!api()) return; drawAlpha(await api().opacity(+b.dataset.a)); };
   $('wmin').onclick = () => api() && api().minimize();
   $('wclose').onclick = () => api() && api().close();
@@ -905,15 +1030,10 @@ if (new URLSearchParams(location.search).has('overlay')){
     await api().click_through(true, [b.left*k, b.top*k, b.width*k, b.height*k]);
   };
   window.addEventListener('pywebviewready', async () => drawAlpha(await api().get_opacity()));
-  // resize grip
-  $('grip').onmousedown = async e => {
-    e.preventDefault(); if(!api()) return;
-    const [w0,h0] = await api().size(), x0 = e.screenX, y0 = e.screenY; let pend = false;
-    const mv = ev => { if (pend) return; pend = true;
-      api().resize(w0 + ev.screenX - x0, h0 + ev.screenY - y0).then(()=>pend=false); };
-    const up = () => { removeEventListener('mousemove',mv); removeEventListener('mouseup',up); };
-    addEventListener('mousemove',mv); addEventListener('mouseup',up);
-  };
+  // resize from any edge or corner: the window follows the cursor until the button is let go
+  document.querySelectorAll('[data-edge]').forEach(g => g.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation(); closeMenu(); if (api()) api().resize_edge(g.dataset.edge); }));
 }
 </script>
 </body>

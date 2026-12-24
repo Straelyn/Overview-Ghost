@@ -2,7 +2,7 @@
 
 Run: py overlay.py, or GhostOverview.exe (starts the overview server too, unless one already runs on port 8765)
 The game must run Windowed or Borderless (Fixed Window); exclusive Fullscreen draws over every other window.
-Drag the title bar to move, the bottom-right grip to resize; the window remembers where it was.
+Drag the title bar to move, any edge or corner to resize; the window remembers where it was.
 Mouse pass-through: the window only takes the mouse once the cursor has rested on it for a moment, so sweeping
 across it while looking around in the game never gets caught; the Click-through button or Ctrl+Alt+O makes it
 ignore the mouse entirely (rest on its badge to turn that off).
@@ -168,11 +168,29 @@ class Api:
     def get_opacity(self):
         return geom["alpha"]
 
-    def size(self):
-        return [win.width, win.height]
-
-    def resize(self, w, h):
-        win.resize(max(360, int(w)), max(200, int(h)))
+    def resize_edge(self, edge):
+        """Drag an edge or corner (edge = letters of n, s, e, w) until the mouse button is let go. Works in screen
+        pixels straight on the window, so the opposite side stays put and display scaling doesn't matter."""
+        h = hwnd()
+        p0, p, r = wt.POINT(), wt.POINT(), wt.RECT()
+        user32.GetCursorPos(ctypes.byref(p0))
+        if not h or not user32.GetWindowRect(h, ctypes.byref(r)):
+            return
+        k = (user32.GetDpiForWindow(h) or 96) / 96
+        min_w, min_h, last = int(360 * k), int(200 * k), None
+        while any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02)):   # either one: buttons may be swapped
+            user32.GetCursorPos(ctypes.byref(p))
+            dx, dy = p.x - p0.x, p.y - p0.y
+            x0, y0, x1, y1 = r.left, r.top, r.right, r.bottom
+            if "w" in edge: x0 = min(x0 + dx, x1 - min_w)
+            if "e" in edge: x1 = max(x1 + dx, x0 + min_w)
+            if "n" in edge: y0 = min(y0 + dy, y1 - min_h)
+            if "s" in edge: y1 = max(y1 + dy, y0 + min_h)
+            if (x0, y0, x1, y1) != last:
+                last = (x0, y0, x1, y1)
+                user32.SetWindowPos(h, 0, x0, y0, x1 - x0, y1 - y0, 0x0004 | 0x0010)   # NOZORDER | NOACTIVATE
+            time.sleep(0.012)
+        save()
 
     def moved(self):
         save()
@@ -249,10 +267,11 @@ if not port_busy():
                      daemon=True).start()
 
 on_screen(geom)
+want = (geom["w"], geom["h"])      # the frameless window opens smaller than asked; on_shown puts this size back
 win = webview.create_window("OVERVIEW//GHOST", f"http://127.0.0.1:{server.PORT}/?overlay=1",
                             js_api=Api(), x=geom["x"], y=geom["y"], width=geom["w"], height=geom["h"],
                             frameless=True, easy_drag=False, on_top=True, resizable=True,
-                            background_color="#0e1215", min_size=(360, 200))
+                            background_color="#030506", min_size=(360, 200))
 def game_watch():
     """Close with the game: once a game was seen, its exit (twice in a row, 2 s apart) closes the overview."""
     gone = 0
@@ -278,6 +297,10 @@ def on_shown():
         user32.ShowWindow(h, 9)     # SW_RESTORE
         user32.SetWindowPos(h, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)   # TOPMOST, NOSIZE|NOMOVE|SHOWWINDOW
         user32.SetForegroundWindow(h)
+        r = wt.RECT()
+        if user32.GetWindowRect(h, ctypes.byref(r)) and win.width:
+            k = (r.right - r.left) / win.width      # saved sizes are in the window's own units, this call wants pixels
+            user32.SetWindowPos(h, 0, 0, 0, round(want[0] * k), round(want[1] * k), 0x0002 | 0x0004 | 0x0010)   # NOMOVE | NOZORDER | NOACTIVATE
     # the watchers touch the window, so they start once it exists (started earlier, the window could stay hidden)
     threading.Thread(target=mouse_watch, daemon=True).start()
     threading.Thread(target=hotkey_watch, daemon=True).start()

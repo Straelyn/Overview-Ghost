@@ -2257,7 +2257,8 @@ def fire_loop():
 # ---------- Scoop: pick up everything loose around the ship ----------
 TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
 SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
-REEL_S = 5.0              # a pile still floating this long after a take didn't come aboard
+REEL_S = 5.0              # a pile that hasn't come closer for this long after a take isn't coming aboard
+REEL_MAX_S = 30.0         # and one still on its way gets this long in all
 
 
 def is_pile(o):
@@ -2337,9 +2338,17 @@ def scoop(rng):
             if first is None:
                 first = set(piles)
             for b in list(sent):                       # what became of the ones we fired at
+                f = sent[b]
                 if b not in piles:
-                    del sent[b]; n += 1; misses = 0
-                elif now - sent[b] > REEL_S:
+                    f["gone"] += 1
+                    if f["gone"] >= 2:             # missing from two reads in a row: one read can drop a pile by chance
+                        del sent[b]; n += 1; misses = 0
+                    continue
+                f["gone"] = 0
+                d = piles[b]["distance"]
+                if now - f["t"] > REEL_S:
+                    if d < f["d"] - 50 and now - f["t0"] < REEL_MAX_S:
+                        f.update(t=now, d=d); continue      # slow, but still being reeled in
                     del sent[b]
                     if tries[b] >= 2:
                         skipped[b] = "didn't come aboard"; misses += 1
@@ -2350,6 +2359,7 @@ def scoop(rng):
                     and (b in first or o["distance"] + moved <= rng)]
             if not todo:
                 if sent:
+                    jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
                     time.sleep(1.5); continue
                 break
             room = gp.call("list_cargo").get("containers")
@@ -2374,8 +2384,10 @@ def scoop(rng):
                 if any(w in low for w in ("full", "notenough", "not enough", "capacity", "no room", "overload")):
                     end = "hold full"; break
                 skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
-            sent[b] = time.time(); tries[b] = tries.get(b, 0) + 1
-            jlog(f"scoop: taking {name} ({n} aboard, {len(todo) - 1} to go)")
+            # to go = everything not aboard yet, the ones on their way in too, so a second try doesn't push it up
+            jlog(f"scoop: taking {name} ({n} aboard, {len(todo) + len(sent)} to go)")
+            now = time.time()
+            sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
             time.sleep(1.5)
     except Exception as e:
         end = f"error: {e}"
