@@ -7,7 +7,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 ## What it shows
 
 - Everything your HUD labels around you, nearest first: distance, name (for player ships, the pilot's name; an empty ship shows its owner), type, group, how fast it's closing or opening, and its bearing.
-- Tabs: **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
+- Tabs: **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, **Collidable**, and **Places** (your saved spots). Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
@@ -30,6 +30,22 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
 | Stop | Ends a Leap or an Orbit and stops the ship |
+
+### Saved places
+
+The **Places** tab keeps spots in space. Type a name, add a note if you like, and press **Save here** to save where your ship is. Or right-click any object in the other tabs and pick **Save its spot to Places**. A place is a fixed point: it doesn't follow a ship or anything that drifts.
+
+Places in your current system show their live distance, with **Go to** and **Point at**. **Go to** flies there when it's under 20 km, Leaps up to 1,000 km, and beyond that **casts** (the game's hop) to 2 km short of it, then flies the last bit. Before a cast, the button shows the charge time and fuel, and you press it again to go. **Stop** cancels a cast while it's still charging. If the ship can't cast, it Leaps when the place is within 2,000 km, or tells you why it can't go. Places in other systems have **Add to route**, which adds their system to the end of your route.
+
+**Sharing one place:** press **Copy** and send the code to a tribemate. They paste it into the box in their own Places tab and press **Add**. A whole message with several codes works too. A code looks like this:
+
+```
+[place] Quiet rock | 30000001 Some System | 120000 -45000 900000 | good shade
+```
+
+**Sharing a tribe list:** pin codes in a Discord channel and type `/sync-places`. Everyone who has set the list's address and the **tribe key** under **Tribe list** gets those places, marked ◆, and the list is read again every 5 minutes. To set it up, see [discord-sync](discord-sync/README.md#tribe-places).
+
+Your places are kept in `places.json` in `%LOCALAPPDATA%\GhostOverview`. The tribe key is kept there too, in `places-sync.json`, as plain text. The tribe's places are never written to disk.
 
 ### Known hostiles
 
@@ -61,7 +77,7 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 | Permission | Used for |
 |---|---|
 | observe | Reading the grid, your targets and your ship |
-| nav | Approach, Orbit, Stop, flying the last stretch |
+| nav | Approach, Orbit, Stop, casting to a saved place, flying the last stretch, adding a system to your route |
 | combat | Lock, Unlock, Make active, Fire |
 | ship | Turning the Leap module on and off, d-scans |
 | ui | Point at: drawing the line in space |

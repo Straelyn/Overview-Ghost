@@ -46,8 +46,26 @@ You need: a Discord server where you can manage apps, a free Cloudflare account,
 
 Then pin the list, type `/sync-enemies`, and share `https://ghost-enemies.<you>.workers.dev/enemies.txt` with the tribe.
 
+## Tribe places
+
+The same Worker can share saved places from the overview's **Places** tab. It needs a key, because places are worth more to an enemy than a list of names.
+
+1. Make a private channel for places and let the bot see it (**View Channel** and **Read Message History**). Copy its channel ID.
+2. Make up a long key with no spaces, 16 characters or more. In this folder:
+   ```
+   npx wrangler secret put PLACES_CHANNEL_ID
+   npx wrangler secret put PLACES_KEY
+   npx wrangler deploy
+   ```
+3. Run `register-command.ps1` again. It adds `/sync-places` next to `/sync-enemies`.
+4. Give tribemates the key and the address `https://ghost-enemies.<you>.workers.dev/places.txt`. They enter both in the overview under **Places → Tribe list**.
+
+Day to day: press **Copy** on a place, paste it in the channel, pin the message, and type `/sync-places`. The reply is shown only to you. Unpin a message and sync again to remove its places. Up to 50 pinned messages are read, and up to 500 places.
+
+Anyone with the key can read the whole list, so when someone leaves, run `npx wrangler secret put PLACES_KEY` with a new key and hand it out again. Overviews with the old key drop the shared places at their next read. Copies someone already saved can't be taken back.
+
 ## Day to day
 
 Edit the pinned message, then type `/sync-enemies`. The bot replies with how many pilots and tribes it copied, and overviews pick it up within 5 minutes.
 
-The list address is readable by anyone who has it, the same as a shared text file. It holds only the names, never the token.
+The enemy list address is readable by anyone who has it, the same as a shared text file. It holds only the names, never the token.

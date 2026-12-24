@@ -3,7 +3,11 @@
 // enemies channel once, keeps the names, and serves them at  https://<worker>.workers.dev/enemies.txt
 // for the overview's "Shared list URL". No always-on bot; the bot token stays in the Worker's secrets.
 //
+// /sync-places does the same for saved places: pinned "[place] ..." codes in the places channel, served at
+// /places.txt only to overviews that send the tribe key.
+//
 // Secrets (wrangler secret put NAME): DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN, CHANNEL_ID
+// and, for places: PLACES_CHANNEL_ID, PLACES_KEY (16 characters or more)
 // KV binding: ENEMIES (see wrangler.toml)
 
 const API = 'https://discord.com/api/v10';
@@ -15,6 +19,11 @@ export default {
       const text = (await env.ENEMIES.get('list')) || '# not synced yet: type /sync-enemies in Discord\n';
       return new Response(text, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'max-age=60' } });
     }
+    if (req.method === 'GET' && url.pathname === '/places.txt') {
+      const h = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
+      if (!(await keyOk(req, env))) return new Response('wrong or missing key\n', { status: 401, headers: h });
+      return new Response((await env.ENEMIES.get('places')) || '# not synced yet: type /sync-places in Discord\n', { headers: h });
+    }
     if (req.method === 'POST' && url.pathname === '/interactions') {
       const sig = req.headers.get('X-Signature-Ed25519'), ts = req.headers.get('X-Signature-Timestamp');
       const body = await req.text();
@@ -23,6 +32,7 @@ export default {
       const i = JSON.parse(body);
       if (i.type === 1) return json({ type: 1 });                       // Discord's PING when you save the URL
       if (i.type === 2 && i.data && i.data.name === 'sync-enemies') return json(await sync(env, i));
+      if (i.type === 2 && i.data && i.data.name === 'sync-places') return json(await syncPlaces(env, i));
       return json({ type: 4, data: { content: 'Unknown command', flags: 64 } });
     }
     return new Response('OVERVIEW//GHOST enemy list. The list is at /enemies.txt', { status: 404 });
@@ -44,12 +54,51 @@ async function sync(env, i) {
   return reply(`Synced ${pilots.length} pilot${pilots.length === 1 ? '' : 's'} and ${tribes.length} tribe${tribes.length === 1 ? '' : 's'}. Overviews pick it up within 5 minutes.`);
 }
 
+const PLACE = /\[place\]\s*[^|\n]*\|\s*\d{1,12}\b.*?\|\s*-?\d{1,16}[ ,]+-?\d{1,16}[ ,]+-?\d{1,16}[ \t]*(?:\|.*)?$/i;
+
+export function parsePlaces(text) {
+  const out = new Set();
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.trim().replace(/^`+|`+$/g, '').trim().match(PLACE);
+    if (m) out.add(m[0].slice(0, 500));
+  }
+  return [...out].slice(0, 500);
+}
+
+// Replies here are seen only by whoever typed the command.
+async function syncPlaces(env, i) {
+  const ch = String(env.PLACES_CHANNEL_ID || '').trim();
+  if (!ch || String(env.PLACES_KEY || '').trim().length < 16)
+    return reply('Places are not set up: the Worker needs the secrets PLACES_CHANNEL_ID and PLACES_KEY (16 characters or more).', true);
+  let msgs;
+  try { msgs = await pins(env, ch); }
+  catch (e) { return reply(`Sync failed: ${e.message}${diag(env, i, ch, '/sync-places', 'PLACES_CHANNEL_ID')}`, true); }
+  const text = msgs.map(m => m.content || '').join('\n');
+  if (msgs.length && !text.trim()) return reply('The pinned messages read as empty: turn on Message Content Intent for the bot (Developer Portal > Bot).', true);
+  const list = parsePlaces(text);
+  await env.ENEMIES.put('places', `# OVERVIEW//GHOST shared places, synced ${new Date().toISOString()}\n` + list.map(l => l + '\n').join(''));
+  return reply(list.length ? `Synced ${list.length} place${list.length === 1 ? '' : 's'}. Overviews pick them up within 5 minutes.`
+    : 'No pinned place codes in the places channel, so the shared list is now empty.', true);
+}
+
+// The key is compared by hash, so a guess learns nothing from how long the answer took.
+async function keyOk(req, env) {
+  const want = String(env.PLACES_KEY || '').trim();
+  const m = (req.headers.get('authorization') || '').match(/^Bearer (.+)$/);
+  if (want.length < 16 || !m) return false;
+  const h = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  const [a, b] = [await h(m[1].trim()), await h(want)];
+  let d = 0;
+  for (let n = 0; n < a.length; n++) d |= a[n] ^ b[n];
+  return d === 0;
+}
+
 // What the bot may do in the channel the command was typed in (Discord sends it with every command).
-function diag(env, i) {
+function diag(env, i, channel = env.CHANNEL_ID, cmd = '/sync-enemies', secret = 'CHANNEL_ID') {
   const here = String(i.channel_id || (i.channel && i.channel.id) || '');
-  const want = String(env.CHANNEL_ID || '').trim();
+  const want = String(channel || '').trim();
   if (here !== want)
-    return `\nThe list is read from channel ${want || '(none set)'}, and this is channel ${here}. Run /sync-enemies in the enemies channel to check the bot's access there, or fix CHANNEL_ID if it's the wrong one.`;
+    return `\nThe list is read from channel ${want || '(none set)'}, and this is channel ${here}. Run ${cmd} in that channel to check the bot's access there, or fix ${secret} if it's the wrong one.`;
   const p = BigInt(i.app_permissions || '0'), has = b => (p & b) === b;
   return `\nIn this channel the bot has: View Channel ${has(1024n) ? 'yes' : 'NO'}, Read Message History ${has(65536n) ? 'yes' : 'NO'}.` +
     (has(1024n) && has(65536n) ? ' Both are on, so the bot was likely re-added without its role: kick and re-invite it.' : ' Turn the missing one on for the bot (or its role) in this channel\'s Permissions.');
@@ -60,14 +109,14 @@ function reply(content, onlyYou) {
 }
 
 // Pinned messages, newest first. Newer API shape first, then the older one.
-async function pins(env) {
+async function pins(env, channel = env.CHANNEL_ID) {
   const h = { Authorization: 'Bot ' + env.DISCORD_BOT_TOKEN };
-  let r = await fetch(`${API}/channels/${env.CHANNEL_ID}/messages/pins?limit=50`, { headers: h });
+  let r = await fetch(`${API}/channels/${channel}/messages/pins?limit=50`, { headers: h });
   if (r.ok) { const d = await r.json(); return (d.items || []).map(x => x.message); }
-  r = await fetch(`${API}/channels/${env.CHANNEL_ID}/pins`, { headers: h });
+  r = await fetch(`${API}/channels/${channel}/pins`, { headers: h });
   if (r.ok) return await r.json();
   if (r.status === 403) throw new Error('the bot cannot read that channel (give it View Channel + Read Message History)');
-  if (r.status === 404) throw new Error('channel not found (check CHANNEL_ID)');
+  if (r.status === 404) throw new Error('channel not found (check the channel id secret)');
   throw new Error(`Discord said ${r.status}`);
 }
 

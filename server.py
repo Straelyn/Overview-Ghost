@@ -7,6 +7,7 @@ Serves the page on http://127.0.0.1:8765  (run: py server.py)
 import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
+import places as pl
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -1412,8 +1413,10 @@ def leap_point(p):
         r = gp.call("activate_module", module_id=leap)
         if r.get("code"):
             jlog("Leap refused: " + plain_error(r).get("message", r["code"])); return
-        last, deadline = 1e30, time.time() + 120
-        brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
+        sh = gp.call("get_ship_state")
+        far = math.dist(sh["position"], p) if "position" in sh else 0
+        last, deadline = 1e30, time.time() + max(120, far / 2000 + 30)
+        brake, v, p_rel = Brake(sh), 0, None
         while time.time() < deadline and not job["stop"]:
             time.sleep(LEAP_TICK)
             sh = gp.call("get_ship_state")
@@ -1507,11 +1510,16 @@ def find_shade(ball=None):
 # ---------- Point at: a line in space from the ship to the object (no API turns the camera) ----------
 POINT_S = 10              # how long the line follows the object
 POINT_TICK = 0.7
+POINT_FAR_M = 500000
 point = Slot(until=0, ball=None, row=None)
 
 
 def _point_end(me):
     """World point of the object: by ball id when the game can see it, else from the row's bearing (signatures)."""
+    if point.get("pos"):                 # a saved place: only the direction matters, so keep the line short
+        v = [point["pos"][i] - me[i] for i in range(3)]
+        d = math.sqrt(sum(c * c for c in v))
+        return [me[i] + v[i] * min(1.0, POINT_FAR_M / d) for i in range(3)] if d > 1 else None
     b = point["ball"]
     if b and not str(b).startswith("sig:"):
         d = gp.call("get_direction", ball_id=str(b))
@@ -1543,9 +1551,9 @@ def point_loop():
     point["running"] = False
 
 
-def point_at(ball):
-    row = next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
-    point.update(ball=ball, row=row, until=time.time() + POINT_S, result=None)
+def point_at(ball, pos=None):
+    row = None if pos else next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
+    point.update(ball=ball, row=row, pos=pos, until=time.time() + POINT_S, result=None)
     if not point.get("running"):
         point["running"] = True
         threading.Thread(target=on_own_client(point_loop), daemon=True).start()
@@ -1555,6 +1563,230 @@ def point_at(ball):
         time.sleep(0.1)
     r = point.get("result") or {}
     return r if r.get("code") else {"note": f"pointing for {POINT_S} s"}
+
+
+# ---------- saved places ----------
+CAST_MIN_M = 1000000      # Go to: Leap up to here, cast (the game's hop) beyond
+GOTO_MAX_M = 2000000      # when a cast isn't possible, Leap this far at most (~7 minutes)
+CAST_SHORT_M = 2000       # land this far short, so a cast never aims into what stands at the place
+ALIGN_S = 120             # give a heavy ship this long to turn onto the plot
+own_places = pl.Store(os.path.join(DATA, "places.json"))
+tribe_places = pl.Tribe(os.path.join(DATA, "places-sync.json"))
+
+
+def places_info():
+    tribe_places.start()
+    return {"own": own_places.list, "tribe": tribe_places.list, "sync": tribe_places.info()}
+
+
+def place_save(req):
+    """Save where the ship is, or where an object is (its centre)."""
+    sh = gp.call("get_ship_state")
+    me, sysid = sh.get("position"), sh.get("solar_system_id")
+    if not me or not sysid:
+        return {"code": "no_position", "message": plain_error(sh).get("message") if sh.get("code") else "not in space"}
+    pos, name, note = me, req.get("name"), req.get("note") or ""
+    ball = req.get("ball_id")
+    if ball:
+        row = next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
+        d = {} if str(ball).startswith("sig:") else gp.call("get_direction", ball_id=str(ball))
+        if "direction" in d:
+            cd = d.get("centre_distance") or d.get("distance") or 0
+            pos = [me[i] + d["direction"][i] * cd for i in range(3)]
+        elif row and row.get("azimuth") is not None and row.get("distance") is not None:
+            u = world_dir(row["azimuth"], row["elevation"])
+            pos = [me[i] + u[i] * row["distance"] for i in range(3)]
+            note = note or "rough spot (from a signature)"
+        else:
+            return {"code": "unknown_object", "message": "can't see it any more, so its spot is unknown"}
+        name = name or (row or {}).get("name") or (row or {}).get("type_name")
+    p = pl.make(name or time.strftime("Place %b %d %H:%M"), note, sysid, system_name(sysid), pos)
+    if not own_places.add([p]):
+        return {"code": "not_saved", "message": f"not saved: already there, or the list is full ({pl.KEEP_MAX})"}
+    return {"note": "saved " + p["name"]}
+
+
+def cast_quote(p, me):
+    """The game's own quote for a hop to just short of the place: {ok, why, charge_s, fuel_kg, arrival, settle_s}."""
+    q = gp.call("get_cast_quote", target_id=0, distance=math.dist(me, p["pos"]) - CAST_SHORT_M,
+                x=p["pos"][0], y=p["pos"][1], z=p["pos"][2])
+    if q.get("code"):
+        return {"ok": False, "why": plain_error(q).get("message") or str(q["code"]), "settle_s": 0}
+    settle, ok = q.get("settle_left_s") or 0, bool(q.get("castable"))
+    return {"ok": ok, "why": "" if ok else str(q.get("why_not") or "the game won't cast there"), "settle_s": settle,
+            "charge_s": q.get("charge_s"), "transit_s": q.get("transit_s"), "fuel_kg": q.get("fuel_kg"), "arrival": q.get("arrival")}
+
+
+def cast_to(p):
+    """Cast to just short of the place. Returns "" once landed, or why it didn't happen."""
+    me = gp.call("get_ship_state").get("position")
+    if not me:
+        return "no ship position"
+    q = cast_quote(p, me)
+    t_end = time.time() + 60
+    while q["settle_s"] > 0 and time.time() < t_end and not job["stop"]:
+        jlog(f"cast: Emitters settling, {q['settle_s']:.0f} s left")
+        time.sleep(min(5, q["settle_s"] + 0.5))
+        q = cast_quote(p, me)
+    if job["stop"]:
+        return "stopped"
+    if not q["ok"]:
+        return q["why"]
+    gp.call("stop")
+    me = gp.call("get_ship_state").get("position") or me
+    d0 = math.dist(me, p["pos"])
+    committed = done = False
+    try:
+        r = gp.call("cast_plot", target_id=0, distance=d0 - CAST_SHORT_M, x=p["pos"][0], y=p["pos"][1], z=p["pos"][2])
+        if r.get("code"):
+            return plain_error(r).get("message") or str(r["code"])
+        jlog(f"cast: turning onto {p['name']}")
+        t_end, st = time.time() + ALIGN_S, {}
+        while not job["stop"]:
+            st = gp.call("get_cast_status")
+            if (st.get("plot") or {}).get("aligned"):
+                break
+            if "plotted" in st and not st["plotted"]:
+                return "the plot was dropped"
+            if time.time() > t_end:
+                return "the ship couldn't turn onto it in time"
+            time.sleep(1)
+        if job["stop"]:
+            return "stopped"
+        committed = True                     # from here a failed answer may still be a cast: abort on the way out
+        r = gp.call("cast_commit")
+        if r.get("code") and r["code"] not in ("timeout", "pipe_error"):
+            return plain_error(r).get("message") or str(r["code"])
+        charging = False
+        t_end = time.time() + (q.get("charge_s") or 20) + (q.get("transit_s") or 5) + 60
+        while time.time() < t_end:
+            if job["stop"]:
+                a = gp.call("cast_abort")
+                if not a.get("code"):
+                    done = True
+                    return "stopped"
+                # already under way: see it land, then stop there
+            st, sh = gp.call("get_cast_status"), gp.call("get_ship_state")
+            ph = st.get("phase") or {}
+            pos = sh.get("position")
+            if pos and math.dist(pos, me) > d0 / 4:      # the old phase stays after a cast, so go by where the ship is
+                if ph.get("name") in (None, "landing") and not ph.get("left_s"):
+                    done = True
+                    return "stopped" if job["stop"] else ""
+                jlog("cast: landing")
+            elif st.get("charging"):
+                charging = True
+                jlog("cast: charging" + (f", {ph['left_s']:.0f} s left" if ph.get("name") == "charge" and ph.get("left_s") else ""))
+            elif charging and ph.get("name") == "stopped":
+                done = True
+                return "the game stopped the charge"
+            time.sleep(1)
+        return "no landing seen: check the game"
+    finally:
+        if not done:                         # never leave a plot or a charge behind
+            gp.call("cast_abort")
+
+
+def goto_place(p):
+    """Cast to a saved place over 1,000 km away, Leap when it's over 20 km, then fly the rest."""
+    job.update(running=True, stop=False)
+    try:
+        def ship_at():
+            sh = gp.call("get_ship_state")
+            if "position" not in sh:
+                raise RuntimeError("no ship position")
+            if sh.get("solar_system_id") != p["sys"]:
+                raise RuntimeError(f"{p['name']} is in another system")
+            return math.dist(sh["position"], p["pos"])
+        d = ship_at()
+        if d > CAST_MIN_M:
+            why = cast_to(p)
+            if job["stop"]:
+                return
+            d = ship_at()
+            if why and d > GOTO_MAX_M:
+                return jlog(f"can't cast to {p['name']}: {why}")
+            if not why:
+                jlog(f"landed {d/1000:,.1f} km from {p['name']}")
+                if d > GOTO_MAX_M:
+                    return
+            else:
+                jlog(f"no cast ({why}): Leaping instead")
+        if d > LEAP_MIN_M:
+            leap_point(p["pos"])
+            if job["stop"]:
+                return
+            d = ship_at()
+            if d > LEAP_MIN_M * 1.5:
+                gp.call("stop")
+                return jlog(f"stopped {d/1000:,.0f} km short of {p['name']}: {job['status']}")
+        for attempt in range(4):
+            r = gp.call("fly_to", ball_id=0, x=p["pos"][0], y=p["pos"][1], z=p["pos"][2], distance=100, go_around=True)
+            if r.get("code"):
+                return jlog("can't fly there: " + plain_error(r).get("message", r["code"]))
+            jlog(f"{d/1000:,.1f} km out: flying the last bit to {p['name']}")
+            t_fly = time.time()
+            time.sleep(2)
+            while not job["stop"]:
+                fi = gp.call("get_flight_input")
+                g = fi.get("guided") or {}
+                if not fi.get("code") and not g.get("flight"):
+                    break
+                time.sleep(2)
+            # just after a cast the game may still be ending the landing, which drops the flight: go again
+            if job["stop"] or not str(g.get("last_end") or "").startswith("the game took") or time.time() - t_fly > 10:
+                break
+            time.sleep(4)
+            if job["stop"]:
+                break
+        if not job["stop"]:
+            jlog(f"{p['name']}: {g.get('last_end') or 'done'}, {ship_at()/1000:,.1f} km away")
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
+def place_cmd(cmd, req):
+    pid = str(req.get("id") or "")
+    if cmd == "place_save":
+        return place_save(req)
+    if cmd == "place_import":
+        got = pl.from_text(req.get("text"))
+        if not got:
+            return {"code": "no_places", "message": "no place code in that text (it starts with [place])"}
+        n = own_places.add(got)
+        return {"note": f"added {n} place{'' if n == 1 else 's'}" + (f", {len(got)-n} already there" if n < len(got) else "")}
+    if cmd == "place_sync":
+        return tribe_places.set(req.get("url"), req.get("key"))
+    if cmd == "place_edit":
+        return {"note": "saved"} if own_places.edit(pid, req.get("name"), req.get("note")) else {"code": "gone", "message": "that place is gone"}
+    if cmd == "place_remove":
+        return {"note": "removed"} if own_places.remove(pid) else {"code": "gone", "message": "that place is gone"}
+    p = own_places.get(pid) or tribe_places.get(pid)
+    if not p:
+        return {"code": "gone", "message": "that place is gone"}
+    if cmd == "place_code":
+        return {"code_line": pl.to_code(p)}
+    if cmd == "place_route":
+        r = gp.call("add_waypoint", system=str(p["sys"]))
+        return plain_error(r) if r.get("code") else {"note": f"{p['sys_name'] or p['sys']} added to your route"}
+    if (state.get("ship") or {}).get("solar_system_id") != p["sys"]:
+        return {"code": "other_system", "message": f"{p['name']} is in another system"}
+    if cmd == "place_point":
+        return point_at(None, p["pos"])
+    if cmd == "place_quote":
+        me = gp.call("get_ship_state").get("position")
+        return {"quote": cast_quote(p, me)} if me else {"code": "no_position", "message": "no ship position"}
+    if cmd == "place_goto":
+        if job["running"]:
+            return {"code": "busy", "message": "already travelling: Stop first"}
+        job["running"] = True
+        threading.Thread(target=on_own_client(goto_place), args=(p,), daemon=True).start()
+        return {"started": True}
+    return {"code": "not_allowed"}
 
 
 # ---------- Fire: keep every weapon on the active target (guns are hit-scan: aim at its centre) ----------
@@ -1698,7 +1930,7 @@ class H(BaseHTTPRequestHandler):
                                                    fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    clients=clients(), client=client["pid"], others=others_busy(),
-                                                   sounds=sounds())))
+                                                   places=places_info(), sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -1720,6 +1952,11 @@ class H(BaseHTTPRequestHandler):
         cmd = req.get("cmd")
         if cmd == "sound_set":
             return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
+        if str(cmd).startswith("place_"):
+            try:
+                return self._send(200, json.dumps(place_cmd(cmd, req)))
+            except (OSError, ValueError) as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"didn't work: {e}"}))
         if cmd == "client":
             try:
                 return self._send(200, json.dumps(switch_client(int(req.get("pid")))))

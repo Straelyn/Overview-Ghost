@@ -143,6 +143,15 @@
   .ovonly{display:none}
   body.ov .ovonly{display:flex}
   .btn.updb{border-color:#3fa66a;color:#bff3cf;background:rgba(63,166,106,.25);margin-right:6px}
+  /* saved places */
+  .ptools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);background:#0c1114}
+  .ptools[hidden]{display:none}
+  .ptools input{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;font:inherit;min-width:90px;flex:1}
+  .ptools .brk{flex-basis:100%;height:0} .ptools .ks{color:var(--dim);font-size:11px} .ptools .ks.bad{color:#ff8a82} .ptools .ks.ok{color:#7c7}
+  .pb{background:none;border:1px solid var(--line2);color:var(--dim);font:inherit;font-size:11px;padding:0 6px;margin-right:3px;cursor:pointer}
+  .pb:hover:not(:disabled){color:var(--hi);border-color:var(--accent)} .pb:disabled{opacity:.35;cursor:default}
+  .pb.sure{color:#fff;border-color:var(--hostile);background:rgba(224,68,58,.35)}
+  tr.away td{color:var(--dim)} tr.ptribe td.nm{color:#7fc7a8}
   .wbtn{background:none;border:none;color:var(--dim);font:13px/1 "Segoe UI";padding:2px 6px;cursor:pointer}
   .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
   .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
@@ -196,6 +205,21 @@
     <button class="btn thrub" id="kosb" title="Edit the known-hostiles list">Hostiles <span id="kosn">0</span></button>
     <button class="btn thrub" id="kossnd" title="Alarm sound on/off"></button>
     <span class="stat" id="count"></span>
+  </div>
+  <div class="ptools" id="ptools" hidden>
+    <input id="pname" maxlength="60" placeholder="Name this spot" autocomplete="off">
+    <input id="pnote" maxlength="160" placeholder="Note (optional)" autocomplete="off">
+    <button class="btn thrub" id="psave" title="Save where your ship is right now">Save here</button>
+    <button class="btn thrub" id="pcancel" hidden>Cancel</button>
+    <span class="brk"></span>
+    <input id="pcode" placeholder="Paste place codes from a tribemate: [place] …" autocomplete="off">
+    <button class="btn thrub" id="padd">Add</button>
+    <button class="btn thrub" id="psyncb" title="Follow your tribe's shared list">Tribe list</button>
+    <span class="ks" id="psyncs"></span>
+    <span class="brk" id="psyncbrk" hidden></span>
+    <input id="purl" hidden spellcheck="false" placeholder="https://…/places.txt" autocomplete="off">
+    <input id="pkey" hidden type="password" placeholder="Tribe key" autocomplete="off">
+    <button class="btn thrub" id="puse" hidden title="Follow this list; empty the address to stop">Use</button>
   </div>
   <div class="grid"><table>
     <thead><tr id="head"></tr></thead>
@@ -297,7 +321,9 @@ const TABS = [
   ['Loot',    o => o.lootable],
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
+  ['Places', o => false],
 ];
+const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
 const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
 const RANGES = [['All',Infinity],['100 km',1e5],['1,000 km',1e6],['10,000 km',1e7]];
 const WARPS = [['2 km',2e3],['10 km',1e4],['30 km',3e4]];
@@ -327,10 +353,11 @@ seg($('range'), RANGES, 'range', render);
 seg($('warpd'), WARPS, 'warp');
 seg($('orbd'), ORBITS, 'orb');
 $('q').oninput = render;
-$('head').onclick = e => { const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
+$('head').onclick = e => { if (ui.tab===PLACE_TAB) return; const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
   const i = +th.dataset.i; if (ui.sort===i) ui.up = !ui.up; else { ui.sort = i; ui.up = true; } save(); render(); };
 $('tabs').onclick = e => { const t = e.target.closest('.tab'); if(!t) return; ui.tab = +t.dataset.i; save(); render(); };
-$('rows').onclick = e => { const tr = e.target.closest('tr'); if(!tr) return; selected = tr.dataset.b; render(); };
+$('rows').onclick = e => { const pb = e.target.closest('.pb'); if (pb) return placeBtn(pb);
+  const tr = e.target.closest('tr'); if(!tr || !tr.dataset.b) return; selected = tr.dataset.b; render(); };
 
 // ---------- formatting ----------
 const nf0 = new Intl.NumberFormat('en-US',{maximumFractionDigits:0});
@@ -359,8 +386,12 @@ function render(){
   for (const o of objs){ const b = String(o.ball_id); o._tgt = tby.has(b) || atk.has(b); }
 
   const counts = TABS.map(t => objs.filter(t[1]).length);
+  const P = (data && data.places) || {own:[],tribe:[]};
+  counts[PLACE_TAB] = P.own.length + P.tribe.length;
+  const onPlaces = ui.tab===PLACE_TAB;
+  $('ptools').hidden = !onPlaces;
   $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n">${counts[i]}</span></div>`).join('');
-  $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
+  if (!onPlaces) $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
   let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
@@ -372,7 +403,9 @@ function render(){
     const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
   });
 
-  $('rows').innerHTML = rows.map(o=>{
+  let nPlaces = 0;
+  if (onPlaces) nPlaces = drawPlaces(P, q);
+  else $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
     const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
@@ -388,7 +421,9 @@ function render(){
   $('pairb').hidden = !needPair && !pr.running;
   $('pairb').disabled = !!pr.running;
   $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
-  if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
+  if (onPlaces && data && nPlaces){ ban.hidden = true; }
+  else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
+  else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
@@ -396,7 +431,7 @@ function render(){
       : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit the list with the Hostiles button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
-  $('count').textContent = data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
+  $('count').textContent = onPlaces ? `${nPlaces} shown` : data ? `${rows.length} shown · ${objs.length}${data.total>objs.length?' of '+data.total:''} on grid` : '';
   const s = data && data.ship;
   $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
   $('shipline').innerHTML = s && s.in_space ? `<em>${esc(s.ship_name||s.type_name)}</em> · <em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em> · `+
@@ -480,7 +515,7 @@ const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidde
 function closeMenu(){ menu.hidden = true; }
 $('rows').addEventListener('contextmenu', e=>{
   const tr = e.target.closest('tr'); if(!tr) return;
-  e.preventDefault(); selected = tr.dataset.b; render();
+  e.preventDefault(); if (!tr.dataset.b) return; selected = tr.dataset.b; render();
   const b = selected, o = ctx.objs.find(x=>String(x.ball_id)===b); if(!o) return;
   const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
@@ -491,7 +526,7 @@ $('rows').addEventListener('contextmenu', e=>{
     '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
-    '<div class="msep"></div>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
+    '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.min(e.clientX, innerWidth - r.width - 4)+'px';
@@ -500,6 +535,7 @@ $('rows').addEventListener('contextmenu', e=>{
 });
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
+  if (m.dataset.k==='spot'){ closeMenu(); placeCmd('place_save', {ball_id:menu.dataset.b}); return; }
   if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
     const k = m.dataset.k;
     if (o && (k==='add'||k==='del') && o.pilot_name) kosCmd(k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name});
@@ -514,6 +550,95 @@ document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.p
 document.querySelector('.grid').addEventListener('scroll', closeMenu);
 $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
+// ---------- saved places ----------
+let pEdit = null, pSure = null, pSureText = '', pSyncOpen = false;
+function placeDist(p){
+  const s = data && data.ship; if (!s || !s.position || s.solar_system_id!==p.sys) return null;
+  return Math.hypot(...p.pos.map((v,i)=>v-s.position[i]));
+}
+function drawPlaces(P, q){
+  $('head').innerHTML = ['','Distance','Name','System','Note',''].map(t=>`<th>${t}</th>`).join('');
+  const jobOn = !!(data.job && data.job.running);
+  const list = P.own.concat(P.tribe).filter(p=>!q || [p.name,p.note,p.sys_name].join(' ').toLowerCase().includes(q))
+    .map(p=>({p, d:placeDist(p)}));
+  list.sort((a,b)=> (a.d??Infinity)-(b.d??Infinity) || (a.p.sys_name||'').localeCompare(b.p.sys_name||'') || a.p.name.localeCompare(b.p.name));
+  const btn = (p,a,label,title,off) => { const k = a+'|'+p.id;
+    return `<button class="pb ${pSure===k?'sure':''}" data-a="${a}" data-id="${esc(p.id)}" title="${title}" ${off?'disabled':''}>${pSure===k?esc(pSureText||'Sure?'):label}</button>`; };
+  const html = list.map(({p,d})=>{
+    const here = d!=null;
+    return `<tr class="${here?'':'away'}${p.tribe?' ptribe':''}"><td class="ic" title="${p.tribe?'from the tribe list':'yours'}">${p.tribe?'◆':'◇'}</td><td class="r pd"></td>`+
+      `<td class="nm">${esc(p.name)}</td><td>${esc(p.sys_name||p.sys)}</td><td title="${esc(p.note)}">${esc(p.note)}</td><td style="max-width:none">`+
+      (here ? btn(p,'goto','Go to',d>1e6?'Cast there, then fly the last bit':d>2e4?'Leap there, then fly the last bit':'Fly there',jobOn)+btn(p,'point','Point at','Draw a line toward it')
+            : btn(p,'route','Add to route','Add its system to the end of your route'))+
+      btn(p,'code','Copy','Copy its code to paste to a tribemate')+
+      (p.tribe ? '' : btn(p,'edit','Edit','Change the name or note')+btn(p,'remove','Delete','Delete this place'))+'</td></tr>';
+  }).join('');
+  if ($('rows')._p !== html || !$('rows').querySelector('.pb')){ $('rows').innerHTML = html; $('rows')._p = html; }   // no redraw under the cursor
+  $('rows').querySelectorAll('.pd').forEach((c,i)=>{ c.textContent = list[i].d!=null ? dist(list[i].d) : '—'; });
+  const sy = P.sync || {}, bad = sy.url && sy.status && sy.status!=='ok';
+  $('psyncs').className = 'ks ' + (bad ? 'bad' : sy.status==='ok' ? 'ok' : '');
+  $('psyncs').textContent = !sy.url ? '' : bad ? sy.status + (sy.count ? ` (keeping the last ${sy.count})` : '') : !sy.status ? 'reading…'
+    : `${sy.count} shared · ${sy.age_s<90 ? 'read just now' : `read ${Math.round(sy.age_s/60)} min ago`}`;
+  return list.length;
+}
+async function placeCmd(cmd, extra){
+  let r;
+  try{ r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd}, extra))})).json(); }
+  catch(e){ msg('server not reachable','bad'); return {code:'offline'}; }
+  if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good');
+  tick(); return r;
+}
+async function copyText(t){
+  const a = document.createElement('textarea'); a.value = t; a.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(a); a.select();
+  let ok = false; try{ ok = document.execCommand('copy'); }catch(e){} a.remove();
+  if (!ok) try{ await navigator.clipboard.writeText(t); ok = true; }catch(e){}
+  return ok;
+}
+async function placeBtn(b){
+  const a = b.dataset.a, id = b.dataset.id, k = a+'|'+id;
+  if ((a==='goto' || a==='remove') && pSure!==k){
+    let text = 'Sure?', ms = 3000;
+    const p = a==='goto' && data.places.own.concat(data.places.tribe).find(x=>x.id===id), d = p ? placeDist(p) : 0;
+    if (d>1e6){                                  // a cast burns fuel: show the game's quote before going
+      msg('asking the game for a cast quote…','');
+      const r = await placeCmd('place_quote', {id}); if (r.code) return;
+      const q = r.quote; ms = 6000;
+      if (q.ok || q.settle_s>0){ text = `Cast? ${q.charge_s!=null ? nf0.format(q.charge_s)+' s charge' : ''}${q.fuel_kg!=null ? ', '+nf0.format(q.fuel_kg)+' kg fuel' : ''}`;
+        msg(q.arrival!=null && q.arrival<.995 ? `only ${nf0.format(q.arrival*100)}% to arrive whole: press again to cast` : 'press again to cast', q.arrival!=null && q.arrival<.995 ? 'bad' : 'good'); }
+      else if (d<=2e6){ text = 'Leap instead?'; msg("can't cast: "+q.why, 'bad'); }
+      else { msg("can't cast: "+q.why, 'bad'); return; }
+    }
+    pSureText = text; pSure = k; render(); setTimeout(()=>{ if (pSure===k){ pSure = null; render(); } }, ms); return; }
+  pSure = null;
+  if (a==='edit'){ const p = data.places.own.find(x=>x.id===id); if (!p) return;
+    pEdit = id; $('pname').value = p.name; $('pnote').value = p.note; drawPEdit(); $('pname').focus(); return; }
+  const r = await placeCmd('place_'+a, {id});
+  if (a==='code' && r.code_line) msg(await copyText(r.code_line) ? 'copied: paste it to a tribemate' : 'could not reach the clipboard', 'good');
+}
+function drawPEdit(){ $('psave').textContent = pEdit ? 'Save changes' : 'Save here'; $('pcancel').hidden = !pEdit;
+  $('psave').title = pEdit ? 'Save the new name and note' : 'Save where your ship is right now'; }
+function endPEdit(){ pEdit = null; $('pname').value = $('pnote').value = ''; drawPEdit(); }
+$('pcancel').onclick = endPEdit;
+$('psave').onclick = async () => {
+  const x = {name:$('pname').value, note:$('pnote').value};
+  const r = await placeCmd(pEdit ? 'place_edit' : 'place_save', pEdit ? Object.assign({id:pEdit}, x) : x);
+  if (!r.code) endPEdit();
+};
+$('padd').onclick = async () => { const r = await placeCmd('place_import', {text:$('pcode').value}); if (!r.code) $('pcode').value = ''; };
+// a one-line box would glue several pasted lines together, so take them straight from the clipboard
+$('pcode').addEventListener('paste', async e=>{ const t = e.clipboardData.getData('text'); if (!/\n/.test(t.trim())) return;
+  e.preventDefault(); const r = await placeCmd('place_import', {text:t}); if (!r.code) $('pcode').value = ''; });
+$('psyncb').onclick = () => { pSyncOpen = !pSyncOpen;
+  for (const i of ['psyncbrk','purl','pkey','puse']) $(i).hidden = !pSyncOpen;
+  const sy = (data && data.places && data.places.sync) || {};
+  $('purl').value = sy.url || ''; $('pkey').value = ''; $('pkey').placeholder = sy.has_key ? 'Tribe key (saved)' : 'Tribe key'; };
+$('puse').onclick = async () => {
+  const r = await placeCmd('place_sync', {url:$('purl').value, key:$('pkey').value});
+  if (r.tribe){ const t = r.tribe; msg(!t.url ? 'tribe list off' : t.status==='ok' ? `tribe list: ${t.count} place${t.count===1?'':'s'}` : t.status, !t.url||t.status==='ok' ? 'good' : 'bad');
+    if (!t.url || t.status==='ok') $('psyncb').onclick(); } };
+for (const [i,b] of [['pname','psave'],['pnote','psave'],['pcode','padd'],['purl','puse'],['pkey','puse']])
+  $(i).addEventListener('keydown', e=>{ if (e.key==='Enter') $(b).click(); });
+
 // ---------- known hostiles: alarm bar, sound, list editor ----------
 ui.kosSound ??= true;
 let kosSeen = new Set(), kosAcked = new Set(), kosCount = 0, playing = null;
