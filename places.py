@@ -1,7 +1,7 @@
 """Saved places: a name, a note, the solar system and a point in it (metres, get_ship_state's axes).
 
 Your own places live in places.json. A place travels as one readable line, made to survive a Discord message:
-    [place] Name | 30022141 System name | x y z | note
+    [place] Name | 30000001 System name | x y z | note
 The tribe's list is a page of such lines behind a key (discord-sync). It is kept in memory only.
 """
 import json, os, re, threading, time, urllib.error, urllib.parse, urllib.request, uuid
