@@ -6,8 +6,11 @@
 // /sync-places does the same for saved places: pinned "[place] ..." codes in the places channel, served at
 // /places.txt only to overviews that send the tribe key.
 //
+// POST /rocks is the overview's "Post rock scan": with the rock key, the bot writes that scan in the rocks channel.
+//
 // Secrets (wrangler secret put NAME): DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN, CHANNEL_ID
 // and, for places: PLACES_CHANNEL_ID, PLACES_KEY (16 characters or more)
+// for rock scans: ROCKS_CHANNEL_ID, ROCKS_KEY (16 characters or more)
 // KV binding: ENEMIES (see wrangler.toml)
 
 const API = 'https://discord.com/api/v10';
@@ -21,9 +24,10 @@ export default {
     }
     if (req.method === 'GET' && url.pathname === '/places.txt') {
       const h = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
-      if (!(await keyOk(req, env))) return new Response('wrong or missing key\n', { status: 401, headers: h });
+      if (!(await keyOk(req, env.PLACES_KEY))) return new Response('wrong or missing key\n', { status: 401, headers: h });
       return new Response((await env.ENEMIES.get('places')) || '# not synced yet: type /sync-places in Discord\n', { headers: h });
     }
+    if (req.method === 'POST' && url.pathname === '/rocks') return postRock(req, env);
     if (req.method === 'POST' && url.pathname === '/interactions') {
       const sig = req.headers.get('X-Signature-Ed25519'), ts = req.headers.get('X-Signature-Timestamp');
       const body = await req.text();
@@ -81,9 +85,48 @@ async function syncPlaces(env, i) {
     : 'No pinned place codes in the places channel, so the shared list is now empty.', true);
 }
 
+// ---------- rock scans ----------
+async function postRock(req, env) {
+  const no = (error, status) => new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } });
+  if (!(await keyOk(req, env.ROCKS_KEY))) return no('wrong or missing key', 401);
+  const ch = String(env.ROCKS_CHANNEL_ID || '').trim();
+  if (!/^\d{5,25}$/.test(ch)) return no('the bot has no rocks channel: set the secret ROCKS_CHANNEL_ID', 503);
+  const text = await req.text();
+  if (text.length > 16000) return no('scan too big', 413);
+  let content;
+  try { content = rockMessage(JSON.parse(text)); } catch { return no('that is not a rock scan', 400); }
+  const r = await fetch(`${API}/channels/${ch}/messages`, {
+    method: 'POST',
+    headers: { Authorization: 'Bot ' + env.DISCORD_BOT_TOKEN, 'content-type': 'application/json',
+      'user-agent': 'DiscordBot (https://github.com/Straelyn/Overview-Ghost, 1.0)' },
+    body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+  });
+  if (r.ok) return json({ ok: true });
+  if (r.status === 403) return no('the bot may not write there: give it View Channel and Send Messages in the rocks channel', 502);
+  if (r.status === 404) return no('rocks channel not found: check ROCKS_CHANNEL_ID', 502);
+  if (r.status === 429) return no('Discord says slow down: try again in a moment', 502);
+  return no(`Discord said ${r.status}`, 502);
+}
+
+// The Worker writes the text itself, so a key holder can only post rocks. Names are cut short and escaped.
+export function rockMessage(s) {
+  const t = (v, n = 40) => String(v ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, n).replace(/[\\*_~`|<>#@:\[\]()-]/g, '\\$&');
+  const num = v => { if (typeof v !== 'number' || !isFinite(v) || v < 0) throw new Error('number'); return v; };
+  const pct = v => { const p = Math.min(1, num(v)) * 100; return p > 0 && p < 1 ? '<1%' : Math.round(p) + '%'; };
+  const mix = s.mix.slice(0, 8);
+  if (!t(s.name) || !mix.length) throw new Error('empty');
+  const pieces = Math.round(num(s.pieces));
+  const out = [`**${t(s.name)}**` + (pieces > 1 ? `, ${pieces} pieces` : '') + (t(s.by) ? `, scanned by ${t(s.by)}` : '')];
+  out.push(mix.map(m => `${t(m.name)} ${pct(m.share)}` + (m.variants && m.variants.length ? ` (${m.variants.slice(0, 3).map(v => t(v)).join(', ')})` : '')).join(' · '));
+  for (const x of (s.traits || []).slice(0, 4))
+    out.push(`-# ${t(x.variant)}: ` + x.bands.slice(0, 4).map(([n, lo, hi]) => `${t(n)} ${Math.round(Math.min(1, num(lo)) * 100)}–${Math.round(Math.min(1, num(hi)) * 100)}%`).join(', '));
+  out.push(`Analyzed ${pct(s.analyzed)}` + (s.voxels ? ` · ${Math.round(num(s.voxels)).toLocaleString('en-US')} voxels` : '') + (t(s.system) ? ` · ${t(s.system)}` : ''));
+  return out.join('\n').slice(0, 1900);
+}
+
 // The key is compared by hash, so a guess learns nothing from how long the answer took.
-async function keyOk(req, env) {
-  const want = String(env.PLACES_KEY || '').trim();
+async function keyOk(req, key) {
+  const want = String(key || '').trim();
   const m = (req.headers.get('authorization') || '').match(/^Bearer (.+)$/);
   if (want.length < 16 || !m) return false;
   const h = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));

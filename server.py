@@ -8,6 +8,7 @@ import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.r
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
 import places as pl
+import rocks as rk
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -18,7 +19,7 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Gh
 os.makedirs(DATA, exist_ok=True)
 # The name this app pairs under in the game (Settings > GHOST PROTOCOL lists it).
 PROGRAM = os.environ.get("GHOST_OVERVIEW_PROGRAM") or "ghost-overview"
-SCOPES = "observe,nav,combat,ship,ui"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines
+SCOPES = "observe,nav,combat,ship,ui,cargo"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines; Scoop
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # no console window flashing up for ghostprotocol.exe
 
 
@@ -397,7 +398,7 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        alias = {"draw_line": "point_at"}       # page action named after the game command it needs
+        alias = {"draw_line": "point_at", "take": "scoop"}       # page action named after the game command it needs
         perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
                           if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
@@ -1000,8 +1001,10 @@ LOG = os.path.join(DATA, "overview-leap.log")
 job = Slot(running=False, status="", stop=False)
 
 
-def jlog(msg):
+def jlog(msg, keep=True):
     job["status"] = msg
+    if not keep:                  # shown on the page only
+        return
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
@@ -1789,6 +1792,90 @@ def place_cmd(cmd, req):
     return {"code": "not_allowed"}
 
 
+# ---------- rock scans: post what your Material Analyzer found to the tribe's Discord ----------
+rock_poster = rk.Poster(os.path.join(DATA, "rock-post.json"))
+rock_ready = {}           # post id -> (time, summary, ball ids), shown to you and waiting for the second press
+rock_done = {}            # ball id -> share analyzed when it was posted: the same scan isn't posted twice
+ROCK_NEAR = 10            # nothing selected: look for an analyzed rock among this many nearest
+ROCK_PIECES_M = 5000      # pieces of one Shocked rock lie this close together
+
+
+def rock_posted(ball, r):
+    return (r.get("analyzed_share") or 0) <= rock_done.get(str(ball), -1) + 0.01
+
+
+def rock_find(ball):
+    """The analyzed rock to post (the selected one, else the nearest) with the other pieces of it: (row, {ball: reading})."""
+    rows = [o for o in state.get("objects") or [] if o.get("group_name") == "Asteroid" and not o.get("ghost")]
+    rows.sort(key=lambda o: o.get("distance") or 0)
+    pick = [o for o in rows if str(o["ball_id"]) == str(ball)] if ball else rows[:ROCK_NEAR]
+    if not pick:
+        raise ValueError("select an asteroid" if ball else "no asteroid around")
+    old = False
+    for o in pick:
+        r = gp.call("get_rock_analysis", ball_id=str(o["ball_id"]))
+        if rk.analyzed(r):
+            if ball or not rock_posted(o["ball_id"], r):
+                break
+            old = True
+        if r.get("code") in ("scope_denied", "offline", "not_paired", "game_not_found"):
+            raise ValueError(r.get("message") or r["code"])
+    else:
+        if old:
+            raise ValueError("you already posted the scans near you")
+        raise ValueError("nothing analyzed on it yet: hold your Material Analyzer on it first" if ball
+                         else "no analyzed rock near you: scan one with your Material Analyzer first")
+    got = {str(o["ball_id"]): r}
+
+    def at(x):
+        u = world_dir(x["azimuth"], x["elevation"])
+        return [c * x["distance"] for c in u]
+    if (o.get("name") or "").startswith("Shocked ") and o.get("azimuth") is not None:
+        main = (r["materials"][0].get("variant") or {}).get("variant_id")
+        for x in rows:
+            if len(got) >= rk.PIECES_MAX:
+                break
+            if x is o or x.get("name") != o["name"] or x.get("azimuth") is None or math.dist(at(x), at(o)) > ROCK_PIECES_M:
+                continue
+            q = gp.call("get_rock_analysis", ball_id=str(x["ball_id"]))
+            if rk.analyzed(q) and main in [(m.get("variant") or {}).get("variant_id") for m in q["materials"]]:
+                got[str(x["ball_id"])] = q
+    return o, got
+
+
+def rock_cmd(cmd, req):
+    if cmd == "rock_setup":
+        return rock_poster.set(req.get("url"), req.get("key"))
+    if cmd == "rock_system":
+        rock_poster.show_system(req.get("on"))
+        return {}
+    if cmd == "rock_preview":
+        if not rock_poster.url:
+            return {"code": "not_set_up", "message": "set the bot's address and rock key first (Bot setup)"}
+        o, got = rock_find(req.get("ball_id"))
+        if all(rock_posted(b, r) for b, r in got.items()):
+            return {"code": "posted", "message": "you already posted this scan"}
+        sysid = (state.get("ship") or {}).get("solar_system_id")
+        s = rk.summary(o.get("name") or o.get("type_name") or "Rock", list(got.values()), client["name"],
+                       system_name(sysid) if rock_poster.system and sysid else "")
+        now = time.time()
+        for k in [k for k, v in rock_ready.items() if now - v[0] > 60]:
+            del rock_ready[k]
+        rid = os.urandom(6).hex()
+        rock_ready[rid] = (now, s, {b: r.get("analyzed_share") or 0 for b, r in got.items()})
+        return {"id": rid, "line": rk.line(s) + (f", in {s['system']}" if s["system"] else ", system name off")}
+    if cmd == "rock_post":
+        _, s, balls = rock_ready.pop(str(req.get("id")), (0, None, None))
+        if not s:
+            return {"code": "expired", "message": "press Post rock scan again"}
+        why = rock_poster.post(s)
+        if why:
+            return {"code": "not_posted", "message": "not posted: " + why}
+        rock_done.update(balls)
+        return {"note": f"posted {s['name']} to Discord"}
+    return {"code": "not_allowed"}
+
+
 # ---------- Fire: keep every weapon on the active target (guns are hit-scan: aim at its centre) ----------
 FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire again as soon as they are ready
 fire = Slot(on=False, status="", stop=False)
@@ -1901,6 +1988,145 @@ def fire_loop():
         fire.update(on=False, stop=False)
 
 
+# ---------- Scoop: pick up everything loose around the ship ----------
+TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
+SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
+REEL_S = 5.0              # a pile still floating this long after a take didn't come aboard
+
+
+def is_pile(o):
+    """Loose things take picks up: ore piles, cut debris pieces and salvage. Whole rocks, cans and wrecks are left alone."""
+    cat, grp = o.get("category_name"), o.get("group_name")
+    if cat in ("Asteroid", "Commodity") and grp not in ("Asteroid", "Cuttable Container Debris", "Rift"):
+        return True
+    return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
+
+
+def list_piles(rng):
+    """Every loose pile within rng. A reply holds 100 objects at most: when more are around, ask again without
+    the groups that hold no piles (whole rocks, ships...)."""
+    skip = set()
+    for _ in range(4):
+        r = gp.call("list_nearby", distance=rng, **({"skip_group_ids": sorted(skip)[:50]} if skip else {}))
+        if "objects" not in r:
+            raise RuntimeError(r.get("message") or r.get("code") or "can't read what's around")
+        objs = r["objects"]
+        piles = [o for o in objs if is_pile(o)]
+        more = {o["group_id"] for o in objs if o.get("group_id")} - {o.get("group_id") for o in piles} - skip
+        if not r.get("truncated") or not more:
+            break
+        skip |= more
+    return [o for o in piles if o.get("distance", 1e18) <= rng]
+
+
+def fly_to_pile(ball, name):
+    """Get within harpoon reach. Returns "" or why not."""
+    d = gp.call("get_direction", ball_id=ball)
+    if d.get("distance", 0) > LEAP_MIN_M:
+        me = gp.call("get_ship_state").get("position")
+        if me and d.get("direction"):
+            cd = d.get("centre_distance") or d["distance"]
+            leap_point([me[i] + d["direction"][i] * cd for i in range(3)])
+            if job["stop"]:
+                return "stopped"
+    r = gp.call("fly_to", ball_id=ball, distance=1500, go_around=True)
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    try:
+        time.sleep(1)
+        while not job["stop"]:
+            d = gp.call("get_direction", ball_id=ball)
+            if "distance" not in d:
+                return "it's gone"
+            if d["distance"] < TAKE_M:
+                return ""
+            jlog(f"scoop: {d['distance']/1000:,.1f} km to {name}", keep=False)
+            fi = gp.call("get_flight_input")
+            g = fi.get("guided") or {}
+            if not fi.get("code") and not g.get("flight"):
+                end = str(g.get("last_end") or "the flight ended")
+                if end.startswith("pilot took"):
+                    job["stop"] = True          # you grabbed the controls: hand the ship back, don't fight for it
+                return end
+            time.sleep(2)
+        return "stopped"
+    finally:
+        gp.call("stop")
+
+
+def scoop(rng):
+    """Take every loose pile within rng of where the ship is now, nearest first."""
+    job.update(running=True, stop=False)
+    n, skipped, tries, sent, misses = 0, {}, {}, {}, 0
+    end = ""
+    try:
+        jlog(f"scoop: looking within {rng/1000:g} km")
+        start = gp.call("get_ship_state").get("position")
+        first = None
+        while not job["stop"]:
+            me = gp.call("get_ship_state").get("position")
+            moved = math.dist(me, start) if me and start else 0
+            now = time.time()
+            piles = {str(o["ball_id"]): o for o in list_piles(rng + moved)}
+            if first is None:
+                first = set(piles)
+            for b in list(sent):                       # what became of the ones we fired at
+                if b not in piles:
+                    del sent[b]; n += 1; misses = 0
+                elif now - sent[b] > REEL_S:
+                    del sent[b]
+                    if tries[b] >= 2:
+                        skipped[b] = "didn't come aboard"; misses += 1
+            if misses >= 2:
+                end = "piles aren't coming aboard (hold full?)"; break
+            # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
+            todo = [o for b, o in piles.items() if b not in skipped and b not in sent
+                    and (b in first or o["distance"] + moved <= rng)]
+            if not todo:
+                if sent:
+                    time.sleep(1.5); continue
+                break
+            room = gp.call("list_cargo").get("containers")
+            if room is not None and sum(max(0, c.get("free") or 0) for c in room) < 1:
+                end = "hold full"; break
+            p = min(todo, key=lambda o: o["distance"])
+            b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
+            if p["distance"] > TAKE_M:
+                why = fly_to_pile(b, name)
+                if job["stop"]:
+                    break
+                if why:
+                    skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+            r = gp.call("take", ball_id=b)
+            if r.get("code"):
+                why = str(r.get("message") or r["code"])
+                low = (str(r["code"]) + " " + why).lower()
+                if "not allowed" in low or "scope" in low:
+                    end = "not allowed yet: press Pair with game"; break
+                if "docked" in low or r["code"] in ("offline", "not_paired", "game_not_found", "not_in_space"):
+                    end = why; break
+                if any(w in low for w in ("full", "notenough", "not enough", "capacity", "no room", "overload")):
+                    end = "hold full"; break
+                skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+            sent[b] = time.time(); tries[b] = tries.get(b, 0) + 1
+            jlog(f"scoop: taking {name} ({n} aboard, {len(todo) - 1} to go)")
+            time.sleep(1.5)
+    except Exception as e:
+        end = f"error: {e}"
+    finally:
+        what = f"scooped {n} pile{'' if n == 1 else 's'}"
+        if job["stop"]:
+            what = "stopped: " + what
+        elif not n and not skipped and not end:
+            what = f"nothing loose within {rng/1000:g} km"
+        if sent:
+            what += f", {len(sent)} more on the way in"
+        if skipped:
+            what += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
+        jlog(what + (f" · {end}" if end else ""))
+        job["running"] = False
+
+
 def stop_travel():
     job["stop"] = True
     leap = leap_module()
@@ -1930,7 +2156,7 @@ class H(BaseHTTPRequestHandler):
                                                    fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), sounds=sounds())))
+                                                   places=places_info(), rocks=rock_poster.info(), sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -1957,6 +2183,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(place_cmd(cmd, req)))
             except (OSError, ValueError) as e:
                 return self._send(200, json.dumps({"code": "failed", "message": f"didn't work: {e}"}))
+        if str(cmd).startswith("rock_"):
+            try:
+                return self._send(200, json.dumps(rock_cmd(cmd, req)))
+            except (OSError, ValueError) as e:
+                return self._send(200, json.dumps({"code": "failed", "message": str(e)}))
         if cmd == "client":
             try:
                 return self._send(200, json.dumps(switch_client(int(req.get("pid")))))
@@ -2010,6 +2241,17 @@ class H(BaseHTTPRequestHandler):
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
             threading.Thread(target=on_own_client(find_shade), args=(req.get("ball_id"),), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "scoop":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            try:
+                rng = float(req.get("distance"))
+            except (TypeError, ValueError):
+                rng = 0
+            if not SCOOP_MIN_M <= rng <= SCOOP_MAX_M:     # also refuses NaN
+                return self._send(200, json.dumps({"code": "bad_range", "message": "type a range from 0.1 to 100 km"}))
+            threading.Thread(target=on_own_client(scoop), args=(rng,), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "leap_to":
             if job["running"]:

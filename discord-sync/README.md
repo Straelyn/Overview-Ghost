@@ -64,6 +64,21 @@ Day to day: press **Copy** on a place, paste it in the channel, pin the message,
 
 Anyone with the key can read the whole list, so when someone leaves, run `npx wrangler secret put PLACES_KEY` with a new key and hand it out again. Overviews with the old key drop the shared places at their next read. Copies someone already saved can't be taken back.
 
+## Rock scans
+
+The bot can also post Material Analyzer scans that members send with **Post rock scan** in the overview. It has its own key, so people who post rocks can't read the tribe's places with it.
+
+1. Pick a channel. Give the bot **View Channel** and **Send Messages** there, and copy its channel ID.
+2. Make up a key with no spaces, 16 characters or more. In this folder:
+   ```
+   npx wrangler secret put ROCKS_CHANNEL_ID
+   npx wrangler secret put ROCKS_KEY
+   npx wrangler deploy
+   ```
+3. Give tribemates the key and the address `https://ghost-enemies.<you>.workers.dev`. They enter both in the overview under **Mining → Bot setup**.
+
+Anyone with the key can post rock scans, but nothing else: the Worker writes the message itself from the numbers. To shut someone out, set a new `ROCKS_KEY` and hand it out again.
+
 ## Day to day
 
 Edit the pinned message, then type `/sync-enemies`. The bot replies with how many pilots and tribes it copied, and overviews pick it up within 5 minutes.

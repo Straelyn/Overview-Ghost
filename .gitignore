@@ -12,3 +12,4 @@ discord-sync/wrangler.local.toml
 # saved places (when run from source with its data here)
 places.json*
 places-sync.json
+rock-post.json

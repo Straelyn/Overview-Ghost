@@ -7,7 +7,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 ## What it shows
 
 - Everything your HUD labels around you, nearest first: distance, name (for player ships, the pilot's name; an empty ship shows its owner), type, group, how fast it's closing or opening, and its bearing.
-- Tabs: **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, **Collidable**, and **Places** (your saved spots). Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
+- Tabs: **Places** (your saved spots), **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
@@ -29,7 +29,8 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
-| Stop | Ends a Leap or an Orbit and stops the ship |
+| Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans and wrecks are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
+| Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |
 
 ### Saved places
 
@@ -46,6 +47,14 @@ Places in your current system show their live distance, with **Go to** and **Poi
 **Sharing a tribe list:** pin codes in a Discord channel and type `/sync-places`. Everyone who has set the list's address and the **tribe key** under **Tribe list** gets those places, marked ◆, and the list is read again every 5 minutes. To set it up, see [discord-sync](discord-sync/README.md#tribe-places).
 
 Your places are kept in `places.json` in `%LOCALAPPDATA%\GhostOverview`. The tribe key is kept there too, in `places-sync.json`, as plain text. The tribe's places are never written to disk.
+
+### Rock scans to Discord
+
+Scan an asteroid with your Material Analyzer, then press **Post rock scan** in the **Mining** tab (or right-click the rock). It takes the selected rock, or the nearest one you've analyzed. It shows you the line it's about to post, and **Send it** posts it. Nothing is ever sent without those two presses.
+
+The post says what the rock is made of, the materials' variants with their main contents, how much of it you analyzed, its size, your character's name and the system. **System name on/off** leaves the system out. Positions are never sent. Pieces of a Shocked rock you've analyzed go into one post.
+
+Your tribe needs the Discord bot for this: see [discord-sync](discord-sync/README.md#rock-scans). Then press **Bot setup** and enter its address and the rock key. The key is kept as plain text in `rock-post.json` in `%LOCALAPPDATA%\GhostOverview`.
 
 ### Known hostiles
 
@@ -81,6 +90,7 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 | combat | Lock, Unlock, Make active, Fire |
 | ship | Turning the Leap module on and off, d-scans |
 | ui | Point at: drawing the line in space |
+| cargo | Scoop: taking loose piles into your hold. The game's cargo permission also covers dropping cargo, which this app never does |
 
 The app reads the game every 2 seconds and checks collision hulls less often, scanning a smaller area in heavy sites where that scan is slow, so it stays light on the client. It closes when the game closes.
 
@@ -88,7 +98,7 @@ Windows may warn that the exe is from an unknown publisher, because it isn't cod
 
 ## Several game clients
 
-If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Scoop, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
 
 ## Updates
 
