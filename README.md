@@ -32,6 +32,12 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans and wrecks are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
 | Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |
 
+### GTFO
+
+The red **GTFO** button at the bottom is an emergency cast to open space. It drops whatever the app was doing, then casts straight ahead, so there's no turn to wait for. It goes 100,000 km, or 50,000 or 30,000 if your ship can't manage that. The hop is short on purpose, because longer ones take longer to charge. The countdown shows next to it. After the charge the game forms the Aperture, which can take longer than the charge itself: expect 25 to 40 seconds in all on a large ship. Pressing the button again cancels, but only during the charge. If your Emitters are still settling from the last cast, it waits for them first. It needs a Cast Vector Controller and Emitters online, and does nothing while you're docked.
+
+Tick **Auto on hostile** to have it go off by itself when a pilot or tribe on your hostile list shows up on grid. It reacts to someone arriving, not to hostiles already there when you start the app, and only for the character the overview is following. The app reads the grid every 2 seconds, and it can only react to pilots your ship has resolved. The setting is remembered.
+
 ### Saved places
 
 The **Places** tab keeps spots in space. Type a name, add a note if you like, and press **Save here** to save where your ship is. Or right-click any object in the other tabs and pick **Save its spot to Places**. A place is a fixed point: it doesn't follow a ship or anything that drifts.
@@ -98,7 +104,7 @@ Windows may warn that the exe is from an unknown publisher, because it isn't cod
 
 ## Several game clients
 
-If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the overview follow that client. It remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Scoop, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+If you run more than one game client, a button for each logged-in character appears in the title bar. With **Follow window** on (it is by default), the overview shows whichever game window is in front: click into another client and it switches, on any display. Clicking anything that isn't a game window changes nothing. You can also click a character's button; that holds until you click into a game window again. With **Follow window** off, it stays on the character you pick, remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Scoop, GTFO, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. **Auto on hostile** only watches the character being shown. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
 
 ## Updates
 

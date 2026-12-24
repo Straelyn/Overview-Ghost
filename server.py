@@ -109,6 +109,57 @@ def clients():
     return client["list"]
 
 
+# Follow the game window in front: whichever client you're looking at is the one the overview shows.
+FOLLOW_FILE = os.path.join(DATA, "follow.json")
+FOLLOW_S = 0.25           # how often to look which window is in front (asks Windows, not the game)
+FOLLOW_HOLD_S = 0.5       # it has to stay in front this long, so alt-tabbing past a client doesn't switch
+follow = {"on": True, "want": None, "front": None, "hold": False}
+wake_poll = threading.Event()
+try:
+    follow["on"] = json.load(open(FOLLOW_FILE, encoding="utf-8")).get("on") is not False
+except Exception:
+    pass
+
+
+def front_pid():
+    """The process whose window is in front."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        u, p = ctypes.windll.user32, wt.DWORD()
+        u.GetForegroundWindow.restype = wt.HWND
+        u.GetWindowThreadProcessId(wt.HWND(u.GetForegroundWindow()), ctypes.byref(p))
+        return p.value or None
+    except Exception:
+        return None
+
+
+def follow_step(pid, since, now):
+    """One look at the window in front. since: when it came to the front."""
+    if pid != follow["front"]:
+        follow.update(front=pid, hold=False)      # another window came up: a character picked by hand no longer holds
+        return now
+    if follow["on"] and not follow["hold"] and now - since >= FOLLOW_HOLD_S and pid != client["pid"] and \
+            len(client["list"]) > 1 and any(c["pid"] == pid for c in client["list"]):
+        follow["want"] = pid                      # the grid loop makes the switch, between two reads
+        wake_poll.set()
+    return since
+
+
+def follow_loop():
+    since = time.time()
+    while True:
+        since = follow_step(front_pid(), since, time.time())
+        time.sleep(FOLLOW_S)
+
+
+def set_follow(on):
+    with open(FOLLOW_FILE, "w", encoding="utf-8") as f:
+        json.dump({"on": bool(on)}, f)
+    follow.update(on=bool(on), hold=False)
+    return {"note": "showing whichever game window is in front" if on else "staying on the character you pick"}
+
+
 def pick_client():
     """Keep following the chosen character; if it logged off, take the one you used last, else the first."""
     cl = clients()
@@ -336,11 +387,11 @@ def others_busy():
     """What the characters you're not viewing are doing (their actions keep running): [{pid, name, text}]."""
     names = {c["pid"]: c["name"] for c in clients()}
     out = []
-    for pid in set(job.by) | set(fire.by):
+    for pid in set(job.by) | set(fire.by) | set(gtfo.by):
         if pid == client["pid"] or pid not in names:
             continue
-        j, f = job.d(pid), fire.d(pid)
-        bits = [x for x in ((j["status"] if j["running"] else ""), (f["status"] if f["on"] else "")) if x]
+        j, f, g = job.d(pid), fire.d(pid), gtfo.d(pid)
+        bits = [x for x in ((g["status"] if g["running"] else ""), (j["status"] if j["running"] else ""), (f["status"] if f["on"] else "")) if x]
         if bits:
             out.append({"pid": pid, "name": names[pid], "text": " · ".join(bits)})
     return out
@@ -943,8 +994,10 @@ sigs = {"t": 0, "list": []}
 
 def poll():
     global prev
+    threading.Thread(target=follow_loop, daemon=True).start()
     while True:
         t0 = time.time()
+        wake_poll.clear()
         if not game_running():
             # no game: let go of ghostprotocol.exe (it runs from the game's bin64; holding it can get in the way
             # of the launcher) and don't start it again until a game is up
@@ -954,6 +1007,10 @@ def poll():
             time.sleep(3)
             continue
         pick_client()
+        want, follow["want"] = follow["want"], None
+        if want and follow["on"] and not follow["hold"]:
+            switch_client(want)
+        now_on = client["pid"]
         check_perms()
         ship = gp.call("get_ship_state")
         if ship.get("solar_system_id"):
@@ -962,6 +1019,8 @@ def poll():
             ov = gp.call("list_overview", limit=500, ships_first=True)
             tg = gp.call("list_targets")
             objs = ov.get("objects") or []
+            if client["pid"] != now_on:          # you picked another character during this read: don't mix the two
+                continue
             merge_pilots(objs)
             merge_collidables(objs, ship)
             now = time.time()
@@ -969,6 +1028,10 @@ def poll():
                 sigs.update(t=now, list=gp.call("list_signatures").get("signatures") or [])
             remember_and_match(objs, ship, sigs["list"], now)
             kos = flag_hostiles(objs)
+            if client["pid"] != now_on:
+                continue
+            if "objects" in ov:
+                gtfo_watch(kos)
             nxt = {}
             for o in objs:
                 if o.get("ghost"):
@@ -990,7 +1053,7 @@ def poll():
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
                          error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
-        time.sleep(max(0.2, POLL_S - (time.time() - t0)))
+        wake_poll.wait(max(0.2, POLL_S - (time.time() - t0)))
 
 
 # ---------- Leap travel (Cycle 8 has no warp) ----------
@@ -1690,6 +1753,209 @@ def cast_to(p):
             gp.call("cast_abort")
 
 
+# ---------- GTFO: an emergency cast to open space ----------
+# It goes straight ahead, so there's no turn to wait for: only the charge, and the game forming the Aperture after it.
+# Short on purpose: 5,000 light-seconds takes twice as long to charge.
+GTFO_KM = (100000, 50000, 30000)      # the farthest of these the ship can pay for
+GTFO_TRIES = 3
+GTFO_GIVE_UP_S = 180
+gtfo = Slot(running=False, status="", stop=False, why="")
+GTFO_FILE = os.path.join(DATA, "gtfo.json")
+gtfo_auto = {"on": False, "who": None, "seen": frozenset()}
+try:
+    gtfo_auto["on"] = json.load(open(GTFO_FILE, encoding="utf-8")).get("auto") is True
+except Exception:
+    pass
+
+
+def gtfo_log(msg):
+    gtfo["status"] = "GTFO: " + msg
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "GTFO: " + msg + "\n")
+    except Exception:
+        pass
+
+
+def docked():
+    """True, False, or None when the game doesn't say. (The game would let a docked ship cast.)"""
+    if (gp.call("get_ship_state") or {}).get("berthed"):
+        return True
+    r = gp.call("available_commands")
+    if not isinstance(r.get("commands"), list):
+        return None
+    return bool((r.get("situation") or {}).get("docked_anywhere")) or \
+        any(c.get("reason") == "docked" for c in r["commands"] if c.get("name") == "stop")
+
+
+def gtfo_quote():
+    """(quote, km) for the farthest hop straight ahead the ship can make, or (None, why not)."""
+    shaky, why = None, "no answer from the game"
+    for km in GTFO_KM:
+        q = gp.call("get_cast_quote", target_id=0, distance=km * 1000)
+        if q.get("code"):
+            why = plain_error(q).get("message") or str(q["code"])
+            if q["code"] in ("offline", "not_paired", "game_not_found", "scope_denied", "no_casting_vector"):
+                break
+            continue
+        if q.get("castable") or q.get("settle_left_s"):
+            if (q.get("arrival") if q.get("arrival") is not None else 1) >= 0.5:
+                return q, km
+            shaky = shaky or (q, km)          # likely to break on the way: still off grid, so better than staying
+        else:
+            why = q.get("why_not") or why
+    return shaky or (None, why)
+
+
+def gtfo_wait(s):
+    """Sleep, but wake up at once when cancelled. True when cancelled."""
+    t_end = time.time() + s
+    while time.time() < t_end and not gtfo["stop"]:
+        time.sleep(min(0.25, max(0.01, t_end - time.time())))
+    return gtfo["stop"]
+
+
+def gtfo_cast(me, step):
+    """One try, fast: plot and commit at once, and only ask what's wrong when the game refuses.
+    Returns "gone", "stopped", or why it failed."""
+    km, done, t_end = GTFO_KM[0], False, time.time() + GTFO_GIVE_UP_S
+    try:
+        while True:
+            # no turning: it casts wherever the Emitters point now, and anywhere will do
+            r = gp.call("cast_plot", target_id=0, distance=km * 1000, align=False)
+            step("plot")
+            if gtfo["stop"]:
+                return "stopped"
+            if not r.get("code"):
+                r = gp.call("cast_commit")
+                step("commit")
+            if not r.get("code") or r["code"] in ("timeout", "pipe_error", "offline"):
+                break
+            why = plain_error(r).get("message") or str(r["code"])
+            st = gp.call("get_cast_status")
+            if st.get("charging") or (st.get("phase") or {}).get("left_s"):
+                done = True
+                gtfo_log("a cast is already under way: letting that one go")
+                return "gone"
+            q, km2 = gtfo_quote()
+            if q is None:
+                return str(km2)
+            settle = q.get("settle_left_s") or 0
+            if time.time() > t_end or (settle <= 0 and km2 >= km):
+                return why                        # nothing the quote explains: the game just won't
+            km = km2
+            t_settled = time.time() + settle
+            while time.time() < t_settled:        # nothing can cast before the Emitters settle
+                left = t_settled - time.time()
+                gtfo_log(f"Emitters settling, {left:.0f} s until it can charge")
+                if gtfo_wait(min(1, left)):
+                    return "stopped"
+        gtfo_log("charging")
+        me = gp.call("get_ship_state").get("position") or me
+        charging, t_end = False, time.time() + 120
+        while time.time() < t_end:
+            st = gp.call("get_cast_status")
+            ph = st.get("phase") or {}
+            name, left = ph.get("name"), ph.get("left_s")
+            if gtfo["stop"] and not gp.call("cast_abort").get("code"):
+                done = True
+                return "stopped"                  # else the charge is done and it can't be called back
+            pos = gp.call("get_ship_state").get("position")
+            if me and pos and math.dist(pos, me) > km * 500:
+                done = True
+                step("jump")
+                gtfo_log(f"out: {math.dist(pos, me) / 1000:,.0f} km from where you were")
+                return "gone"
+            tail = f", {left:.0f} s left" if left else ""
+            if name == "charge":
+                charging = True
+                gtfo_log("charging" + tail)
+            elif charging and name == "stopped":
+                done = True
+                return "the game stopped the charge"
+            elif charging and name == "formation":
+                gtfo_log("locked in, the Aperture is forming" + tail)
+            elif charging and name:
+                gtfo_log("going")
+            time.sleep(0.5)
+        return "no jump seen"
+    finally:
+        if not done:
+            gp.call("cast_abort")
+
+
+def gtfo_run(why):
+    """Drop everything and cast away. why: "" for the button, else the hostile who set it off."""
+    t0, times = time.time(), []
+
+    def step(name):
+        times.append(f"{name} {time.time() - t0:.1f}")
+    try:
+        gtfo_log(f"{why} on grid, leaving" if why else "leaving")
+        d = docked()
+        step("docked?")
+        if d or (d is None and why):
+            return gtfo_log("you're docked, so it stays put" if d else "can't tell whether you're docked, so press the button yourself")
+        if job["running"]:                    # a flight, Leap, Orbit or Scoop has the helm: take it back
+            job["stop"] = True
+            leap = leap_module()
+            if leap:
+                gp.call("deactivate_module", module_id=leap)
+            gp.call("stop")
+            t_end = time.time() + 8
+            while job["running"] and time.time() < t_end and not gtfo["stop"]:
+                time.sleep(0.2)
+            step("job stopped")
+        me = gp.call("get_ship_state").get("position")
+        for n in range(GTFO_TRIES):
+            r = gtfo_cast(me, step)
+            if r == "gone":
+                return
+            if r == "stopped" or gtfo["stop"]:
+                return gtfo_log("cancelled")
+            if n + 1 < GTFO_TRIES:
+                gtfo_log(f"{r}: trying again")
+                if gtfo_wait(1):
+                    return gtfo_log("cancelled")
+        gtfo_log(f"CAN'T CAST: {r}")
+    except Exception as e:
+        gtfo_log(f"failed: {e}")
+    finally:
+        try:
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "GTFO timing (s): " + ", ".join(times) + "\n")
+        except Exception:
+            pass
+        gtfo["running"] = False
+
+
+def gtfo_start(why=""):
+    if gtfo["running"]:
+        return False
+    gtfo.update(running=True, stop=False, why=why, status="GTFO: leaving")
+    threading.Thread(target=on_own_client(gtfo_run), args=(why,), daemon=True).start()
+    return True
+
+
+def gtfo_watch(kos):
+    """Called on every read of the grid: leave when a hostile shows up who wasn't there on the last one."""
+    who = (client["pid"], client["name"])
+    now = frozenset(k["name"].lower() for k in kos if k.get("name") and k["name"] != client["name"])
+    first = gtfo_auto["who"] != who           # just started, or you switched characters: only look around
+    new = now - gtfo_auto["seen"]
+    gtfo_auto.update(who=who, seen=now)
+    if gtfo_auto["on"] and new and not first:
+        k = min((k for k in kos if (k.get("name") or "").lower() in new), key=lambda k: k.get("distance") or 0)
+        gtfo_start(k["name"])
+
+
+def gtfo_set_auto(on):
+    with open(GTFO_FILE, "w", encoding="utf-8") as f:
+        json.dump({"auto": bool(on)}, f)
+    gtfo_auto["on"] = bool(on)
+    return {"note": "GTFO will go off when a hostile lands on grid" if on else "automatic GTFO is off"}
+
+
 def goto_place(p):
     """Cast to a saved place over 1,000 km away, Leap when it's over 20 km, then fly the rest."""
     job.update(running=True, stop=False)
@@ -2129,6 +2395,7 @@ def scoop(rng):
 
 def stop_travel():
     job["stop"] = True
+    gtfo["stop"] = True
     leap = leap_module()
     if leap:
         gp.call("deactivate_module", module_id=leap)
@@ -2155,8 +2422,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
-                                                   clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), rocks=rock_poster.info(), sounds=sounds())))
+                                                   follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
+                                                   places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds())))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -2176,6 +2443,14 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
+        if req.get("for") and client["pid"] and req["for"] != client["pid"]:
+            # the page still showed the other character's grid when you clicked
+            return self._send(200, json.dumps({"code": "switched", "message": f"just switched to {client['name']}: nothing done, press it again"}))
+        if cmd == "follow":
+            try:
+                return self._send(200, json.dumps(set_follow(req.get("on") is True)))
+            except OSError as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"not saved: {e}"}))
         if cmd == "sound_set":
             return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
         if str(cmd).startswith("place_"):
@@ -2190,7 +2465,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "failed", "message": str(e)}))
         if cmd == "client":
             try:
-                return self._send(200, json.dumps(switch_client(int(req.get("pid")))))
+                r = switch_client(int(req.get("pid")))
+                follow.update(hold=True, want=None)   # yours until another window comes to the front
+                wake_poll.set()
+                return self._send(200, json.dumps(r))
             except (TypeError, ValueError):
                 return self._send(400, json.dumps({"code": "bad_pid"}))
         if cmd == "hostile_url":
@@ -2218,6 +2496,17 @@ class H(BaseHTTPRequestHandler):
             if req.get("scan_id") is not None:
                 args["scan_id"] = req["scan_id"]
             return self._send(200, json.dumps(gp.call("directional_scan", **args)))
+        if cmd == "gtfo":
+            if gtfo["running"]:
+                gtfo["stop"] = True
+                return self._send(200, json.dumps({"note": "cancelling GTFO"}))
+            gtfo_start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "gtfo_auto":
+            try:
+                return self._send(200, json.dumps(gtfo_set_auto(req.get("on") is True)))
+            except OSError as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"not saved: {e}"}))
         if cmd == "fire":
             if fire["on"]:
                 fire["stop"] = True

@@ -72,6 +72,11 @@
   .btn:hover{border-color:var(--accent);color:var(--hi)}
   .btn:disabled{opacity:.35;cursor:default;border-color:var(--line2)}
   .btn.warn{border-color:#6a3b20}
+  .gtb{font:inherit;font-weight:700;padding:4px 12px;cursor:pointer;color:#fff;background:#a3201a;border:1px solid #e0443a}
+  .gtb:hover{background:#c92a22} .gtb.live{background:#3a0f0d}
+  .gtl{display:flex;align-items:center;gap:5px;color:var(--dim);cursor:pointer;font-size:11px}
+  .gtl.on{color:#ff8a82}
+  .gtl input{accent-color:#e0443a;width:13px;height:13px;margin:0;cursor:pointer}
   .foot .num{width:46px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 5px;font:inherit;text-align:right}
   .foot .num.bad{border-color:var(--hostile)}
   .btn.nope{text-decoration:line-through}
@@ -254,6 +259,8 @@
     <span class="lbl">within</span>
     <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="lbl">km</span>
     <button class="btn stopb" data-a="stop_travel">Stop</button>
+    <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
+    <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto on hostile</label>
     <span class="msg" id="msg"></span>
   </div>
   <div class="grip ovonly" id="grip"></div>
@@ -362,7 +369,7 @@ ui.tabName ??= OLD_TABS[ui.tab] || 'General';
 ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
 ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
 const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
-let data = null, selected = null, busy = false, lastJob = '', lastFire = '';
+let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastGt = null, gtBusy = false;
 
 function seg(el, list, key, after){
   el.innerHTML = list.map((x,i)=>`<button data-i="${i}" class="${ui[key]===i?'on':''}">${x[0]}</button>`).join('');
@@ -472,10 +479,19 @@ function render(){
   const denied = (data && data.denied) || {};
   const job = (data && data.job) || {}, jobOn = !!job.running;
   document.querySelector('.stopb').classList.toggle('live', jobOn);
-  if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
+  if (((data && data.gtfo) || {}).running) lastJob = job.status;      // GTFO's countdown has the message line
+  else if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
+  const gt = (data && data.gtfo) || {};
+  $('gtfo').classList.toggle('live', !!gt.running);
+  $('gtfo').textContent = gt.running ? 'Cancel GTFO' : 'GTFO';
+  if (gt.running) msg(gt.status, 'bad');
+  if (document.activeElement!==$('gtfoa') || !gtBusy) $('gtfoa').checked = !!gt.auto;
+  $('gtfol').classList.toggle('on', !!gt.auto);
+  if (gt.status && !gt.running && lastGt !== gt.status) msg(gt.status, / out: /.test(gt.status) ? 'good' : 'bad');
+  if (!gt.running) lastGt = gt.status || '';
   const fr = (data && data.fire) || {}, fireOn = !!fr.on;
   const fb = document.querySelector('.fireb'); fb.classList.toggle('live', fireOn); fb.textContent = fireOn ? 'Cease fire' : 'Fire';
-  if (fr.status && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
+  if (fr.status && !gt.running && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
@@ -522,7 +538,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
   doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
 });
 async function doAct(a, b, distance){
-  const body = {cmd:a, ball_id:b};
+  const body = {cmd:a, ball_id:b, for:data && data.client};
   if (a==='shade'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || !o.collide || o.player) body.ball_id = null; }
   if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
   if (distance!=null) body.distance = distance;
@@ -538,6 +554,10 @@ async function doAct(a, b, distance){
   }catch(err){ msg('server not reachable','bad'); }
   busy = false; render();
 }
+
+// ---------- GTFO ----------
+$('gtfo').onclick = () => placeCmd('gtfo');
+$('gtfoa').onchange = async e => { gtBusy = true; await placeCmd('gtfo_auto', {on:e.target.checked}); gtBusy = false; };
 
 // ---------- right-click menu ----------
 const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidden = true; document.body.appendChild(menu);
@@ -614,7 +634,7 @@ function drawPlaces(P, q){
 }
 async function placeCmd(cmd, extra){
   let r;
-  try{ r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd}, extra))})).json(); }
+  try{ r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd, for:data && data.client}, extra))})).json(); }
   catch(e){ msg('server not reachable','bad'); return {code:'offline'}; }
   if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good');
   tick(); return r;
@@ -767,16 +787,19 @@ function drawChars(){
   const cl = (data && data.clients) || [], cur = data && data.client;
   // characters you're not viewing keep their Leap / Fire / Point at running: mark them and say what they're doing
   const busyBy = Object.fromEntries(((data && data.others) || []).map(o => [o.pid, o.text]));
-  const key = JSON.stringify([cl, cur, busyBy]);
+  const fol = !!(data && data.follow), key = JSON.stringify([cl, cur, busyBy, fol]);
   if (key === charsKey) return;
   charsKey = key;
   $('chars').hidden = cl.length < 2;
   $('chars').innerHTML = cl.map(c => { const b = busyBy[c.pid];
-    return `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}${b?' busy':''}" title="${esc(c.name)}${b ? ': ' + esc(b) : ''} (game pid ${c.pid})">${b?'● ':''}${esc(c.name)}</button>`; }).join('');
+    return `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}${b?' busy':''}" title="${esc(c.name)}${b ? ': ' + esc(b) : ''} (game pid ${c.pid})">${b?'● ':''}${esc(c.name)}</button>`; }).join('') +
+    `<button data-follow="1" class="${fol?'on':''}" title="${fol?'On: the overview shows whichever game window is in front. Click to stay on the character you pick.':'Off: the overview stays on the character you pick. Click to show whichever game window is in front.'}">Follow window</button>`;
 }
 $('chars').addEventListener('mousedown', e=>e.stopPropagation());
 $('chars').onclick = async e => {
-  const b = e.target.closest('button'); if (!b || b.classList.contains('on')) return;
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.follow){ await placeCmd('follow', {on: !b.classList.contains('on')}); return; }
+  if (b.classList.contains('on')) return;
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'client', pid:+b.dataset.pid})})).json();
     if (r.code) msg(r.message || r.code, 'bad');
