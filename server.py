@@ -2259,8 +2259,10 @@ RELOAD_WAIT_S = 4.0       # loading takes a moment: wait this long for the rack 
 reload_job = Slot(on=False, status="")
 
 
-def is_coolant(t):
-    return "coolant" in (t.get("type_name") or "").lower()
+def is_bulk(t):
+    """Coolant and Propellant Grain go into a rack's bay, not its slots, and never into a gun."""
+    n = (t.get("type_name") or "").lower()
+    return "coolant" in n or "propellant" in n
 
 
 def rack_room(rack):
@@ -2268,16 +2270,27 @@ def rack_room(rack):
     return max(0, (rack.get("slots") or 0) - (rack.get("slots_used") or 0)) + sum(bool(u.get("spent")) for u in rack.get("units") or [])
 
 
-def rack_types(ch, fed, rooms):
-    """What to load into a rack, best first: the types the Handling Rooms feed, else what the rack already holds.
-    With no Handling Room to ask and an empty rack: whatever there is most of in cargo."""
-    units = ch["rack"].get("units") or []
-    avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_coolant(a) and (a.get("quantity") or 0) > 0}
-    held = list(dict.fromkeys(u["type_id"] for u in units))
-    want = [t for t in fed if t in avail or t in held] or held
-    if not want and not rooms:
-        want = sorted(avail, key=lambda t: -avail[t]["quantity"])[:1]
+def rack_types(ch, fed):
+    """What to load into a rack's slots, best first. fed = {type id: name} the Handling Rooms linked to this rack
+    are set to: only those can be fired, the one with the fewest spares first. A rack with no room linked gets more
+    of what it holds, or if it's empty, whatever there is most of in cargo."""
+    good = [u["type_id"] for u in ch["rack"].get("units") or [] if not u.get("spent")]
+    held = list(dict.fromkeys(u["type_id"] for u in ch["rack"].get("units") or []))
+    avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_bulk(a) and (a.get("quantity") or 0) > 0}
+    if fed:
+        want = sorted(fed, key=good.count)
+    else:
+        want = held or sorted(avail, key=lambda t: -avail[t]["quantity"])[:1]
     return [avail[t] for t in want if t in avail]
+
+
+def rack_rooms():
+    """{rack id: [Handling Room ids it supplies]} from the ship's module links; None if they can't be read."""
+    r = gp.call("list_module_links")
+    if "modules" not in r:
+        return None
+    return {m["module_id"]: [x["module_id"] for p in m.get("ports") or [] if p.get("direction") == "output"
+                             for x in p.get("linked") or []] for m in r["modules"]}
 
 
 def load_and_wait(mid, ch, t):
@@ -2301,7 +2314,7 @@ def load_and_wait(mid, ch, t):
 
 def reload_turrets(mods):
     """No Charge Rack on the ship: load each online gun straight from cargo. Only empty or spent guns and part-used
-    ammo are touched: loading puts what was in the gun back into cargo. Never Coolant, which would push the lens out."""
+    ammo are touched: loading puts what was in the gun back into cargo. Never Coolant or propellant, which would push the lens out."""
     done, notes, guns = [], [], []
     for m in mods:
         if m.get("group_name") not in ("Weapon", "Extractor") or m.get("type_name") == "Handling Room" or not m.get("online"):
@@ -2317,7 +2330,7 @@ def reload_turrets(mods):
         cur = ch.get("loaded") or {}
         if (cur.get("health") or 0) > 0:
             continue                                             # a lens with life left
-        avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_coolant(a) and (a.get("quantity") or 0) > 0}
+        avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_bulk(a) and (a.get("quantity") or 0) > 0}
         want = cur.get("type_id") or same.get(name)
         t = avail.get(want) if want else max(avail.values(), key=lambda a: a["quantity"], default=None)
         ammo = bool(cur) and cur.get("health") is None           # rounds, not a lens
@@ -2350,14 +2363,13 @@ def reload_guns():
         r = gp.call("list_modules")
         if "modules" not in r:
             reload_job["status"] = f"reload: {r.get('message') or r.get('code')}"; return
-        racks, fed, rooms = [], [], 0
+        racks, fed = [], {}                                       # fed: Handling Room -> {type id: name} it feeds
         for m in r["modules"]:
             name = m.get("type_name") or ""
-            if name == "Handling Room" and m.get("online"):
-                a = gp.call("get_room_ammo", module_id=m["module_id"])
-                rooms += 1
-                if a.get("current"):
-                    fed.append(a["current"]["type_id"])
+            if name == "Handling Room":
+                a = gp.call("get_room_ammo", module_id=m["module_id"]).get("current")
+                if a:
+                    fed[m["module_id"]] = {a["type_id"]: a.get("type_name")}
             elif name.endswith(" Rack"):
                 if not m.get("online"):
                     notes.append(f"{name} is offline"); continue
@@ -2369,6 +2381,7 @@ def reload_guns():
         if not racks:
             # racks fitted but offline still feed the guns, so only a ship with none loads them directly
             reload_job["status"] = "reload: " + "; ".join(notes) if notes else reload_turrets(r["modules"]); return
+        links = rack_rooms()
         # emptiest rack first, so it gets the spares when cargo is short
         racks.sort(key=lambda x: sum(not u.get("spent") for u in x[2]["rack"].get("units") or []) / max(1, x[2]["rack"].get("slots") or 1))
         for i, (mid, name, _) in enumerate(racks, 1):
@@ -2377,7 +2390,11 @@ def reload_guns():
             if not ch.get("rack"):
                 notes.append(f"{name}: {ch.get('message') or ch.get('code')}"); continue
             got, why = [], []
-            types = rack_types(ch, fed, rooms)
+            mine = {t: n for room, a in fed.items() if links is None or room in links.get(mid, []) for t, n in a.items()}
+            if links is None:                                    # can't tell whose is whose: keep what suits this rack
+                here = {x["type_id"] for x in (ch.get("available") or []) + (ch["rack"].get("units") or [])}
+                mine = {t: n for t, n in mine.items() if t in here}
+            types = rack_types(ch, mine)
             for t in types:
                 if not rack_room(ch["rack"]):
                     break
@@ -2388,17 +2405,20 @@ def reload_guns():
                     why.append(err)
             if rack_room(ch["rack"]) and not why:
                 n = rack_room(ch["rack"])
-                held = {u["type_id"]: u.get("type_name") for u in ch["rack"].get("units") or []}
-                lens = next((held[t] for t in fed if held.get(t)), None) or next(filter(None, held.values()), None)
-                why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{lens or 'lens or ammo for it'} in cargo")
-            cool = next((a for a in ch.get("available") or [] if is_coolant(a) and (a.get("quantity") or 0) > 0), None)
-            if cool:
-                ch, n, err = load_and_wait(mid, ch, cool)
+                names = [x for x in mine.values() if x] or \
+                    [u["type_name"] for u in ch["rack"].get("units") or [] if u.get("type_name")][:1]
+                other = [x["type_name"] for x in ch.get("available") or [] if not is_bulk(x) and x["type_id"] not in mine]
+                why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{' or '.join(names) or 'lens or ammo for it'} in cargo"
+                           + (f" (you have {', '.join(other)}: set the Handling Room to it)" if mine and other and not types else ""))
+            bulk = [x for x in ch.get("available") or [] if is_bulk(x) and (x.get("quantity") or 0) > 0]
+            bulk.sort(key=lambda x: "coolant" in x["type_name"].lower())     # propellant first: without it nothing fires
+            for x in bulk:
+                ch, n, err = load_and_wait(mid, ch, x)
                 if n:
-                    got.append(f"{n:g} {cool['type_name']}")
+                    got.append(f"{n:g} {x['type_name']}")
                 else:
-                    why.append(f"coolant: {err or 'none taken, its bay may be full'}")
-            else:
+                    why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
+            if not any("coolant" in x["type_name"].lower() for x in bulk):
                 why.append("no Coolant in cargo")
             if got:
                 done.append(f"{name} +" + " +".join(got))
