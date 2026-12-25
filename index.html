@@ -363,6 +363,7 @@
       <button class="btn" data-a="unlock_target">Unlock</button>
       <button class="btn" data-a="select_target">Make active</button>
       <button class="btn fireb" data-a="fire" title="Keep every weapon firing at the active target until it dies, or press again">Fire</button>
+      <button class="btn" data-a="reload" title="Fill every Charge Rack from your cargo: the lens or ammo your guns are set to, plus Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
     </div>
     <div class="fg">
       <button class="btn" data-a="approach">Approach</button>
@@ -488,7 +489,7 @@ ui.tabName ??= OLD_TABS[ui.tab] || 'General';
 ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
 ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
 const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
-let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastGt = null, gtBusy = false;
+let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
 
 function seg(el, list, key, after){
   el.innerHTML = list.map((x,i)=>`<button data-i="${i}" class="${ui[key]===i?'on':''}">${x[0]}</button>`).join('');
@@ -616,6 +617,9 @@ function render(){
   const fr = (data && data.fire) || {}, fireOn = !!fr.on;
   const fb = document.querySelector('.fireb'); fb.classList.toggle('live', fireOn); fb.textContent = fireOn ? 'Cease fire' : 'Fire';
   if (fr.status && !gt.running && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
+  const rl = (data && data.reload) || {};
+  if (rl.status && !gt.running && (rl.on || (lastReload !== null && lastReload !== rl.status))) { msg(rl.status, rl.on ? 'run' : /^(reloaded|guns already)/.test(rl.status) ? 'good' : 'bad'); $('msg').title = rl.status; }
+  if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
@@ -634,6 +638,7 @@ function canDo(a, b){
   if (a==='stop_travel') return true;
   if (a==='fire') return ctx.fireOn || !!ctx.active;
   if (a==='shade' && !b) return !ctx.jobOn;
+  if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
   if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
   if (a==='dscan') return !!o.ghost && o.scan_id!=null;
@@ -654,7 +659,7 @@ function canDo(a, b){
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','scoop'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a;
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
@@ -671,6 +676,7 @@ async function doAct(a, b, distance){
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
     if (r.code) msg(r.message || r.code,'bad');
     else if (a==='fire') msg(r.note || 'opening fire','bad');
+    else if (a==='reload') { lastReload = ''; msg('reloading guns…','run'); }
     else if (a==='point_at') msg('pointing at it: follow the orange line','good');
     else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
     else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');

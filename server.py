@@ -449,7 +449,7 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        alias = {"draw_line": "point_at", "take": "scoop"}       # page action named after the game command it needs
+        alias = {"draw_line": "point_at", "take": "scoop", "load_charge": "reload"}       # page action named after the game command it needs
         perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
                           if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
@@ -2254,6 +2254,164 @@ def fire_loop():
         fire.update(on=False, stop=False)
 
 
+# ---------- Reload guns: fill every Charge Rack with its lens or ammo, and top up its Coolant bay ----------
+RELOAD_WAIT_S = 4.0       # loading takes a moment: wait this long for the rack or the cargo count to change
+reload_job = Slot(on=False, status="")
+
+
+def is_coolant(t):
+    return "coolant" in (t.get("type_name") or "").lower()
+
+
+def rack_room(rack):
+    """Slots a reload can fill: the free ones and those holding a spent unit (a reload clears these into cargo)."""
+    return max(0, (rack.get("slots") or 0) - (rack.get("slots_used") or 0)) + sum(bool(u.get("spent")) for u in rack.get("units") or [])
+
+
+def rack_types(ch, fed, rooms):
+    """What to load into a rack, best first: the types the Handling Rooms feed, else what the rack already holds.
+    With no Handling Room to ask and an empty rack: whatever there is most of in cargo."""
+    units = ch["rack"].get("units") or []
+    avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_coolant(a) and (a.get("quantity") or 0) > 0}
+    held = list(dict.fromkeys(u["type_id"] for u in units))
+    want = [t for t in fed if t in avail or t in held] or held
+    if not want and not rooms:
+        want = sorted(avail, key=lambda t: -avail[t]["quantity"])[:1]
+    return [avail[t] for t in want if t in avail]
+
+
+def load_and_wait(mid, ch, t):
+    """Load one type into a rack. Returns (charges read afterwards, how many left the cargo, the game's refusal)."""
+    def count(c):
+        return sum(a.get("quantity") or 0 for a in c.get("available") or [] if a["type_id"] == t["type_id"])
+    before = count(ch)
+    r = gp.call("load_charge", module_id=mid, type_id=t["type_id"])
+    if r.get("code"):
+        return ch, 0, r.get("message") or r["code"]
+    end = time.time() + RELOAD_WAIT_S
+    while time.time() < end:
+        time.sleep(0.5)
+        now = gp.call("list_charges", module_id=mid)
+        if now.get("rack"):
+            ch = now
+            if count(now) < before:
+                break
+    return ch, max(0, before - count(ch)), None
+
+
+def reload_turrets(mods):
+    """No Charge Rack on the ship: load each online gun straight from cargo. Only empty or spent guns and part-used
+    ammo are touched: loading puts what was in the gun back into cargo. Never Coolant, which would push the lens out."""
+    done, notes, guns = [], [], []
+    for m in mods:
+        if m.get("group_name") not in ("Weapon", "Extractor") or m.get("type_name") == "Handling Room" or not m.get("online"):
+            continue
+        ch = gp.call("list_charges", module_id=m["module_id"])
+        if "available" in ch and not ch.get("rack"):
+            guns.append((m["module_id"], m.get("type_name") or "gun", ch))
+        elif ch.get("code") not in (None, "no_charges"):
+            notes.append(f"{m.get('type_name')}: {ch.get('message') or ch['code']}")
+    same = {name: ch["loaded"]["type_id"] for _, name, ch in guns if ch.get("loaded")}      # what guns of this kind use
+    for mid, name, _ in guns:
+        ch = gp.call("list_charges", module_id=mid)              # the gun before may have used up the cargo
+        cur = ch.get("loaded") or {}
+        if (cur.get("health") or 0) > 0:
+            continue                                             # a lens with life left
+        avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_coolant(a) and (a.get("quantity") or 0) > 0}
+        want = cur.get("type_id") or same.get(name)
+        t = avail.get(want) if want else max(avail.values(), key=lambda a: a["quantity"], default=None)
+        ammo = bool(cur) and cur.get("health") is None           # rounds, not a lens
+        if not t:
+            if not ammo:
+                notes.append(f"{name}: no {cur.get('type_name') or 'lens or ammo for it'} in cargo")
+            continue
+        r = gp.call("load_charge", module_id=mid, type_id=t["type_id"])
+        if r.get("code"):
+            notes.append(f"{name}: {r.get('message') or r['code']}"); continue
+        end, had = time.time() + RELOAD_WAIT_S, cur.get("quantity") or 0
+        ok = False
+        while not ok and time.time() < end:
+            time.sleep(0.5)
+            now = gp.call("list_charges", module_id=mid).get("loaded") or {}
+            ok = now.get("quantity", 0) > had if ammo else bool(now) and now.get("health") != 0
+        if ok:
+            done.append(f"{name} +{t['type_name']}")
+        elif not ammo:                                           # ammo that didn't grow was already full
+            notes.append(f"{name}: {t['type_name']} didn't load")
+    if not guns and not notes:
+        return "reload: no Charge Rack and no gun that takes lenses or ammo"
+    return ("reloaded: " + "; ".join(done) if done else "guns already loaded" if not notes else "nothing loaded") + \
+           (" · " + "; ".join(notes) if notes else "")
+
+
+def reload_guns():
+    done, notes = [], []
+    try:
+        r = gp.call("list_modules")
+        if "modules" not in r:
+            reload_job["status"] = f"reload: {r.get('message') or r.get('code')}"; return
+        racks, fed, rooms = [], [], 0
+        for m in r["modules"]:
+            name = m.get("type_name") or ""
+            if name == "Handling Room" and m.get("online"):
+                a = gp.call("get_room_ammo", module_id=m["module_id"])
+                rooms += 1
+                if a.get("current"):
+                    fed.append(a["current"]["type_id"])
+            elif name.endswith(" Rack"):
+                if not m.get("online"):
+                    notes.append(f"{name} is offline"); continue
+                ch = gp.call("list_charges", module_id=m["module_id"])
+                if ch.get("rack"):
+                    racks.append((m["module_id"], name, ch))
+                elif ch.get("code") != "no_charges":
+                    notes.append(f"{name}: {ch.get('message') or ch.get('code')}")
+        if not racks:
+            # racks fitted but offline still feed the guns, so only a ship with none loads them directly
+            reload_job["status"] = "reload: " + "; ".join(notes) if notes else reload_turrets(r["modules"]); return
+        # emptiest rack first, so it gets the spares when cargo is short
+        racks.sort(key=lambda x: sum(not u.get("spent") for u in x[2]["rack"].get("units") or []) / max(1, x[2]["rack"].get("slots") or 1))
+        for i, (mid, name, _) in enumerate(racks, 1):
+            reload_job["status"] = f"reloading {name} ({i}/{len(racks)})"
+            ch = gp.call("list_charges", module_id=mid)          # the rack before may have used up the cargo
+            if not ch.get("rack"):
+                notes.append(f"{name}: {ch.get('message') or ch.get('code')}"); continue
+            got, why = [], []
+            types = rack_types(ch, fed, rooms)
+            for t in types:
+                if not rack_room(ch["rack"]):
+                    break
+                ch, n, err = load_and_wait(mid, ch, t)
+                if n:
+                    got.append(f"{n:g} {t['type_name']}")
+                elif err:
+                    why.append(err)
+            if rack_room(ch["rack"]) and not why:
+                n = rack_room(ch["rack"])
+                held = {u["type_id"]: u.get("type_name") for u in ch["rack"].get("units") or []}
+                lens = next((held[t] for t in fed if held.get(t)), None) or next(filter(None, held.values()), None)
+                why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{lens or 'lens or ammo for it'} in cargo")
+            cool = next((a for a in ch.get("available") or [] if is_coolant(a) and (a.get("quantity") or 0) > 0), None)
+            if cool:
+                ch, n, err = load_and_wait(mid, ch, cool)
+                if n:
+                    got.append(f"{n:g} {cool['type_name']}")
+                else:
+                    why.append(f"coolant: {err or 'none taken, its bay may be full'}")
+            else:
+                why.append("no Coolant in cargo")
+            if got:
+                done.append(f"{name} +" + " +".join(got))
+            if why:
+                notes.append(f"{name}: " + ", ".join(why))
+        reload_job["status"] = ("reloaded: " + "; ".join(done) if done else "nothing loaded") + \
+                               (" · " + "; ".join(notes) if notes else "")
+    except Exception as e:
+        reload_job["status"] = f"reload stopped on error: {e}"
+    finally:
+        reload_job["on"] = False
+
+
 # ---------- Scoop: pick up everything loose around the ship ----------
 TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
 SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
@@ -2433,6 +2591,7 @@ class H(BaseHTTPRequestHandler):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
                                                    fire={"on": fire["on"], "status": fire["status"]},
+                                                   reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
                                                    places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds())))
@@ -2527,6 +2686,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "no_target", "message": "lock a target and Make active first"}))
             fire.update(on=True, stop=False, status="opening fire")
             threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "reload":
+            if reload_job["on"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already reloading"}))
+            reload_job.update(on=True, status="reloading guns")
+            threading.Thread(target=on_own_client(reload_guns), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "point_at":
             return self._send(200, json.dumps(point_at(req.get("ball_id"))))

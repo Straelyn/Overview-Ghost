@@ -29,6 +29,7 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
+| Reload guns | Fills every online Charge Rack from your cargo with the lens or ammo your Handling Rooms feed (or what the rack already holds), then tops up its Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
 | Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans and wrecks are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
 | Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |
 
@@ -94,7 +95,7 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 | observe | Reading the grid, your targets and your ship |
 | nav | Approach, Orbit, Stop, casting to a saved place, flying the last stretch, adding a system to your route |
 | combat | Lock, Unlock, Make active, Fire |
-| ship | Turning the Leap module on and off, d-scans |
+| ship | Turning the Leap module on and off, d-scans, Reload guns |
 | ui | Point at: drawing the line in space |
 | cargo | Scoop: taking loose piles into your hold. The game's cargo permission also covers dropping cargo, which this app never does |
 
