@@ -651,6 +651,7 @@ function canDo(a, b){
     case 'select_target': return isL && ctx.active!==b;
     case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
     case 'orbit': return !ctx.jobOn;
+    case 'dock': return !ctx.jobOn;
     case 'shade': return !ctx.jobOn;
     default: return true;
   }
@@ -702,7 +703,7 @@ $('rows').addEventListener('contextmenu', e=>{
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
-    '<div class="msep"></div>'+it('approach','Approach')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+

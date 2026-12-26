@@ -29,6 +29,7 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
+| Dock (right-click menu) | Docks at a ship or structure with your **Docking Clamp**, or in your own Refuge. It never uses Section ports, so it can't connect Assemblies. Leaps first when it's 20 km or more away, flies to about 50 m in your own view, then lets the game's docking take over (that part always switches to the game's Docking Cam). **Stop** cancels it |
 | Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
 | Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans and wrecks are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
 | Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |

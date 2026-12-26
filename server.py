@@ -449,7 +449,7 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        alias = {"draw_line": "point_at", "take": "scoop", "load_charge": "reload"}       # page action named after the game command it needs
+        alias = {"draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock"}       # page action named after the game command it needs
         perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
                           if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
@@ -2583,6 +2583,182 @@ def scoop(rng):
         job["running"] = False
 
 
+# ---------- Dock: fly close, then the game's own Dock, always pinned to a Docking Clamp ----------
+DOCK_CLOSE_M = 50.0           # fly this close in the pilot's own view first: the game's dock forces its Docking Cam
+DOCK_NEAR_M = (50.0, 25.0)    # and closer still when dock says too far (it measures port to port)
+DOCK_LEAP_M = 2500            # a Leap there ends this far from the hull
+DOCK_S = 240                  # give up on one flight in after this long
+DOCK_PAIRS = 3                # clamp pairs to fly before giving up (one that can't close hangs a few metres off)
+CLAMP_LANES = ("dock", "quay")   # both use your Docking Clamps; the third lane, connect, joins Section ports: never used
+DOCK_ENDS = {"blocked": "something is in the way", "cannot_move": "the ship can't move (fuel or power?)", "timed_out": "it took too long",
+             "cancelled": "docking was cancelled", "plan_ended": "docking mode ended", "failed": "the game ended it",
+             "slipped": "the magnet caught the ship, then lost it: press Dock again"}
+DOCK_SLIP_S = 10              # caught but neither docked nor held for this long: the magnet lost it
+
+
+def dock_fly(ball, near):
+    """Fly to within near metres. Returns "" once the flight is over, or why it can't go on."""
+    r = gp.call("fly_to", ball_id=ball, distance=near, go_around=True)
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    time.sleep(1)
+    while not job["stop"]:
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return "it's gone"
+        jlog(f"dock: {d['distance']/1000:,.2f} km to go", keep=False)
+        fi = gp.call("get_flight_input")
+        g = fi.get("guided") or {}
+        if not fi.get("code") and not g.get("flight"):
+            end = str(g.get("last_end") or "")
+            if end.startswith("pilot took"):
+                job["stop"] = True              # you grabbed the controls: hand the ship back
+            return "" if end.startswith("arrived") else end or "the flight ended"
+        time.sleep(2)
+    return "stopped"
+
+
+def dock_ask(ball, pair):
+    """Commit a dock on this pair of ports. Returns "" once it's under way, or why not."""
+    r = gp.call("dock", ball_id=ball, ship_port=pair[0], target_port=pair[1])
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    if [str(x) for x in r.get("ship_port") or []] != [str(x) for x in pair[0]]:
+        gp.call("cancel_docking")               # never let it go in on a port we didn't name
+        return "the game chose another port than your Docking Clamp"
+    return ""
+
+
+def dock_follow():
+    """Watch the flight in. Returns "" once docked, or the state it ended in."""
+    t_end, loose = time.time() + DOCK_S, None
+    while time.time() < t_end and not job["stop"]:
+        s = gp.call("get_dock_status")
+        if s.get("docked"):
+            return ""
+        if s.get("code") in ("offline", "not_paired", "game_not_found", "scope_denied"):
+            return s.get("message") or s["code"]
+        st = (s.get("approach") or {}).get("state")
+        if st in DOCK_ENDS:
+            return st
+        if st == "captured" and not s.get("magnet"):     # the flight is over, so nothing would bring it back
+            loose = loose or time.time()
+            if time.time() - loose > DOCK_SLIP_S:
+                return "slipped"
+        else:
+            loose = None
+        gap = s.get("gap")
+        jlog("docking" + (": the magnet has it" if s.get("magnet") == "captured" else f": {gap:,.0f} m between the ports" if gap is not None else ""), keep=False)
+        time.sleep(2)
+    return "stopped" if job["stop"] else "timed_out"
+
+
+def dock_pairs(ball):
+    """Your Docking Clamps against the ports they fit on the target, the ready ones: (pairs, why there are none)."""
+    for near in DOCK_NEAR_M + (None,):
+        r = gp.call("list_dock_ports", ball_id=ball)
+        if r.get("code") != "too_far" or near is None:
+            break
+        why = dock_fly(ball, near)
+        if why or job["stop"]:
+            return [], why or "stopped"
+    if r.get("code"):
+        return [], r.get("message") or r["code"]
+    pairs, mine, theirs = [], [], []
+    for lane in r.get("lanes") or []:
+        if lane.get("kind") in CLAMP_LANES:
+            a, b = lane.get("ship_ports") or [], lane.get("target_ports") or []
+            mine += a; theirs += b
+            pairs += [(x["port"], y["port"]) for x in a for y in b if x.get("mark") == y.get("mark") == "ready"]
+    if pairs:
+        return pairs, ""
+    marks = {p.get("mark") for p in mine}
+    return [], ("it has no free port for a Docking Clamp" if not theirs else
+                "your ship has no free Docking Clamp" if not mine else
+                "your Docking Clamp is offline" if marks == {"offline"} else
+                "your Docking Clamp doesn't fit any free port on it from here")
+
+
+def berth_at(ball):
+    """A Refuge takes the ship in through its own Dock. Returns "" or why not."""
+    b = gp.call("get_berth", ball_id=ball)
+    if b.get("code"):
+        return b.get("message") or b["code"]
+    no = b.get("berth_unavailable")
+    if no:
+        return no.get("message") or no.get("reason") or "it doesn't offer Dock"
+    rng = b.get("access_range") or 250.0
+    if gp.call("get_direction", ball_id=ball).get("distance", 0) > rng * 0.9:
+        why = dock_fly(ball, rng * 0.6)
+        if why:
+            return why
+        if job["stop"]:
+            return "stopped"
+    r = gp.call("berth", ball_id=ball)
+    return (r.get("message") or r["code"]) if r.get("code") else ""
+
+
+def dock_at(ball, name, refuge):
+    """Leap when it's far, fly close, dock with a Docking Clamp. Never by Section ports, which connect Assemblies."""
+    job.update(running=True, stop=False)
+    started = done = False
+    try:
+        if docked():
+            return jlog("you're docked already: undock first")
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return jlog("can't dock: " + (d.get("message") or "can't see it"))
+        jlog(f"docking at {name}, {d['distance']/1000:,.1f} km away")
+        if d["distance"] > LEAP_MIN_M:
+            me = gp.call("get_ship_state").get("position")
+            if me and d.get("direction"):
+                short = d["distance"] - DOCK_LEAP_M         # brake short of the hull, not at its centre
+                leap_point([me[i] + d["direction"][i] * short for i in range(3)])
+            if job["stop"]:
+                return
+            d = gp.call("get_direction", ball_id=ball)
+            if d.get("distance", 1e12) > LEAP_MIN_M * 1.5:
+                gp.call("stop")
+                return jlog(f"not docked, stopped far from {name}: {job['status']}")
+        if refuge:
+            why = berth_at(ball)
+            done = not why
+        else:
+            if d["distance"] > DOCK_CLOSE_M * 1.3:
+                why = dock_fly(ball, DOCK_CLOSE_M)
+                if job["stop"]:
+                    return
+                if why and not why.startswith("blocked"):       # held up on the way: dock may still reach from here
+                    return jlog("not docked: " + why)
+            pairs, why = dock_pairs(ball)
+            flown = 0
+            for pair in pairs:
+                if job["stop"] or flown >= DOCK_PAIRS:
+                    break
+                started = True
+                why = dock_ask(ball, pair)
+                if why:                         # this pair is refused: the next one may do
+                    continue
+                flown += 1
+                why = dock_follow()
+                done = not why
+                if why != "blocked":            # only a pair that can't close is worth another pair
+                    break
+                gp.call("cancel_docking")
+        if done:
+            jlog(f"docked at {name}")
+        elif not job["stop"]:
+            jlog("not docked: " + DOCK_ENDS.get(why, why))
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        if started and not done:
+            gp.call("cancel_docking")
+        if job["stop"] and not done:
+            jlog("stopped")
+        job["running"] = False
+
+
 def stop_travel():
     job["stop"] = True
     gtfo["stop"] = True
@@ -2727,6 +2903,16 @@ class H(BaseHTTPRequestHandler):
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
             threading.Thread(target=on_own_client(find_shade), args=(req.get("ball_id"),), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "dock":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            ball = str(req.get("ball_id"))
+            o = next((x for x in state.get("objects") or [] if str(x["ball_id"]) == ball and not x.get("ghost")), None)
+            if not o:
+                return self._send(200, json.dumps({"code": "gone", "message": "it isn't on the overview any more"}))
+            refuge = "refuge" in f"{o.get('group_name')} {o.get('type_name')}".lower()
+            threading.Thread(target=on_own_client(dock_at), args=(ball, o.get("name") or o.get("type_name") or "it", refuge), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "scoop":
             if job["running"]:
