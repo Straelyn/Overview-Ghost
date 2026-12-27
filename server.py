@@ -387,11 +387,11 @@ def others_busy():
     """What the characters you're not viewing are doing (their actions keep running): [{pid, name, text}]."""
     names = {c["pid"]: c["name"] for c in clients()}
     out = []
-    for pid in set(job.by) | set(fire.by) | set(gtfo.by):
+    for pid in set(job.by) | set(fire.by) | set(cut.by) | set(gtfo.by):
         if pid == client["pid"] or pid not in names:
             continue
-        j, f, g = job.d(pid), fire.d(pid), gtfo.d(pid)
-        bits = [x for x in ((g["status"] if g["running"] else ""), (j["status"] if j["running"] else ""), (f["status"] if f["on"] else "")) if x]
+        j, f, g, c = job.d(pid), fire.d(pid), gtfo.d(pid), cut.d(pid)
+        bits = [x for x in ((g["status"] if g["running"] else ""), (j["status"] if j["running"] else ""), (f["status"] if f["on"] else ""), (c["status"] if c["on"] else "")) if x]
         if bits:
             out.append({"pid": pid, "name": names[pid], "text": " · ".join(bits)})
     return out
@@ -2142,9 +2142,21 @@ def rock_cmd(cmd, req):
     return {"code": "not_allowed"}
 
 
-# ---------- Fire: keep every weapon on the active target (guns are hit-scan: aim at its centre) ----------
+# ---------- Fire: keep every weapon on the active target (hit-scan guns aim at its centre, slugs are led) ----------
 FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire again as soon as they are ready
-fire = Slot(on=False, status="", stop=False)
+fire = Slot(on=False, status="", stop=False, ball=None)   # ball: shoot this one, locked or not; None = the active target
+
+
+def fire_ball(ball):
+    """The row to shoot without a lock, checked: (ball id, None) or (None, why not)."""
+    o = next((x for x in state.get("objects") or [] if str(x.get("ball_id")) == str(ball)), None) if ball else None
+    if not o:
+        return None, "select what to shoot first (no lock needed), or lock it and Make active"
+    if o.get("ghost"):
+        return None, "that's only a last known spot: nothing there to shoot"
+    if o.get("own_tribe"):
+        return None, "that's your own tribe: not firing"
+    return str(o["ball_id"]), None
 
 
 GUNS_S = 2.0              # re-read the weapons this often: a reloading or just-onlined gun rejoins
@@ -2152,8 +2164,66 @@ FIRE_GIVE_UP_S = 15.0     # stop when no gun could fire for this long
 WAIT_CODES = ("empty", "offline", "cooldown")
 # Beam reach by module type, from the game files (neotypeproperty "Range" rolls per crafted module: Cutting Laser
 # 9.9-14.4 km; players see ~12 km). Fire holds beams until the target is this close: out of reach they light up and do nothing.
-REACH_M = {"Cutting Laser": 12500}
+# Railgun: 45 km, times the slug's range roll (0.90 at worst).
+REACH_M = {"Cutting Laser": 12500, "Railgun": 40500}
+# Shots that fly (the charge's maxVelocity in the game files, m/s). The slug keeps your ship's own speed, so the lead
+# comes from how the target moves relative to you: the same sum as the game's lead marker. No entry = hit-scan.
+SHOT_MPS = {"Railgun": 8000.0}
+# Readings come in up to ~0.3 s early or late (measured 2026-12-26: a ship at constant speed reads 72-152 m/s over
+# 1.5 s), so the motion is a straight-line fit over a long watch, started over only when the target really turns.
+TRACK_S = 7.0             # the target's motion is measured over this long...
+TRACK_MIN_S = 2.0         # ... and a slug waits until it has been watched at least this long
+TRACK_MIN_N = 5           # ... with this many readings
+TURN_M = 25.0             # this far off the line sideways = it turned (uneven timing only shifts readings along the line)
+SLUG_TICK = 0.3           # look this often while slugs are led
+SLUG_GAP_S = 1.5          # after a slug, leave that gun alone this long (it needs 2.8-4.4 s): more readings instead
+SEND_S = 0.05             # a shot's way to the server
 REFIRE_GAP_S = 1.5        # a dropped beam only takes again after a stop and a short pause
+
+
+def track_fit(track):
+    """Straight line through [(time, offset from us)]: (mean time, offset then, velocity relative to us)."""
+    n = len(track)
+    tm = sum(t for t, _ in track) / n
+    den = sum((t - tm) ** 2 for t, _ in track) or 1e-9
+    return tm, [sum(p[i] for _, p in track) / n for i in range(3)], \
+        [sum((t - tm) * p[i] for t, p in track) / den for i in range(3)]
+
+
+def off_line(fit, p):
+    """How far p lies sideways from the fitted path (metres)."""
+    _, at, v = fit
+    d = [p[i] - at[i] for i in range(3)]
+    sp2 = _dot(v, v)
+    k = _dot(d, v) / sp2 if sp2 > 1 else 0
+    return math.sqrt(sum((d[i] - k * v[i]) ** 2 for i in range(3)))
+
+
+def track_add(track, t, p):
+    """The track with a new reading; only the newest ones are kept once the last two both lie off the old path."""
+    track = [s for s in track if t - s[0] <= TRACK_S] + [(t, p)]
+    if len(track) >= TRACK_MIN_N + 2:
+        fit = track_fit(track[:-2])
+        if all(off_line(fit, q) > TURN_M for _, q in track[-2:]):
+            return track[-3:]
+    return track
+
+
+def rel_motion(track):
+    """The path to lead by (see track_fit), None until the target has been watched long enough."""
+    if len(track) < TRACK_MIN_N or track[-1][0] - track[0][0] < TRACK_MIN_S:
+        return None
+    return track_fit(track)
+
+
+def lead_dir(p, v, speed):
+    """Unit direction that puts a shot flying at speed on a target at offset p moving at v (both relative to us);
+    None if it can't catch it."""
+    a, b, c = _dot(v, v) - speed * speed, 2 * _dot(p, v), _dot(p, p)
+    if a >= 0 or c <= 0:
+        return None                                # the target outruns the slug
+    t = (-b - math.sqrt(b * b - 4 * a * c)) / (2 * a)
+    return _norm([p[i] + v[i] * t for i in range(3)])
 
 
 def weapons():
@@ -2168,13 +2238,50 @@ def weapons():
             why = act.get("reason") or "not ready"
         out[m["module_id"]] = {"name": m.get("name") or "weapon", "mode": m.get("fire_mode") or "single",
                                "reach": REACH_M.get(m.get("type_name") or m.get("name") or ""),
+                               "speed": SHOT_MPS.get(m.get("type_name") or m.get("name") or ""),
                                "active": bool(m.get("active")), "why": why}
     return out
 
 
+SIGHT_S = 3.0             # look this often whether something stands between us and the target
+SIGHT_W = 60              # the guns sit off the ship's centre: a beam this wide should fit through too
+SHOT_LOG = os.path.join(DATA, "shots.jsonl")      # every slug with its aim, on this PC only: to compare with the combat log
+
+
+def line_of_sight(ball, dist):
+    """(state, what): state "blocked" (something fills the straight line), "tight" (only a thin line fits), "clear" or None (unknown)."""
+    for width, st in ((0, "blocked"), (SIGHT_W, "tight")):
+        r = gp.call("look_around", ball_id=str(ball), reach=min(50000, max(1000, dist + 1000)), width=width)
+        t = next((l for l in r.get("looks") or [] if "clear" in l), None)
+        if not t:
+            return None, ""
+        if not t["clear"] and t.get("ball_id"):
+            what = t.get("type_name") or "scenery"
+            if what == "Dungeon Decor" or what.startswith("Unnamed type"):
+                what = "scenery"
+            return st, f"{what} at {(t.get('distance') or 0) / 1000:.1f} km"
+    return "clear", ""
+
+
+def log_shot(**row):
+    try:
+        if os.path.exists(SHOT_LOG) and os.path.getsize(SHOT_LOG) > 2_000_000:
+            os.replace(SHOT_LOG, SHOT_LOG + ".old")
+        with open(SHOT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
 def fire_loop():
+    end = time.time() + 5
+    while cut["on"] and time.time() < end:        # Fire takes the lasers over from Salvage
+        cut["stop"] = True; time.sleep(0.1)
     held = set()                                  # beams we are holding
     rest = {}                                     # beam -> time it may fire again after the game dropped it
+    track, tracked = [], None                     # recent (time, offset) of the target, and whose they are
+    lag = 0.2                                     # how long a fire call takes
+    sight, sight_t, axes = (None, ""), 0, {}      # is the way clear, when we looked, and how the ship lies
     try:
         guns, guns_t = weapons(), time.time()
         if not guns:
@@ -2184,23 +2291,35 @@ def fire_loop():
         while not fire["stop"]:
             viewed = getattr(_tls, "pid", None) == client["pid"]
             # the overview already reads the selected client's targets; another character's are read here
-            tg = (state.get("targets") if viewed else gp.call("list_targets")) or {}
-            act = tg.get("active")
+            act = fire["ball"]
             if not act:
-                fire["status"] = "fire: no active target (lock one and Make active)"; break
+                tg = (state.get("targets") if viewed else gp.call("list_targets")) or {}
+                act = tg.get("active")
+            if not act:
+                fire["status"] = "fire: no target left"; break
             if time.time() - guns_t >= GUNS_S:
                 fresh = weapons()
                 if fresh:
                     guns, guns_t = fresh, time.time()
+            t0 = time.time()
             d = gp.call("get_direction", ball_id=str(act))
             if "direction" not in d:
                 fire["status"] = "fire: target gone"; break
+            if act != tracked:
+                track, tracked, sight_t = [], act, 0
+            seen = (t0 + time.time()) / 2
+            off = [c * (d.get("centre_distance") or d.get("distance") or 0) for c in d["direction"]]
+            track = track_add(track, seen, off)
             x, y, z = d["direction"]
             if viewed:
                 name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
                              if str(o.get("ball_id")) == str(act)), name)
             waiting = {}
             dist = d.get("distance", 0) or 0
+            if time.time() - sight_t >= SIGHT_S and any(g.get("speed") and not g["why"] and dist <= (g.get("reach") or dist)
+                                                        for g in guns.values()):
+                sight, sight_t = line_of_sight(act, dist), time.time()
+                axes = gp.call("get_flight_input")
             for mid, g in guns.items():
                 if g.get("reach") and dist > g["reach"]:
                     if mid in held:
@@ -2220,8 +2339,30 @@ def fire_loop():
                     continue
                 if g["why"] in ("empty", "offline"):
                     waiting[mid] = g["why"]; continue      # rejoins once the re-read says it can fire
-                r = gp.call("fire_weapon", module_id=mid, x=x, y=y, z=z)
+                ax, ay, az = x, y, z
+                if g.get("speed"):
+                    if sight[0] == "blocked":
+                        waiting[mid] = f"holding: {sight[1]} is in the way"; last_ok = time.time(); continue
+                    fit = rel_motion(track)
+                    if fit is None:
+                        waiting[mid] = "taking aim"; continue
+                    tm, at, v = fit
+                    late = time.time() + lag / 2 + SEND_S - tm      # where it is when the slug leaves
+                    aim = lead_dir([at[i] + v[i] * late for i in range(3)], v, g["speed"])
+                    if aim is None:
+                        waiting[mid] = "target too fast to lead"; continue
+                    ax, ay, az = aim
+                t1 = time.time()
+                r = gp.call("fire_weapon", module_id=mid, x=ax, y=ay, z=az)
                 code = r.get("code")
+                if g.get("speed"):
+                    lag += 0.3 * (min(time.time() - t1, 1.0) - lag)
+                    if not code:
+                        rest[mid] = time.time() + SLUG_GAP_S
+                        log_shot(t=round(time.time(), 2), gun=str(mid), target=name, ball=str(act), range=round(dist),
+                                 to=[round(c, 5) for c in (x, y, z)], aim=[round(c, 5) for c in (ax, ay, az)],
+                                 v=[round(c, 1) for c in v], watched=round(track[-1][0] - track[0][0], 1), lag=round(lag, 2),
+                                 fwd=axes.get("forward"), up=axes.get("up"), sight=sight)
                 if not code:
                     last_ok = time.time()
                     if g["mode"] == "beam":
@@ -2241,9 +2382,10 @@ def fire_loop():
             if waiting and all(str(w).startswith("out of reach") for w in waiting.values()) and len(waiting) == len(guns):
                 fire["status"] = f"holding fire: {name} at {dist / 1000:,.1f} km, out of reach (~{max(g['reach'] for g in guns.values() if g.get('reach')) / 1000:g} km): get closer"
                 time.sleep(FIRE_TICK); continue
-            fire["status"] = f"firing at {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
-                             (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "")
-            time.sleep(FIRE_TICK)
+            fire["status"] = f"{'firing at' if firing else 'holding fire on'} {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
+                             (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "") + \
+                             (f" · tight shot past {sight[1]}: some slugs will hit it" if sight[0] == "tight" else "")
+            time.sleep(SLUG_TICK if any(g.get("speed") and not g["why"] for g in guns.values()) else FIRE_TICK)
     except Exception as e:
         fire["status"] = f"fire stopped on error: {e}"
     finally:
@@ -2251,7 +2393,119 @@ def fire_loop():
             gp.call("stop_weapon", module_id=mid)
         if fire["stop"]:
             fire["status"] = "ceased fire"
-        fire.update(on=False, stop=False)
+        fire.update(on=False, stop=False, ball=None)
+
+
+# ---------- Salvage: hold the Cutting Lasers on the debris a wreck leaves, until it's cut up ----------
+CUTTABLE = "Cuttable Container Debris"    # "Salvageable Debris": what lasers cut. The wreck beside it is only looted
+CUT_NEAR_M = 1000         # a wreck's own debris lies this close to it
+CUT_TICK = 1.0
+CUT_CHECK_S = 4.0         # look this often whether the beams really bite
+CUT_TRIES = 6             # fresh starts for a beam that is drawn but cuts nothing, before giving up on it
+CUT_WAIT_S = 20.0         # stop when no laser could fire for this long
+CUT_WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated",
+           "MiningLaserTooWeak": "lens too weak for this"}
+cut = Slot(on=False, status="", stop=False)
+
+
+def cut_target(ball):
+    """What to cut for a right-clicked row: the debris itself, or the piece nearest to a wreck."""
+    rows = [o for o in state.get("objects") or [] if not o.get("ghost")]
+    o = next((x for x in rows if str(x["ball_id"]) == str(ball)), None)
+    if not o:
+        raise ValueError("it's no longer there")
+    if o.get("group_name") == CUTTABLE:
+        return str(o["ball_id"])
+
+    def at(x):
+        return [k * x["distance"] for k in world_dir(x["azimuth"], x["elevation"])]
+    near = [(math.dist(at(x), at(o)), str(x["ball_id"])) for x in rows
+            if x.get("group_name") == CUTTABLE and x.get("azimuth") is not None] if o.get("azimuth") is not None else []
+    near = [n for n in near if n[0] <= CUT_NEAR_M]
+    if not near:
+        raise ValueError("nothing to cut at this wreck: lasers only cut Salvageable Debris, the wreck itself is looted")
+    return min(near)[1]
+
+
+def cut_loop(ball):
+    held, rest, tries, note = {}, {}, {}, {}       # held: laser -> time it was fired
+    try:
+        def lasers():
+            return {m: g for m, g in weapons().items() if g["name"] == "Cutting Laser"}
+        guns, guns_t = lasers(), time.time()
+        if not guns:
+            cut["status"] = "salvage: no Cutting Laser fitted"; return
+        if all(g["why"] == "offline" for g in guns.values()):
+            cut["status"] = "salvage: your Cutting Lasers are offline, bring them online first"; return
+        me = (gp.call("get_ship_state").get("radius") or 0)
+        last_ok, checked, seen = time.time(), time.time(), False
+        while not cut["stop"]:
+            d = gp.call("get_direction", ball_id=ball)
+            if "direction" not in d:
+                cut["status"] = "salvage: all cut up, Scoop picks up the pieces" if seen else "salvage: it's no longer there"; return
+            now, dist = time.time(), d.get("distance") or 0
+            if dist > REACH_M["Cutting Laser"]:
+                for m in list(held):
+                    gp.call("stop_weapon", module_id=m)
+                held.clear(); last_ok = now
+                cut["status"] = f"salvage: {dist / 1000:,.1f} km away, lasers reach ~{REACH_M['Cutting Laser'] / 1000:g} km: get closer"
+                time.sleep(CUT_TICK); continue
+            if now - guns_t >= GUNS_S:
+                guns, guns_t = lasers() or guns, now
+            u, cd = d["direction"], d.get("centre_distance") or dist
+            size = max(0.0, cd - dist - me)
+            side = _norm(_cross(u, [0, 1, 0] if abs(u[1]) < 0.9 else [1, 0, 0]))
+            check = now - checked >= CUT_CHECK_S
+            if check:
+                checked = now
+            for m, g in guns.items():
+                if tries.get(m, 0) > CUT_TRIES:
+                    continue
+                # a retry aims a little off the centre: a beam that didn't take there often does beside it
+                k = 0.3 * size * (0, 1, -1)[tries.get(m, 0) % 3]
+                aim = _norm([u[i] * cd + side[i] * k for i in range(3)])
+                if m in held:
+                    r = gp.call("aim_weapon", module_id=m, x=aim[0], y=aim[1], z=aim[2])
+                    lost = r.get("code") == "not_firing"
+                    if check and not lost and now - held[m] >= CUT_CHECK_S:
+                        b = gp.call("get_beam_state", module_id=m)
+                        fails = [CUT_WHY.get(f["reason"], f["reason"]) for f in b.get("failures") or []
+                                 if f.get("module_id") == m and f.get("at", 0) > now - CUT_CHECK_S - 1]
+                        if b.get("hitting") and str(b.get("hit_ball_id") or ball) != ball:
+                            note[m] = "something is in the way"
+                        elif b.get("hitting") or (b.get("last_damage_at") or 0) > now - CUT_CHECK_S:
+                            note.pop(m, None); tries[m] = 0; last_ok = now; seen = True; continue
+                        else:
+                            note[m] = fails[-1] if fails else "beam isn't biting, trying again"
+                        if (b.get("heat") or {}).get("overheated"):
+                            note[m] = "overheated"; rest[m] = now + (b["heat"].get("release_in_s") or 10) + 1; last_ok = rest[m]
+                        else:
+                            tries[m] = tries.get(m, 0) + 1
+                        lost = True
+                    if lost:
+                        held.pop(m); gp.call("stop_weapon", module_id=m); rest[m] = max(rest.get(m, 0), now + REFIRE_GAP_S)
+                    continue
+                if now < rest.get(m, 0):
+                    continue
+                if g["why"] and g["why"] != "cooldown":
+                    note[m] = "already firing, let go of it first" if g["why"] == "active" else g["why"]; continue
+                r = gp.call("fire_weapon", module_id=m, x=aim[0], y=aim[1], z=aim[2])
+                if not r.get("code"):
+                    held[m] = now; note.pop(m, None)
+                elif r["code"] != "cooldown":
+                    note[m] = plain_error(r).get("message", r["code"])
+            why = "; ".join(sorted(set(note.values())))
+            if all(tries.get(m, 0) > CUT_TRIES for m in guns) or time.time() - last_ok > CUT_WAIT_S and not held:
+                cut["status"] = "salvage stopped: " + (why or "no laser could fire"); return
+            cut["status"] = f"salvaging ({dist / 1000:,.1f} km) · {len(held)}/{len(guns)} lasers" + (" · " + why if why else "")
+            time.sleep(CUT_TICK)
+        cut["status"] = "salvage lasers off"
+    except Exception as e:
+        cut["status"] = f"salvage stopped on error: {e}"
+    finally:
+        for m in held:
+            gp.call("stop_weapon", module_id=m)
+        cut.update(on=False, stop=False)
 
 
 # ---------- Reload guns: fill every Charge Rack with its lens or ammo, and top up its Coolant bay ----------
@@ -2437,11 +2691,15 @@ TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to any
 SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
 REEL_S = 5.0              # a pile that hasn't come closer for this long after a take isn't coming aboard
 REEL_MAX_S = 30.0         # and one still on its way gets this long in all
+SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
+SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
 
 
 def is_pile(o):
     """Loose things take picks up: ore piles, cut debris pieces and salvage. Whole rocks, cans and wrecks are left alone."""
     cat, grp = o.get("category_name"), o.get("group_name")
+    if grp == CUTTABLE or (o.get("type_name") or "").lower().startswith("salvageable"):
+        return False                    # must be cut first: take refuses it, only the pieces come aboard
     if cat in ("Asteroid", "Commodity") and grp not in ("Asteroid", "Cuttable Container Debris", "Rift"):
         return True
     return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
@@ -2462,6 +2720,18 @@ def list_piles(rng):
             break
         skip |= more
     return [o for o in piles if o.get("distance", 1e18) <= rng]
+
+
+def scoop_piles(rng):
+    """list_piles, tried again when the game doesn't answer for a moment."""
+    for n in range(1, SCOOP_READS + 1):
+        try:
+            return list_piles(rng)
+        except RuntimeError as e:
+            if n == SCOOP_READS or job["stop"]:
+                raise
+            jlog(f"scoop: the game didn't answer ({e}), trying again")
+            time.sleep(2)
 
 
 def fly_to_pile(ball, name):
@@ -2492,6 +2762,7 @@ def fly_to_pile(ball, name):
                 end = str(g.get("last_end") or "the flight ended")
                 if end.startswith("pilot took"):
                     job["stop"] = True          # you grabbed the controls: hand the ship back, don't fight for it
+                    return "you took the controls"
                 return end
             time.sleep(2)
         return "stopped"
@@ -2503,7 +2774,16 @@ def scoop(rng):
     """Take every loose pile within rng of where the ship is now, nearest first."""
     job.update(running=True, stop=False)
     n, skipped, tries, sent, misses = 0, {}, {}, {}, 0
+    fails = {}                                     # pile -> flights or takes that failed: one more try each
     end = ""
+
+    def failed(b, name, why):
+        fails[b] = fails.get(b, 0) + 1
+        if fails[b] >= 2:
+            skipped[b] = why; jlog(f"scoop: skipping {name}: {why}")
+        else:
+            jlog(f"scoop: {name}: {why}, trying again")
+            time.sleep(1.5)
     try:
         jlog(f"scoop: looking within {rng/1000:g} km")
         start = gp.call("get_ship_state").get("position")
@@ -2512,7 +2792,7 @@ def scoop(rng):
             me = gp.call("get_ship_state").get("position")
             moved = math.dist(me, start) if me and start else 0
             now = time.time()
-            piles = {str(o["ball_id"]): o for o in list_piles(rng + moved)}
+            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved)}
             if first is None:
                 first = set(piles)
             for b in list(sent):                       # what became of the ones we fired at
@@ -2530,7 +2810,7 @@ def scoop(rng):
                     del sent[b]
                     if tries[b] >= 2:
                         skipped[b] = "didn't come aboard"; misses += 1
-            if misses >= 2:
+            if misses >= SCOOP_MISSES:
                 end = "piles aren't coming aboard (hold full?)"; break
             # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
             todo = [o for b, o in piles.items() if b not in skipped and b not in sent
@@ -2548,9 +2828,9 @@ def scoop(rng):
             if p["distance"] > TAKE_M:
                 why = fly_to_pile(b, name)
                 if job["stop"]:
-                    break
+                    end = why if why != "stopped" else ""; break
                 if why:
-                    skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+                    failed(b, name, why); continue
             r = gp.call("take", ball_id=b)
             if r.get("code"):
                 why = str(r.get("message") or r["code"])
@@ -2559,9 +2839,12 @@ def scoop(rng):
                     end = "not allowed yet: press Pair with game"; break
                 if "docked" in low or r["code"] in ("offline", "not_paired", "game_not_found", "not_in_space"):
                     end = why; break
-                if any(w in low for w in ("full", "notenough", "not enough", "capacity", "no room", "overload")):
-                    end = "hold full"; break
-                skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+                if any(w in low for w in ("full", "notenoughcargo", "notenoughspace", "not enough cargo",
+                                          "not enough space", "not enough room", "capacity", "no room", "overload")):
+                    end = f"hold full ({why})"; break
+                if "cannot be taken" in low or "not_takeable" in low:
+                    skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+                failed(b, name, why); continue     # too far, out of energy...: often fine a moment later
             # to go = everything not aboard yet, the ones on their way in too, so a second try doesn't push it up
             jlog(f"scoop: taking {name} ({n} aboard, {len(todo) + len(sent)} to go)")
             now = time.time()
@@ -2786,7 +3069,8 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/state"):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
-                                                   fire={"on": fire["on"], "status": fire["status"]},
+                                                   fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
+                                                   cut={"on": cut["on"], "status": cut["status"]},
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
@@ -2878,10 +3162,35 @@ class H(BaseHTTPRequestHandler):
             if fire["on"]:
                 fire["stop"] = True
                 return self._send(200, json.dumps({"note": "ceasing fire"}))
+            ball = None
             if not (state.get("targets") or {}).get("active"):
-                return self._send(200, json.dumps({"code": "no_target", "message": "lock a target and Make active first"}))
-            fire.update(on=True, stop=False, status="opening fire")
+                ball, why = fire_ball(req.get("ball_id"))
+                if why:
+                    return self._send(200, json.dumps({"code": "no_target", "message": why}))
+            fire.update(on=True, stop=False, ball=ball, status="opening fire")
             threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "fire_at":
+            ball, why = fire_ball(req.get("ball_id"))
+            if why:
+                return self._send(200, json.dumps({"code": "no_target", "message": why}))
+            fire["ball"] = ball                              # already firing: just swing over to this one
+            if not fire["on"]:
+                fire.update(on=True, stop=False, status="opening fire")
+                threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "salvage":
+            if cut["on"]:
+                cut["stop"] = True
+                return self._send(200, json.dumps({"note": "salvage lasers off"}))
+            if fire["on"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "Fire is using your guns: cease fire first"}))
+            try:
+                ball = cut_target(req.get("ball_id"))
+            except ValueError as e:
+                return self._send(200, json.dumps({"code": "no_target", "message": str(e)}))
+            cut.update(on=True, stop=False, status="salvage lasers on")
+            threading.Thread(target=on_own_client(cut_loop), args=(ball,), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "reload":
             if reload_job["on"]:

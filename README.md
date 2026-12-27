@@ -11,7 +11,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
-- **Fire** keeps every weapon firing at your active target (lock it, Make active, press Fire) until it dies or you press **Cease fire**. Guns are hit-scan, so it aims at the target's centre; beams are held and follow the target. Switching the active target switches the guns.
+- **Fire** keeps every weapon firing at your active target until it dies or you press **Cease fire**. With no active target it fires at the row you selected, no lock needed, and **Fire at this** in the right-click menu picks any row. It won't fire at your own tribe. Lasers and other hit-scan guns aim at the target's center, and beams are held and follow it. Railgun slugs take time to arrive, so it watches how the target moves for a couple of seconds and aims ahead of it. It holds the slugs while something solid is in the way.
 - **Point at** (right-click menu) draws an orange line in space from your ship to the object for 10 seconds, following it if it moves, so you can find it with the camera (no API turns the camera). It needs the game's "Let programs draw debug lines" setting under External Programs, and the `ui` permission (press Pair with game once).
 - The first time the exe runs it puts an **OVERVIEW GHOST** shortcut on your desktop. Delete it if you don't want it; it won't come back.
 - Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
@@ -31,7 +31,8 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
 | Dock (right-click menu) | Docks at a ship or structure with your **Docking Clamp**, or in your own Refuge. It never uses Section ports, so it can't connect Assemblies. Leaps first when it's 20 km or more away, flies to about 50 m in your own view, then lets the game's docking take over (that part always switches to the game's Docking Cam). **Stop** cancels it |
 | Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
-| Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans and wrecks are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
+| Fire salvage lasers (right-click menu) | On a wreck or its Salvageable Debris: holds your Cutting Lasers on the debris until it's cut up, no lock needed. Your other guns stay quiet. Then Scoop picks up the pieces. Pick it again to stop |
+| Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans, wrecks and debris that hasn't been cut yet are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls |
 | Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |
 
 ### GTFO
@@ -128,7 +129,7 @@ To build the exe yourself, install `pyinstaller` as well and run `build.ps1`. Th
 ## Notes
 
 - Orbit at Leap speed is experimental. Small orbits may swing wider than the distance you picked.
-- Settings and a travel log live in `%LOCALAPPDATA%\GhostOverview`.
+- Settings, a travel log and a log of your Railgun shots (`shots.jsonl`) live in `%LOCALAPPDATA%\GhostOverview`. They stay on your PC.
 - A fan project. It is not made by or affiliated with CCP Games. EVE Frontier and Ghost Protocol belong to CCP.
 
 ## Credits

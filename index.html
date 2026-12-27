@@ -362,7 +362,7 @@
       <button class="btn" data-a="lock_target">Lock</button>
       <button class="btn" data-a="unlock_target">Unlock</button>
       <button class="btn" data-a="select_target">Make active</button>
-      <button class="btn fireb" data-a="fire" title="Keep every weapon firing at the active target until it dies, or press again">Fire</button>
+      <button class="btn fireb" data-a="fire" title="Keep every weapon firing at your active target, or at the selected row if you have none (no lock needed), until it dies or you press again">Fire</button>
       <button class="btn" data-a="reload" title="Fill every Charge Rack from your cargo: the lens or ammo your guns are set to, plus propellant and Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
     </div>
     <div class="fg">
@@ -622,6 +622,8 @@ function render(){
   if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
+  const cu = (data && data.cut) || {};
+  if (cu.status && !fireOn && !gt.running && (cu.on || lastCut !== cu.status)) { msg(cu.status, cu.on ? 'run' : ''); lastCut = cu.status; }
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
@@ -632,14 +634,20 @@ function render(){
   });
 }
 
+// what the salvage lasers can be sent to: cuttable debris, or the wreck it lies beside
+const isWreck = o => !o.ghost && (/^(wreck|cuttable container debris)$/i.test(o.group_name||'') || /wreck/i.test(o.name||''));
+const canShoot = o => !!o && !o.ghost && !o.own_tribe;
+const cutOn = () => !!((data && data.cut) || {}).on;
+let lastCut = '';
 let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
 function canDo(a, b){
   if (busy) return false;
   if (a==='stop_travel') return true;
-  if (a==='fire') return ctx.fireOn || !!ctx.active;
+  if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
   if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
+  if (a==='salvage' && cutOn()) return true;
   const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
   if (a==='dscan') return !!o.ghost && o.scan_id!=null;
   if (a==='point_at') return true;
@@ -652,6 +660,8 @@ function canDo(a, b){
     case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
     case 'orbit': return !ctx.jobOn;
     case 'dock': return !ctx.jobOn;
+    case 'salvage': return !ctx.fireOn;
+    case 'fire_at': return canShoot(o);
     case 'shade': return !ctx.jobOn;
     default: return true;
   }
@@ -676,7 +686,8 @@ async function doAct(a, b, distance){
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
     if (r.code) msg(r.message || r.code,'bad');
-    else if (a==='fire') msg(r.note || 'opening fire','bad');
+    else if (a==='fire' || a==='fire_at') msg(r.note || 'opening fire','bad');
+    else if (a==='salvage') { lastCut = ''; msg(r.note || 'salvage lasers on','run'); }
     else if (a==='reload') { lastReload = ''; msg('reloading guns…','run'); }
     else if (a==='point_at') msg('pointing at it: follow the orange line','good');
     else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
@@ -700,9 +711,10 @@ $('rows').addEventListener('contextmenu', e=>{
   const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
-    it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+
+    it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+(canShoot(o) ? it('fire_at','Fire at this (no lock needed)') : '')+
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
+    (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
