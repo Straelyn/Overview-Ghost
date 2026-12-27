@@ -1697,15 +1697,21 @@ def place_save(req):
     return {"note": "saved " + p["name"]}
 
 
+def cast_aim(p, me):
+    """What to cast at: a site of the game's own (p["target"], a stargate), or a hop to just short of the place."""
+    if p.get("target"):
+        return {"target_id": p["target"]}
+    return {"target_id": 0, "distance": math.dist(me, p["pos"]) - CAST_SHORT_M, "x": p["pos"][0], "y": p["pos"][1], "z": p["pos"][2]}
+
+
 def cast_quote(p, me):
-    """The game's own quote for a hop to just short of the place: {ok, why, charge_s, fuel_kg, arrival, settle_s}."""
-    q = gp.call("get_cast_quote", target_id=0, distance=math.dist(me, p["pos"]) - CAST_SHORT_M,
-                x=p["pos"][0], y=p["pos"][1], z=p["pos"][2])
+    """The game's own quote for the cast: {ok, why, charge_s, fuel_kg, fuel_held_kg, arrival, settle_s}."""
+    q = gp.call("get_cast_quote", **cast_aim(p, me))
     if q.get("code"):
         return {"ok": False, "why": plain_error(q).get("message") or str(q["code"]), "settle_s": 0}
     settle, ok = q.get("settle_left_s") or 0, bool(q.get("castable"))
     return {"ok": ok, "why": "" if ok else str(q.get("why_not") or "the game won't cast there"), "settle_s": settle,
-            "charge_s": q.get("charge_s"), "transit_s": q.get("transit_s"), "fuel_kg": q.get("fuel_kg"), "arrival": q.get("arrival")}
+            "charge_s": q.get("charge_s"), "transit_s": q.get("transit_s"), "fuel_kg": q.get("fuel_kg"), "fuel_held_kg": q.get("fuel_held_kg"), "arrival": q.get("arrival")}
 
 
 def cast_to(p):
@@ -1728,7 +1734,7 @@ def cast_to(p):
     d0 = math.dist(me, p["pos"])
     committed = done = False
     try:
-        r = gp.call("cast_plot", target_id=0, distance=d0 - CAST_SHORT_M, x=p["pos"][0], y=p["pos"][1], z=p["pos"][2])
+        r = gp.call("cast_plot", **cast_aim(p, me))
         if r.get("code"):
             return plain_error(r).get("message") or str(r["code"])
         jlog(f"cast: turning onto {p['name']}")
@@ -1776,6 +1782,85 @@ def cast_to(p):
     finally:
         if not done:                         # never leave a plot or a charge behind
             gp.call("cast_abort")
+
+
+# ---------- cast to a stargate ----------
+# The game casts to the gate as a site and picks the landing spot beside it. A hop at the gate's own position would
+# end inside its hull (18 km from centre to surface), and the game says such a cast is sure to break.
+SUN_NEVER_M = 5e9         # a cast that breaks near a star can strand the ship: too hot (800 K) to cast out again
+HULL_CLEAR_M = 5000       # casts made right beside a big hull have failed and still burned the fuel
+LIGHT_S = 299792458.0
+
+
+def gate_place(ball):
+    """The stargate of an overview row as something cast_to can take, or why not."""
+    o = next((x for x in state.get("objects") or [] if str(x.get("ball_id")) == str(ball) and not x.get("ghost")), None)
+    if not o:
+        raise ValueError("it isn't on the overview any more")
+    if o.get("group_name") != "Stargate" or not o.get("item_id"):
+        raise ValueError("that isn't a stargate")
+    me = gp.call("get_ship_state").get("position")
+    d = gp.call("get_direction", ball_id=str(ball))
+    if not me or "direction" not in d:
+        raise ValueError("can't see it right now: try again")
+    if d["distance"] < CAST_MIN_M:
+        raise ValueError(f"only {d['distance'] / 1000:,.0f} km away: use Leap to instead")
+    cd = d.get("centre_distance") or d["distance"]
+    return {"name": o.get("name") or "the stargate", "ball": str(ball), "target": o["item_id"],
+            "pos": [me[i] + d["direction"][i] * cd for i in range(3)]}, me
+
+
+def sun_gap(me, to, sun):
+    """(closest the straight line gets to the sun, True when that is on the way and not at one of its ends)."""
+    seg = [to[i] - me[i] for i in range(3)]
+    k = sum((sun[i] - me[i]) * seg[i] for i in range(3)) / (sum(c * c for c in seg) or 1)
+    near = math.dist(sun, [me[i] + max(0.0, min(1.0, k)) * seg[i] for i in range(3)])
+    return near, 0 < k < 1 and near < 0.9 * min(math.dist(sun, me), math.dist(sun, to))
+
+
+def gate_check(p, me):
+    """The quote plus what could go wrong on this line: {.., risks: [text]}; not ok when it must not be flown."""
+    q = dict(cast_quote(p, me), risks=[])
+    sun = sun_pos((gp.call("get_ship_state")).get("solar_system_id"))
+    if sun:
+        near, passing = sun_gap(me, p["pos"], sun)
+        if passing and near < SUN_NEVER_M:
+            return dict(q, ok=False, settle_s=0, why=f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
+        if passing:
+            q["risks"].append(f"passes {near / LIGHT_S:,.0f} light-seconds from the sun")
+    if q.get("arrival") is not None and q["arrival"] < 0.995:
+        q["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
+    hull = next((o for o in sorted(state.get("objects") or [], key=lambda o: o.get("distance") or 0)
+                 if not o.get("ghost") and not o.get("player") and (o.get("collide") or o.get("group_name") == "Stargate")
+                 and (o.get("radius") or 1000) >= 100 and (o.get("distance") or 1e18) < HULL_CLEAR_M), None)
+    if hull:
+        q["risks"].append(f"{hull.get('name') or hull.get('type_name') or 'a hull'} is only {hull['distance'] / 1000:.1f} km away: get 5 km clear")
+    return q
+
+
+def cast_gate(ball, accepted):
+    """Cast to the stargate. accepted: the risks shown on the button when you pressed it the second time."""
+    try:
+        p, me = gate_place(ball)
+        q = gate_check(p, me)
+        if not q["ok"] and not q["settle_s"]:
+            return jlog(f"can't cast to {p['name']}: {q['why']}")
+        if len(q["risks"]) > accepted:
+            return jlog(f"not casting to {p['name']}, something changed: {'; '.join(q['risks'])}")
+        why = cast_to(p)
+        if job["stop"]:
+            return
+        if why:
+            return jlog(f"can't cast to {p['name']}: {why}")
+        d = gp.call("get_direction", ball_id=p["ball"]).get("distance")
+        jlog(f"landed {d / 1000:,.0f} km from {p['name']}" + (": Leap to takes you in" if d < GOTO_MAX_M else ", well short of it: check the game")
+             if d is not None else f"landed: check where {p['name']} is")
+    except Exception as e:
+        jlog(f"cast stopped: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
 
 
 # ---------- GTFO: an emergency cast to open space ----------
@@ -3247,6 +3332,17 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "gone", "message": "it isn't on the overview any more"}))
             refuge = "refuge" in f"{o.get('group_name')} {o.get('type_name')}".lower()
             threading.Thread(target=on_own_client(dock_at), args=(ball, o.get("name") or o.get("type_name") or "it", refuge), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "gate_quote":
+            try:
+                return self._send(200, json.dumps({"quote": gate_check(*gate_place(req.get("ball_id")))}))
+            except ValueError as e:
+                return self._send(200, json.dumps({"code": "no_cast", "message": str(e)}))
+        if cmd == "gate_cast":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            job.update(running=True, stop=False, status="cast: checking")
+            threading.Thread(target=on_own_client(cast_gate), args=(str(req.get("ball_id")), int(req.get("risks") or 0)), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "damage_clear":
             return self._send(200, json.dumps(damage.clear(client["name"])))

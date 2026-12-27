@@ -383,6 +383,7 @@
       <button class="btn" data-a="approach">Approach</button>
       <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
       <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
+      <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
@@ -645,6 +646,9 @@ function render(){
   const cu = (data && data.cut) || {};
   if (cu.status && !fireOn && !gt.running && (cu.on || lastCut !== cu.status)) { msg(cu.status, cu.on ? 'run' : ''); lastCut = cu.status; }
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
+  $('castb').hidden = !isGate(sel);
+  if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
+  $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
     bt.dataset.t ??= bt.title;      // the tooltip written in the page
@@ -657,6 +661,7 @@ function render(){
 // what the salvage lasers can be sent to: cuttable debris, or the wreck it lies beside
 const isWreck = o => !o.ghost && (/^(wreck|cuttable container debris)$/i.test(o.group_name||'') || /wreck/i.test(o.name||''));
 const canShoot = o => !!o && !o.ghost && !o.own_tribe;
+const isGate = o => !!o && !o.ghost && o.group_name==='Stargate';
 const cutOn = () => !!((data && data.cut) || {}).on;
 let lastCut = '';
 let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
@@ -679,6 +684,7 @@ function canDo(a, b){
     case 'select_target': return isL && ctx.active!==b;
     case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
     case 'orbit': return !ctx.jobOn;
+    case 'cast_gate': return !ctx.jobOn && isGate(o) && o.distance>=1e6;
     case 'dock': return !ctx.jobOn;
     case 'salvage': return !ctx.fireOn;
     case 'fire_at': return canShoot(o);
@@ -687,12 +693,30 @@ function canDo(a, b){
   }
 }
 
+// ---------- cast to a stargate: the first press shows the game's quote, the second goes ----------
+let castAsk = null;       // {b, text, risks, until}
+async function castGate(b){
+  if (castAsk && castAsk.b===b && Date.now()<castAsk.until){
+    const risks = castAsk.risks; castAsk = null;
+    const r = await placeCmd('gate_cast', {ball_id:b, risks}); if (!r.code) msg('casting…','run'); render(); return; }
+  selected = b; castAsk = null; render(); msg('asking the game for a cast quote…','');
+  const r = await placeCmd('gate_quote', {ball_id:b}); if (r.code) return;
+  const q = r.quote;
+  if (!q.ok && !(q.settle_s>0)){ msg("can't cast: "+q.why, 'bad'); return; }
+  castAsk = {b, risks:q.risks.length, until:Date.now()+(q.risks.length ? 12000 : 8000), text:q.risks.length ? 'Cast anyway?' : 'Confirm cast'};
+  const cost = [q.settle_s>0 && `${nf0.format(q.settle_s)} s until the Emitters are ready`, q.charge_s!=null && `${nf0.format(q.charge_s)} s charge`,
+    q.fuel_kg!=null && `${nf0.format(q.fuel_kg)}${q.fuel_held_kg!=null ? ' of '+nf0.format(q.fuel_held_kg) : ''} kg fuel`].filter(Boolean).join(', ');
+  render();
+  msg(q.risks.length ? `careful: ${q.risks.join('; ')} · ${cost}` : `${cost}: press again to cast`, q.risks.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent;
+}
+
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
 document.querySelector('.foot').addEventListener('click', async e=>{
   const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a;
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
+  if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
   doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
@@ -735,7 +759,7 @@ $('rows').addEventListener('contextmenu', e=>{
     it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
-    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
@@ -756,6 +780,7 @@ menu.addEventListener('click', e=>{
     if (o && k==='tadd' && o.tribe) kosCmd('hostile_add', {name:'tribe: '+o.tribe});
     if (o && k==='tdel' && o.tribe){ (async()=>{ for (const n of [o.tribe, o.tribe_ticker].filter(Boolean)) await kosCmd('hostile_remove', {name:'tribe: '+n}); })(); }
     return; }
+  if (m.dataset.a==='cast_gate'){ closeMenu(); castGate(menu.dataset.b); return; }
   closeMenu(); doAct(m.dataset.a, menu.dataset.b, m.dataset.d!=null ? +m.dataset.d : undefined);
 });
 document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });

@@ -30,6 +30,7 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
+| Cast to gate | Select a stargate 1,000 km or more away (or right-click it). The first press shows the game's charge time and fuel, the second one casts. You land beside the gate, and **Leap to** takes you the rest of the way. It warns you when the way there runs past the sun or a big hull is right next to you, and refuses a path within 17 light-seconds of the sun. **Stop** cancels it while it's still charging |
 | Dock (right-click menu) | Docks at a ship or structure with your **Docking Clamp**, or in your own Refuge. It never uses Section ports, so it can't connect Assemblies. Leaps first when it's 20 km or more away, flies to about 50 m in your own view, then lets the game's docking take over (that part always switches to the game's Docking Cam). **Stop** cancels it |
 | Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
 | Fire salvage lasers (right-click menu) | On a wreck or its Salvageable Debris: holds your Cutting Lasers on the debris until it's cut up, no lock needed. Your other guns stay quiet. Then Scoop picks up the pieces. Pick it again to stop |
@@ -96,7 +97,7 @@ It pairs as the program `ghost-overview` and asks for these permissions:
 | Permission | Used for |
 |---|---|
 | observe | Reading the grid, your targets and your ship |
-| nav | Approach, Orbit, Stop, casting to a saved place, flying the last stretch, adding a system to your route |
+| nav | Approach, Orbit, Stop, casting to a saved place or a stargate, flying the last stretch, adding a system to your route |
 | combat | Lock, Unlock, Make active, Fire |
 | ship | Turning the Leap module on and off, d-scans, Reload guns |
 | ui | Point at: drawing the line in space |
