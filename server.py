@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
 import places as pl
 import rocks as rk
+import damage as dm
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -200,6 +201,29 @@ def switch_client(pid, save=True):
 def pid_args():
     return ["--pid", str(client["pid"])] if client["pid"] else []
 
+
+# ---------- grid visits: the alarm sounds once per pilot and visit ----------
+VISIT_M = 1000000         # this far from where the visit began is another grid (casts start at this distance too)
+visits = {}               # client pid -> {n, sys, pos, away}
+
+
+def grid_visit(ship):
+    """Number of the current stay on a grid. It goes up when you come back into space, change system or end up far
+    away. A read that failed says nothing, so it changes nothing."""
+    v = visits.setdefault(client["pid"], {"n": 1, "sys": None, "pos": None, "away": False})
+    if ship.get("in_space") is False:
+        v["away"] = True
+    pos, sysid = ship.get("position"), ship.get("solar_system_id")
+    if ship.get("in_space") and pos and sysid:
+        if v["pos"] and (v["away"] or sysid != v["sys"] or math.dist(pos, v["pos"]) > VISIT_M):
+            v["n"] += 1; v["pos"] = None
+        v["away"] = False
+        if not v["pos"]:
+            v.update(pos=pos, sys=sysid)
+    return v["n"]
+
+
+damage = dm.Damage(clear_file=os.path.join(DATA, "damage-cleared.json"))
 
 sys_names = {}            # solar_system_id -> name (list_landmarks gives it; once per system)
 
@@ -1015,6 +1039,7 @@ def poll():
         ship = gp.call("get_ship_state")
         if ship.get("solar_system_id"):
             ship["solar_system_name"] = system_name(ship["solar_system_id"])
+        visit = grid_visit(ship)
         if ship.get("in_space"):
             ov = gp.call("list_overview", limit=500, ships_first=True)
             tg = gp.call("list_targets")
@@ -1048,7 +1073,7 @@ def poll():
             err = ov.get("code") if "objects" not in ov else None
             state.update(need_pair=False)
             state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
-                         objects=objs, kos=kos, total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
+                         objects=objs, kos=kos, visit=[now_on, visit], total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
         else:
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
@@ -3074,7 +3099,7 @@ class H(BaseHTTPRequestHandler):
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds())))
+                                                   places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds(), damage=damage.view(client["name"]))))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -3223,6 +3248,8 @@ class H(BaseHTTPRequestHandler):
             refuge = "refuge" in f"{o.get('group_name')} {o.get('type_name')}".lower()
             threading.Thread(target=on_own_client(dock_at), args=(ball, o.get("name") or o.get("type_name") or "it", refuge), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd == "damage_clear":
+            return self._send(200, json.dumps(damage.clear(client["name"])))
         if cmd == "scoop":
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))

@@ -17,6 +17,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
 - Player ships stay listed after a d-scan resolves them. When one drops back to a signature blob, its row stays, tagged **on sig**, on the matching blob, or **last seen** with its last known distance. It stays up to 10 minutes after it was last placed. Right-click a signature to d-scan it with a 5° cone.
 - Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
+- **Damage out** and **Damage in**, two lists under the buttons: every hit you land and take, newest first, with the weapon or how hard it hit, and that enemy's running total on the right. Hits that smash or wreck you are marked red. The totals run from when you logged in, or from the last **Clear**. It reads the game's own combat log in `Documents\Frontier\logs\Gamelogs`, which names enemies but doesn't number them, so enemies with the same name share one total. **Hide** folds the lists away.
 - Range buttons, a text filter, and columns you sort by clicking their headers.
 
 ## What it can do
@@ -67,7 +68,7 @@ Your tribe needs the Discord bot for this: see [discord-sync](discord-sync/READM
 
 ### Known hostiles
 
-Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. **Ack** stops the blinking until someone new shows up, and a pilot who leaves and comes back sets it off again. The **Hostiles** tab lists only them.
+Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. The alarm goes off once per pilot: someone who leaves and comes back doesn't set it off again. It starts over when you come back to a grid yourself: after docking, changing system or moving more than 1,000 km. **Ack** stops the blinking until someone new shows up. The **Hostiles** tab lists only them.
 
 **Alarm sounds:** one sound when a hostile comes on grid, another when 2 or more are on grid at once. Both come built in. To use your own, open **Hostile list**, press **Choose…** next to Arrival or 2+ on grid and pick an .mp3, .m4a, .wav or .ogg (up to 5 MB). **Default** goes back to the built-in one, **Test** plays it, and the alarm volume sets how loud (25-100%). Your files are kept in `%LOCALAPPDATA%\GhostOverview` as `alarm-arrival.*` / `alarm-swarm.*`.
 

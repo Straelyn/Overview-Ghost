@@ -278,6 +278,20 @@
     .foot .fg{order:2} .foot .fline,.foot .fline+.fg,.foot .fg.end{order:1}   /* Stop and GTFO share the first button row */
     .objs td.nm{max-width:240px} .gtb{padding:3px 7px}
   }
+  /* damage lists under the buttons */
+  .dmg{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;height:132px;max-height:32vh;border-top:1px solid #5ad8d333;background:#030506b0}
+  .dmg.shut{height:auto}
+  .dmg>div{display:flex;flex-direction:column;min-width:0;min-height:0} .dmg>div+div{border-left:1px solid var(--line2)}
+  .dh{display:flex;align-items:center;gap:8px;min-height:22px;padding:1px 6px;font:600 12px/1.2 var(--display);letter-spacing:.03em;color:var(--silver);white-space:nowrap}
+  .dh b{font:600 12px/1 var(--data);letter-spacing:0} .dh .sp{flex:1} .dh .btn{padding:0 6px;font-size:11.5px}
+  .dout .dh b,.dout .dn{color:#5fe3ff} .din .dh b,.din .dn{color:#ff7a70}
+  .dl{flex:1;min-height:0;overflow-y:auto;padding:0 6px 7px} .dmg.shut .dl{display:none}
+  .dr{display:grid;grid-template-columns:auto 5ch minmax(0,1fr) auto;gap:8px;line-height:1.45;font-variant-numeric:tabular-nums}
+  .dr>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .dt,.dw{color:var(--dim)} .dn,.ds{text-align:right}
+  .dn{font-weight:600} .ds{color:var(--amber-pale)} .dn.weak{opacity:.6} .dn.hard{color:#fff!important;background:#e0443a80}
+  .de{color:var(--dim)}
+  @media (max-width:640px){ .dr{grid-template-columns:5ch minmax(0,1fr) auto;gap:6px} .dt{display:none} .dh{gap:5px} }
+  @media (max-height:420px){ .dmg{height:78px} } @media (max-height:290px){ .dmg{display:none} }   /* small window: the overview comes first */
   @media (max-width:480px){ .title{gap:5px} .title b{font-size:13px;letter-spacing:.02em} .title .ovonly{margin-left:0!important} .title .thrub,.title .seg button{padding:2px 3px} }
 </style>
 </head>
@@ -380,6 +394,11 @@
       <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
       <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
     </div>
+  </div>
+  <div class="dmg" id="dmg">
+    <div class="dout"><div class="dh">Damage out <b id="dosum">0</b></div><div class="dl" id="dol"></div></div>
+    <div class="din"><div class="dh">Damage in <b id="disum">0</b><span class="sp"></span>
+      <button class="btn" id="dclr" title="Empty both lists and start the totals from zero">Clear</button><button class="btn" id="dtog"></button></div><div class="dl" id="dil"></div></div>
   </div>
   <div class="ovonly"><i class="edge n" data-edge="n"></i><i class="edge s" data-edge="s"></i><i class="edge w" data-edge="w"></i><i class="edge e" data-edge="e"></i>
     <i class="edge nw" data-edge="nw"></i><i class="edge ne" data-edge="ne"></i><i class="edge sw" data-edge="sw"></i></div>
@@ -596,7 +615,8 @@ function render(){
     (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
     esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
 
-  kosAlarm((data && data.ok && data.kos) || [], (data && data.hostiles) || []);
+  kosAlarm(data && data.ok ? data.kos || [] : null, (data && data.hostiles) || []);
+  drawDamage();
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
   if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
   drawChars();
@@ -862,7 +882,12 @@ for (const [i,b] of [['pname','psave'],['pnote','psave'],['pcode','padd'],['purl
 
 // ---------- known hostiles: alarm bar, sound, list editor ----------
 ui.kosSound ??= true;
-let kosSeen = new Set(), kosAcked = new Set(), kosCount = 0, playing = null;
+let kosNow = new Set(), kosCount = 0, playing = null;
+const kosBy = {};         // character -> this grid visit: who the alarm already sounded for, who is acknowledged, when each was last seen
+const kosVisit = () => { const [id, n] = (data && data.visit) || ['', 0];
+  if (!kosBy[id] || kosBy[id].n !== n) kosBy[id] = {n, rung:new Set(), acked:new Set(), last:{}};
+  return kosBy[id]; };
+const KOS_LEFT_MS = 10000;   // gone this long = left the grid: back again, they show without blinking
 const SWARM = 2;   // this many hostiles on grid at once (2 or more) plays the swarm sound instead
 // Your own sound files (alarm-arrival.*, alarm-swarm.* next to the hostile list); a beep when there are none
 function alarm(kind){
@@ -912,18 +937,40 @@ function beep(n){
 function kosAlarm(list, names){
   const nt = names.filter(n=>/^tribe:/i.test(n)).length;
   $('kosn').textContent = nt ? `${names.length-nt} · ${nt} tribe${nt===1?'':'s'}` : names.length;
-  const now = new Set(list.map(k=>k.name.toLowerCase()));
-  const fresh = [...now].filter(n=>!kosSeen.has(n));
-  if (fresh.length){ fresh.forEach(n=>kosAcked.delete(n));
-    if (ui.kosSound) alarm(now.size >= SWARM && kosCount < SWARM ? 'swarm' : 'arrival'); }
-  kosSeen = now; kosCount = now.size;
-  for (const n of [...kosAcked]) if (!now.has(n)) kosAcked.delete(n);   // gone again: a return alarms anew
   const bar = $('kosbar');
+  if (!list){ bar.hidden = true; return; }      // docked or a failed read: nobody left because of that
+  // one alarm per pilot until you come back to a grid yourself: leaving and returning doesn't set it off again
+  const v = kosVisit(), t = Date.now(), now = new Set(list.map(k=>k.name.toLowerCase()));
+  const fresh = [...now].filter(n=>!v.rung.has(n));
+  for (const n of now){ if (v.last[n] && t - v.last[n] > KOS_LEFT_MS) v.acked.add(n); v.last[n] = t; v.rung.add(n); }
+  if (fresh.length && ui.kosSound) alarm(now.size >= SWARM && kosCount < SWARM ? 'swarm' : 'arrival');
+  kosNow = now; kosCount = now.size;
   bar.hidden = !list.length;
-  bar.classList.toggle('ack', list.length>0 && [...now].every(n=>kosAcked.has(n)));
+  bar.classList.toggle('ack', list.length>0 && [...now].every(n=>v.acked.has(n)));
   $('koswho').textContent = list.slice().sort((a,b)=>(a.distance??1e18)-(b.distance??1e18))
     .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${k.why==='tribe'?'tribe '+(k.ticker||'')+', ':''}${dist(k.distance)})`).join(' · ');
 }
+// ---------- damage lists, from the game's combat log ----------
+ui.dmg ??= true;
+let dmgKey = '';
+const WEAK = /^(grazes|glances off)$/i, HARD = /^(smashes|wrecks)$/i;
+function drawDamage(){
+  const d = (data && data.damage) || {}, key = d.id + '|' + d.log + '|' + ui.dmg;
+  if (key === dmgKey) return;          // unchanged: leave the lists alone, so scrolling and selecting work
+  dmgKey = key;
+  $('dmg').classList.toggle('shut', !ui.dmg);
+  $('dtog').textContent = ui.dmg ? 'Hide' : 'Show';
+  for (const [k, box, sum, none] of [['out','dol','dosum','No hits yet.'],['in','dil','disum','Not hit yet.']]){
+    $(sum).textContent = nf0.format((d.sum||{})[k]||0);
+    $(box).innerHTML = (d[k]||[]).map(h=>{ const q = h.how[h.how.length-1]||'', what = h.how.filter(x=>x.toLowerCase()!=='hits').join(', ');
+      return `<div class="dr" title="${esc(h.t)} · ${nf0.format(h.n)} ${k==='out'?'to':'from'} ${esc(h.name)} · ${esc(h.how.join(', '))} · ${nf0.format(h.sum)} in total"><span class="dt">${esc(h.t)}</span>`+
+        `<span class="dn${k==='in'&&WEAK.test(q)?' weak':k==='in'&&HARD.test(q)?' hard':''}">${nf0.format(h.n)}</span>`+
+        `<span>${h.tag?`<span class="tk">[${esc(h.tag)}]</span>`:''}${esc(h.name)} <span class="dw">${esc(what)}</span></span><span class="ds">${nf0.format(h.sum)}</span></div>`; }).join('')
+      || `<div class="de">${d.log ? none : 'No combat log found for this character.'}</div>`;
+  }
+}
+$('dtog').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
+$('dclr').onclick = async () => { await placeCmd('damage_clear', {}); tick(); };
 // ---------- several game clients: a button per logged-in character ----------
 let charsKey = '';
 function drawChars(){
@@ -950,7 +997,7 @@ $('chars').onclick = async e => {
   }catch(err){ msg('server not reachable','bad'); }
   tick();
 };
-$('kosack').onclick = () => { kosSeen.forEach(n=>kosAcked.add(n)); render(); };
+$('kosack').onclick = () => { const v = kosVisit(); kosNow.forEach(n=>v.acked.add(n)); render(); };
 $('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true; drawOwn();
   if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
     $('kedit').value = all.filter(n=>!isT(n)).join('\n');
