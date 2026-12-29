@@ -391,7 +391,7 @@
       <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
     </div>
     <div class="fg end">
-      <button class="btn stopb" data-a="stop_travel">Stop</button>
+      <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage lasers and flight">Stop</button>
       <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
       <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
     </div>
@@ -674,8 +674,9 @@ let lastCut = '';
 let lastEnd = null, endHold = 0;      // Scoop's last result: keeps the message line a while, so Fire or the salvage lasers can't write over it
 let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
 function canDo(a, b){
+  // the ways out never wait for another command to finish
+  if (a==='stop_travel' || (a==='fire' && ctx.fireOn) || (a==='salvage' && cutOn())) return true;
   if (busy) return false;
-  if (a==='stop_travel') return true;
   if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
@@ -720,9 +721,24 @@ async function castGate(b){
 
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
+// Stop and Cease fire: sent on the press itself, whatever else is under way, and never as a toggle
+async function halt(cmd){
+  endHold = 0; msg(cmd==='cease' ? 'ceasing fire…' : 'stopping…','bad');
+  try{ const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd, for:data && data.client})})).json();
+    if (r.code) msg(r.message || r.code,'bad'); else msg(cmd==='cease' ? 'ceased fire' : 'stopped','good'); }
+  catch(err){ msg('server not reachable','bad'); }
+}
+let ceasedAt = 0;
+const wayOut = a => a==='stop_travel' ? 'stop_travel' : (a==='fire' && ctx.fireOn) || (a==='salvage' && cutOn()) ? 'cease' : null;
+document.querySelector('.foot').addEventListener('pointerdown', e=>{
+  const bt = e.target.closest('.btn'), w = bt && e.button===0 && wayOut(bt.dataset.a);
+  if (w){ if (w==='cease') ceasedAt = Date.now(); halt(w); }
+});
 document.querySelector('.foot').addEventListener('click', async e=>{
   const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop'].includes(bt.dataset.a))) return;
-  const a = bt.dataset.a;
+  const a = bt.dataset.a, w = wayOut(a);
+  if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
+  if (a==='fire' && Date.now()-ceasedAt < 1500){ ceasedAt = Date.now(); return; }      // clicking Cease fire over and over must not open fire again
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
@@ -780,6 +796,7 @@ $('rows').addEventListener('contextmenu', e=>{
 });
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
+  const w = m.dataset.a && wayOut(m.dataset.a); if (w){ closeMenu(); halt(w); return; }
   if (m.dataset.k==='rock'){ const b = menu.dataset.b; closeMenu(); ui.tab = TABS.findIndex(t=>t[0]==='Mining'); ui.tabName = 'Mining'; save(); render(); rockPost(b); return; }
   if (m.dataset.k==='spot'){ closeMenu(); placeCmd('place_save', {ball_id:menu.dataset.b}); return; }
   if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
