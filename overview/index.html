@@ -644,7 +644,13 @@ function render(){
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
   const cu = (data && data.cut) || {};
-  if (cu.status && !fireOn && !gt.running && (cu.on || lastCut !== cu.status)) { msg(cu.status, cu.on ? 'run' : ''); lastCut = cu.status; }
+  if (cu.status && !fireOn && !gt.running && (cu.on || lastCut !== cu.status)) { msg((jobOn && cu.on && job.status ? job.status+' · ' : '')+cu.status, cu.on ? 'run' : ''); lastCut = cu.status; }
+  const je = job.end;
+  if (data && data.job){
+    if (lastEnd !== null && je && je.id !== lastEnd) endHold = je.id*1000 + 20000;
+    lastEnd = je ? je.id : 0;
+  }
+  if (je && !jobOn && !gt.running && Date.now() < endHold) msg(je.text, je.bad ? 'bad' : 'good');
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
   $('castb').hidden = !isGate(sel);
   if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
@@ -653,6 +659,7 @@ function render(){
     const a = bt.dataset.a;
     bt.dataset.t ??= bt.title;      // the tooltip written in the page
     bt.title = denied[a] ? 'Not allowed yet: press Pair with game and click Allow in the game' : bt.dataset.t;
+    if (a==='scoop' && je && !denied[a]) bt.title += `\n\nLast time (${je.at}): ${je.text}`;
     bt.classList.toggle('nope', !!denied[a]);
     bt.disabled = !canDo(a, selected);
   });
@@ -664,6 +671,7 @@ const canShoot = o => !!o && !o.ghost && !o.own_tribe;
 const isGate = o => !!o && !o.ghost && o.group_name==='Stargate';
 const cutOn = () => !!((data && data.cut) || {}).on;
 let lastCut = '';
+let lastEnd = null, endHold = 0;      // Scoop's last result: keeps the message line a while, so Fire or the salvage lasers can't write over it
 let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
 function canDo(a, b){
   if (busy) return false;
@@ -726,6 +734,7 @@ async function doAct(a, b, distance){
   if (a==='shade'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || !o.collide || o.player) body.ball_id = null; }
   if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
   if (distance!=null) body.distance = distance;
+  endHold = 0;
   busy = true; render(); msg(a.replace('_',' ')+'…','');
   try{
     const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
@@ -1090,7 +1099,7 @@ async function kosCmd(cmd, extra){
 document.querySelectorAll('.ksnd button').forEach(b=>b.addEventListener('mousedown', e=>e.stopPropagation()));
 for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kvol','ktest1','ktest2']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
 
-function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
+function msg(t,c){ const m=$('msg'); m.textContent=t; m.title=t; m.className='msg '+c; }
 
 async function tick(){
   try{ data = await (await fetch('/state')).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }

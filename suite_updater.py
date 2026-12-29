@@ -12,7 +12,7 @@ import hashlib, json, os, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from version import VERSION
 
-REPO = "Straelyn/Ghost-Suite"
+REPO = "Straelyn/Overview-Ghost"
 API = os.environ.get("GHOST_UPDATE_API") or f"https://api.github.com/repos/{REPO}/releases/latest"
 ALLOWED = ("https://github.com/", "https://objects.githubusercontent.com/", "https://release-assets.githubusercontent.com/")
 UA = {"User-Agent": "GhostSuite-updater", "Accept": "application/vnd.github+json"}

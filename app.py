@@ -18,7 +18,8 @@ def tell(text):
 suite_updater.cleanup()
 if "--updated" in sys.argv:
     for _ in range(60):           # the old version is closing: wait for it to let go of the ports
-        if not (loader.listening(loader.OV_PORT) or loader.listening(loader.CR_PORT)):
+        # 8765: the separate overview (up to 1.6.20) updates itself into this app
+        if not any(map(loader.listening, (loader.OV_PORT, loader.CR_PORT, 8765))):
             break
         time.sleep(0.25)
 if loader.listening(loader.OV_PORT):              # already running: bring that one up instead

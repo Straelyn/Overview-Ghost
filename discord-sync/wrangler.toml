@@ -1,0 +1,9 @@
+name = "ghost-enemies"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Make the store once:  npx wrangler kv namespace create ENEMIES
+# then paste the id it prints here.
+[[kv_namespaces]]
+binding = "ENEMIES"
+id = "PASTE_THE_KV_ID_HERE"

@@ -1,0 +1,109 @@
+# OVERVIEW//GHOST
+
+An EVE Online–style **overview** for **EVE Frontier**, shown as a small always-on-top window over the game.
+
+EVE Frontier has no overview. This app reads what your ship can see through **Ghost Protocol**, CCP's official API for outside programs, which ships with the game. It does not read game memory, inject input or touch network traffic. Everything it does goes through Ghost Protocol, and only after you click **Allow** in the game.
+
+## What it shows
+
+- Everything your HUD labels around you, nearest first: distance, name (for player ships, the pilot's name; an empty ship shows its owner), type, group, how fast it's closing or opening, and its bearing.
+- Tabs: **Places** (your saved spots), **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
+- **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
+- Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
+- Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
+- **Fire** keeps every weapon firing at your active target until it dies or you press **Cease fire**. With no active target it fires at the row you selected, no lock needed, and **Fire at this** in the right-click menu picks any row. It won't fire at your own tribe. Lasers and other hit-scan guns aim at the target's center, and beams are held and follow it. Railgun slugs take time to arrive, so it watches how the target moves for a couple of seconds and aims ahead of it. It holds the slugs while something solid is in the way.
+- **Point at** (right-click menu) draws an orange line in space from your ship to the object for 10 seconds, following it if it moves, so you can find it with the camera (no API turns the camera). It needs the game's "Let programs draw debug lines" setting under External Programs, and the `ui` permission (press Pair with game once).
+- The first time the exe runs it puts a **GHOST SUITE** shortcut on your desktop. Delete it if you don't want it; it won't come back.
+- Invisible scenery (unnamed set dressing, Dungeon Decor) is hidden from every tab.
+- Player ships stay listed after a d-scan resolves them. When one drops back to a signature blob, its row stays, tagged **on sig**, on the matching blob, or **last seen** with its last known distance. It stays up to 10 minutes after it was last placed. Right-click a signature to d-scan it with a 5° cone.
+- Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
+- **Damage out** and **Damage in**, two lists under the buttons: every hit you land and take, newest first, with the weapon or how hard it hit, and that enemy's running total on the right. Hits that smash or wreck you are marked red. The totals run from when you logged in, or from the last **Clear**. It reads the game's own combat log in `Documents\Frontier\logs\Gamelogs`, which names enemies but doesn't number them, so enemies with the same name share one total. **Hide** folds the lists away.
+- Range buttons, a text filter, and columns you sort by clicking their headers.
+
+## What it can do
+
+Select a row and use the buttons along the bottom, or **right-click** a row to open a menu with every option for it:
+
+| Action | What it does |
+|---|---|
+| Lock / Unlock / Make active | The same as the game's targeting |
+| Approach | The game's Approach. NPCs and other pilots can't be Approached, so the app steers there by hand instead |
+| Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
+| Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
+| Cast to gate | Select a stargate 1,000 km or more away (or right-click it). The first press shows the game's charge time and fuel, the second one casts. You land beside the gate, and **Leap to** takes you the rest of the way. It warns you when the way there runs past the sun or a big hull is right next to you, and refuses a path within 17 light-seconds of the sun. **Stop** cancels it while it's still charging |
+| Dock (right-click menu) | Docks at a ship or structure with your **Docking Clamp**, or in your own Refuge. It never uses Section ports, so it can't connect Assemblies. Leaps first when it's 20 km or more away, flies to about 50 m in your own view, then lets the game's docking take over (that part always switches to the game's Docking Cam). **Stop** cancels it |
+| Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
+| Fire salvage lasers (right-click menu) | On a wreck or its Salvageable Debris: holds your Cutting Lasers on the debris until it's cut up, no lock needed. Your other guns stay quiet. Then Scoop picks up the pieces. Pick it again to stop |
+| Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans, wrecks and debris that hasn't been cut yet are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls, and says which it was. Hover the button to read how the last run ended |
+| Stop | Ends a Leap, an Orbit or a Scoop and stops the ship |
+
+### GTFO
+
+The red **GTFO** button at the bottom is an emergency cast to open space. It drops whatever the app was doing, then casts straight ahead, so there's no turn to wait for. It goes 100,000 km, or 50,000 or 30,000 if your ship can't manage that. The hop is short on purpose, because longer ones take longer to charge. The countdown shows next to it. After the charge the game forms the Aperture, which can take longer than the charge itself: expect 25 to 40 seconds in all on a large ship. Pressing the button again cancels, but only during the charge. If your Emitters are still settling from the last cast, it waits for them first. It needs a Cast Vector Controller and Emitters online, and does nothing while you're docked.
+
+Tick **Auto on hostile** to have it go off by itself when a pilot or tribe on your hostile list shows up on grid. It reacts to someone arriving, not to hostiles already there when you start the app, and only for the character the overview is following. The app reads the grid every 2 seconds, and it can only react to pilots your ship has resolved. The setting is remembered.
+
+### Saved places
+
+The **Places** tab keeps spots in space. Type a name, add a note if you like, and press **Save here** to save where your ship is. Or right-click any object in the other tabs and pick **Save its spot to Places**. A place is a fixed point: it doesn't follow a ship or anything that drifts.
+
+Places in your current system show their live distance, with **Go to** and **Point at**. **Go to** flies there when it's under 20 km, Leaps up to 1,000 km, and beyond that **casts** (the game's hop) to 2 km short of it, then flies the last bit. Before a cast, the button shows the charge time and fuel, and you press it again to go. **Stop** cancels a cast while it's still charging. If the ship can't cast, it Leaps when the place is within 2,000 km, or tells you why it can't go. Places in other systems have **Add to route**, which adds their system to the end of your route.
+
+**Cast toward** is for places in other star systems, however far away. It casts as far as your ship can along the straight line to the place's system and lands in open space between the stars; press it again there for the next cast. Once the system is in range it casts into it, and adds it to your route because the game only casts into the last system of a route. The first press shows the distance, the Torches or fuel it takes and about how many casts are left, and the second one casts. It uses laid Torches (a Torch Ejector and Torches in the hold) or fitted ones, whichever reaches farther, and waits for the Capacitors to fill. It warns you when you don't have the Torches or fuel to get all the way, so you don't strand yourself, and when a cast into a system may not arrive whole. **Stop** cancels it while it's still charging. A place saved in open space can't be a target, because it isn't on the star map.
+
+**Sharing one place:** press **Copy** and send the code to a tribemate. They paste it into the box in their own Places tab and press **Add**. A whole message with several codes works too. A code looks like this:
+
+```
+[place] Quiet rock | 30000001 Some System | 120000 -45000 900000 | good shade
+```
+
+**Sharing a tribe list:** pin codes in a Discord channel and type `/sync-places`. Everyone who has set the list's address and the **tribe key** under **Tribe list** gets those places, marked ◆, and the list is read again every 5 minutes. To set it up, see [discord-sync](../discord-sync/README.md#tribe-places).
+
+Your places are kept in `places.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`. The tribe key is kept there too, in `places-sync.json`, as plain text. The tribe's places are never written to disk.
+
+### Rock scans to Discord
+
+Scan an asteroid with your Material Analyzer, then press **Post rock scan** in the **Mining** tab (or right-click the rock). It takes the selected rock, or the nearest one you've analyzed. It shows you the line it's about to post, and **Send it** posts it. Nothing is ever sent without those two presses.
+
+The post says what the rock is made of, the materials' variants with their main contents, how much of it you analyzed, its size, your character's name and the system. **System name on/off** leaves the system out. Positions are never sent. Pieces of a Shocked rock you've analyzed go into one post.
+
+Your tribe needs the Discord bot for this: see [discord-sync](../discord-sync/README.md#rock-scans). Then press **Bot setup** and enter its address and the rock key. The key is kept as plain text in `rock-post.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`.
+
+### Known hostiles
+
+Keep a list of pilots you want warned about. When one of them comes on grid, a red **HOSTILE ON GRID** bar blinks across the top with their name and distance, an alarm sounds (turn it off with **Sound on/off**), and their row is pinned near the top in red. The alarm goes off once per pilot: someone who leaves and comes back doesn't set it off again. It starts over when you come back to a grid yourself: after docking, changing system or moving more than 1,000 km. **Ack** stops the blinking until someone new shows up. The **Hostiles** tab lists only them.
+
+**Alarm sounds:** one sound when a hostile comes on grid, another when 2 or more are on grid at once. Both come built in. To use your own, open **Hostile list**, press **Choose…** next to Arrival or 2+ on grid and pick an .mp3, .m4a, .wav or .ogg (up to 5 MB). **Default** goes back to the built-in one, **Test** plays it, and the alarm volume sets how loud (25-100%). Your files are kept in `%LOCALAPPDATA%\GhostSuite\GhostOverview` as `alarm-arrival.*` / `alarm-swarm.*`.
+
+Right-click a pilot and choose **Mark hostile** (or **Remove from hostiles**), or press **Hostile list** to edit the list. It has two boxes: **Pilots** (one name per line) and **Tribes** (a tribe name or ticker per line; every member counts). Case is ignored. In the overview a flagged pilot carries a **KOS pilot** or **KOS tribe** tag, and the alarm bar says which tribe set it off. The list is a plain text file, `hostiles.txt` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`, so a tribe can share one list by pasting it in. It matches on the pilot's name. To flag a whole tribe, add a line **tribe: Name** or **tribe: TICKER**, or right-click one of its pilots and choose **Mark whole tribe hostile**.
+
+**Shared list:** a tribe can keep one list for everyone. Paste its web address into **Shared list URL** in the Hostiles editor and press **Use**. It's a plain text file, one name per line, with tribes as **tribe: Name** lines. Any public text file works, like a GitHub file or a gist. The overview reads it every 5 minutes and adds it to your own list, and the status next to the box says how many names it has and when it was last read. If a read fails, it keeps the last good copy. Shared names carry a slanted **KOS** tag and can't be removed from the right-click menu: change them at the source. Empty the box and press **Use** to stop. To feed the file from a pinned message in your Discord, with a `/sync-enemies` command and no always-on bot, see [discord-sync](../discord-sync/README.md).
+
+### Tribes
+
+The game hides another player's tribe, but Cycle 8 keeps every pilot on the public Sui chain, and CCP's public World API names the tribes. So each pilot's row shows their tribe ticker, like **[ABCD] Some Pilot** (hover for the full name), and your own tribe's pilots are shown in green. If a pilot shows **[…]** their tribe is still being looked up, **[?]** means the chain has no record of them yet, and **[!]** means the look-up failed and will be tried again in 5 minutes (hover for details). When you save the list, every tribe line is checked against CCP's tribe list: one that matches no tribe name or ticker is pointed out, with close matches you can click to swap in. Each pilot is looked up once and remembered for 6 hours (`tribes.json` next to the hostile list). The look-up reads only public data and never touches the game.
+
+The window never catches your mouse while you look around in the game. It only takes the mouse once the cursor has rested on it for a quarter of a second, so sweeping across it, fast or slow, goes straight to the game, and so does a drag that starts in the game. The **Pass-thru** button (or **Ctrl+Alt+O**) makes the window ignore the mouse completely. To turn that off, rest the cursor on the **THROUGH** badge in the title bar, or press the keys again.
+
+The title bar sets how see-through the window is (click the % button to step through 100 / 90 / 75 / 60%). Drag the title bar to move the window and any edge or corner to resize it. It remembers where you left it.
+
+## Getting it
+
+The overview is part of **GHOST SUITE**: see the [main page](../README.md) for the download, pairing and permissions.
+
+The app reads the game every 2 seconds and checks collision hulls less often, scanning a smaller area in heavy sites where that scan is slow, so it stays light on the client. It closes when the game closes.
+
+## Several game clients
+
+If you run more than one game client, a button for each logged-in character appears in the title bar. With **Follow window** on (it is by default), the overview shows whichever game window is in front: click into another client and it switches, on any display. Clicking anything that isn't a game window changes nothing. You can also click a character's button; that holds until you click into a game window again. With **Follow window** off, it stays on the character you pick, remembers your pick, follows that character after a relog, and switches to another client if it logs off. Leap, Find shade, Orbit, Scoop, GTFO, Fire and Point at keep running on the character they started on when you switch: each runs on its own connection to that client. A character with something still running gets an amber **●** on its button (hover it to see what it's doing), and Fire on a character you aren't viewing keeps shooting at that character's own active target. **Auto on hostile** only watches the character being shown. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+
+## Notes
+
+- Orbit at Leap speed is experimental. Small orbits may swing wider than the distance you picked.
+- Settings, a travel log and a log of your Railgun shots (`shots.jsonl`) live in `%LOCALAPPDATA%\GhostSuite\GhostOverview`. They stay on your PC.
+- A fan project. It is not made by or affiliated with CCP Games. EVE Frontier and Ghost Protocol belong to CCP.
+
+## Credits
+
+- Arrival alarm: notification sound from [Pixabay](https://pixabay.com/) (Pixabay Content License).
+- 2+ alarm: made by Straelyn.

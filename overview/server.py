@@ -1087,7 +1087,8 @@ LEAP_MIN_M = 20000        # Leap only for targets farther than this; nearer ones
 BRAKE_M = 8000            # let go this far before the stop point, plus LEAD_S of travel (mine.py: brake eats ~13 km)
 LEAD_S = 4.0
 LOG = os.path.join(DATA, "overview-leap.log")
-job = Slot(running=False, status="", stop=False)
+# why: who set stop. tells: this job writes its own last line (Scoop). end: Scoop's last result, kept for the page
+job = Slot(running=False, status="", stop=False, why="", tells=False, end=None)
 
 
 def jlog(msg, keep=True):
@@ -2288,6 +2289,7 @@ def gtfo_run(why):
         if d or (d is None and why):
             return gtfo_log("you're docked, so it stays put" if d else "can't tell whether you're docked, so press the button yourself")
         if job["running"]:                    # a flight, Leap, Orbit or Scoop has the helm: take it back
+            job["why"] = "GTFO took over"
             job["stop"] = True
             leap = leap_module()
             if leap:
@@ -3092,6 +3094,7 @@ REEL_S = 5.0              # a pile that hasn't come closer for this long after a
 REEL_MAX_S = 30.0         # and one still on its way gets this long in all
 SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
 SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
+SCOOP_EMPTY = 3           # done only after this many reads in a row with nothing left: a single read can come back short
 
 
 def is_pile(o):
@@ -3171,8 +3174,8 @@ def fly_to_pile(ball, name):
 
 def scoop(rng):
     """Take every loose pile within rng of where the ship is now, nearest first."""
-    job.update(running=True, stop=False)
-    n, skipped, tries, sent, misses = 0, {}, {}, {}, 0
+    job.update(running=True, stop=False, why="", tells=True)
+    n, skipped, tries, sent, misses, empty = 0, {}, {}, {}, 0, 0
     fails = {}                                     # pile -> flights or takes that failed: one more try each
     end = ""
 
@@ -3185,11 +3188,18 @@ def scoop(rng):
             time.sleep(1.5)
     try:
         jlog(f"scoop: looking within {rng/1000:g} km")
-        start = gp.call("get_ship_state").get("position")
+        for _ in range(SCOOP_READS):
+            start = me = gp.call("get_ship_state").get("position")
+            if start or job["stop"]:
+                break
+            time.sleep(2)
+        if not start and not job["stop"]:
+            end = "the game doesn't say where your ship is"; return
         first = None
         while not job["stop"]:
-            me = gp.call("get_ship_state").get("position")
-            moved = math.dist(me, start) if me and start else 0
+            # a missed read keeps the last known place: taking it for "not moved" shrinks the circle and drops piles
+            me = gp.call("get_ship_state").get("position") or me
+            moved = math.dist(me, start)
             now = time.time()
             piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved)}
             if first is None:
@@ -3210,17 +3220,21 @@ def scoop(rng):
                     if tries[b] >= 2:
                         skipped[b] = "didn't come aboard"; misses += 1
             if misses >= SCOOP_MISSES:
-                end = "piles aren't coming aboard (hold full?)"; break
+                end = f"{misses} piles in a row didn't come aboard (hold full?)"; break
             # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
             todo = [o for b, o in piles.items() if b not in skipped and b not in sent
                     and (b in first or o["distance"] + moved <= rng)]
             if not todo:
                 if sent:
                     jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
+                    empty = 0; time.sleep(1.5); continue
+                empty += 1
+                if empty < SCOOP_EMPTY:
                     time.sleep(1.5); continue
                 break
+            empty = 0
             room = gp.call("list_cargo").get("containers")
-            if room is not None and sum(max(0, c.get("free") or 0) for c in room) < 1:
+            if room and sum(max(0, c.get("free") or 0) for c in room) < 1:
                 end = "hold full"; break
             p = min(todo, key=lambda o: o["distance"])
             b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
@@ -3250,18 +3264,24 @@ def scoop(rng):
             sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
             time.sleep(1.5)
     except Exception as e:
-        end = f"error: {e}"
+        end = f"error, {e}"
     finally:
-        what = f"scooped {n} pile{'' if n == 1 else 's'}"
-        if job["stop"]:
-            what = "stopped: " + what
-        elif not n and not skipped and not end:
-            what = f"nothing loose within {rng/1000:g} km"
+        # the reason comes first: the page's line is short and cuts off the end
+        why = (job["why"] or end or "told to stop") if job["stop"] else end
+        counts = f"{n} pile{'' if n == 1 else 's'} aboard"
         if sent:
-            what += f", {len(sent)} more on the way in"
+            counts += f", {len(sent)} more on the way in"
         if skipped:
-            what += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
-        jlog(what + (f" · {end}" if end else ""))
+            counts += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
+        if why:
+            text = f"Scoop stopped: {why} · {counts}"
+        elif not n and not skipped:
+            text = f"Scoop: nothing loose within {rng/1000:g} km"
+        else:
+            text = f"Scoop done: nothing more to take within {rng/1000:g} km · {counts}"
+        jlog(text)
+        job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": bool(why)}
+        job["tells"] = False
         job["running"] = False
 
 
@@ -3442,13 +3462,16 @@ def dock_at(ball, name, refuge):
 
 
 def stop_travel():
+    tells = job["tells"]                  # Scoop says itself why it stopped: don't write over that
+    job["why"] = "you pressed Stop"
     job["stop"] = True
     gtfo["stop"] = True
     leap = leap_module()
     if leap:
         gp.call("deactivate_module", module_id=leap)
     r = gp.call("stop")
-    jlog("stopped")
+    if not tells:
+        jlog("stopped")
     return r
 
 
@@ -3467,7 +3490,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/state"):
             load_hostiles()
-            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
+            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
                                                    cut={"on": cut["on"], "status": cut["status"]},
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},

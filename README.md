@@ -2,13 +2,13 @@
 
 # GHOST SUITE
 
-[OVERVIEW//GHOST](https://github.com/Straelyn/Overview-Ghost) and [CRAFT//GHOST](https://github.com/Straelyn/Craft-Ghost) for **EVE Frontier** in one app: one download, one pairing, one update.
+[OVERVIEW//GHOST](overview/README.md) and [CRAFT//GHOST](https://github.com/Straelyn/Craft-Ghost) for **EVE Frontier** in one app: one download, one pairing, one update.
 
 It works through **Ghost Protocol**, CCP's official API for outside programs, which ships with the game. It does not read game memory, inject input or touch network traffic. Everything it does in the game goes through Ghost Protocol, and only after you click **Allow** in the game.
 
 ## What's in it
 
-- **The overview:** a small always-on-top window over the game that lists what is around you, with targeting, Leap, casts, Scoop, saved places, a hostile alarm and more. The full list is in the [OVERVIEW//GHOST guide](https://github.com/Straelyn/Overview-Ghost#readme).
+- **The overview:** a small always-on-top window over the game that lists what is around you, with targeting, Leap, casts, Scoop, saved places, a hostile alarm and more. The full list is in the [OVERVIEW//GHOST guide](overview/README.md).
 - **Craft:** press **Craft** in the overview's title bar. It opens in its own window, plans everything you queue, runs it on your ship's facilities and tells you which ore to mine. The full list is in the [CRAFT//GHOST guide](https://github.com/Straelyn/Craft-Ghost#readme).
 
 ## What the two do together
@@ -28,6 +28,8 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
 
 Windows may warn that the exe is from an unknown publisher, because it isn't code-signed. If you'd rather not run it, use the Python source below.
 
+**Coming from the separate overview?** It updates itself into Ghost Suite, under the file name it already has. Press **Pair with game** once afterwards.
+
 **Coming from the separate apps?** The first time it starts, it copies your settings from them: hostile list, saved places, queue and window spots. The separate apps and their settings are left as they are. It's a new program to the game, so you do need to pair it once.
 
 It pairs as `ghost-suite` and asks for these permissions:
@@ -44,7 +46,7 @@ It pairs as `ghost-suite` and asks for these permissions:
 
 ## Updates
 
-The app updates itself from this repo's newest release. When it starts, it downloads the new version, checks it against the SHA-256 checksum GitHub publishes, swaps it in and restarts. While it runs, it checks every 3 hours and shows an **Update** button instead of restarting on you. It won't update in the middle of a Craft task. The zip version updates the same way.
+The app updates itself from this repo's newest release. When it starts, it downloads the new version, checks it against the SHA-256 checksum GitHub publishes, swaps it in and restarts. While it runs, it checks every 3 hours and shows an **Update** button instead of restarting on you. It won't update in the middle of a Craft task. The zip version updates the same way. (`GhostOverview.exe` in a release is the same app, there for copies of the old overview to update from.)
 
 To turn this off, start it with `--no-update`, or put an empty file `no-auto-update.txt` in `%LOCALAPPDATA%\GhostSuite`. All its settings are in that folder too.
 
