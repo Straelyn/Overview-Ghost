@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CRAFT//GHOST</title>
+<!-- the NEXUS typefaces; loaded without holding up the page, and offline the fallbacks in the stylesheet do -->
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
+<style>
+  /* FRONTIER//NEXUS, Drifter look (saints-look-v2/neon-look.css + look.js + nexus-accents.css), sized for a small window.
+     cyan = frame, lines, active tab · amber = counts and main buttons · coral = look at this. Dark only, no fades. */
+  :root{
+    --ink:#030506; --panel:#070b0c; --field:#050809; --line:#5f7c7926; --line2:#5ad8d344;
+    --text:#d2dcda; --silver:#a2afac; --dim:#7d8d8a; --title:#dcf6f3; --hi:#eefdfb;
+    --cyan:#5ad8d3; --amber:#f2b45c; --amber-pale:#ffd9a0; --accent:var(--amber); --good:#8fe0b8; --bad:#ff8a72; --warn:#f2b45c;
+    --display:"Rajdhani","Bahnschrift","Segoe UI",sans-serif; --data:"IBM Plex Mono",Consolas,monospace; --term:"Share Tech Mono",Consolas,monospace;
+    --cut:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+  }
+  *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#5ad8d344 transparent}
+  [hidden]{display:none!important}
+  html,body{margin:0;height:100%;background:var(--ink);color:var(--text);font:12px/1.45 var(--data)}
+  body{background:radial-gradient(ellipse 60% 45% at 18% 0%,#0f2121 0%,transparent 70%),var(--ink)}
+  .win{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}
+  /* header: the title's glow is the light, the ring's hub sits in the corner */
+  .title{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:9px 14px 9px;border-bottom:1px solid #5ad8d344}
+  .title>*{position:relative;z-index:1}
+  .title .ring{position:absolute;z-index:0;right:-120px;top:-120px;width:240px;height:240px;opacity:.55;pointer-events:none}
+  .brand{min-width:0}
+  .eyebrow{font:600 10px/1 var(--display);letter-spacing:.4em;text-transform:uppercase;color:var(--amber);margin-bottom:4px}
+  .title h1{margin:0;font:600 25px/1 var(--display);letter-spacing:.16em;color:var(--title);text-shadow:0 0 18px #5ad8d355,0 0 2px #eefdfb55;white-space:nowrap}
+  .caret{display:inline-block;width:.5em;height:.08em;vertical-align:-.12em;margin-left:.05em;background:var(--cyan);box-shadow:0 0 8px var(--cyan);animation:blink 1.05s steps(1) infinite}
+  body.away .caret{animation:none}
+  @keyframes blink{50%{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.caret{animation:none}}
+  .title .sp{flex:1}
+  .stat{color:var(--silver);font:12px/1.3 var(--term);letter-spacing:.03em}
+  .stat em{color:var(--amber-pale);font-style:normal}
+  .link{display:flex;align-items:center;gap:7px;margin-top:5px}
+  .hold{text-align:right;font:600 10px/1.2 var(--display);letter-spacing:.2em;text-transform:uppercase;color:var(--dim);background:#030506b0;padding:3px 6px}
+  .hold em{display:block;font:13px/1.3 var(--data);letter-spacing:0;text-transform:none;color:var(--amber-pale);font-style:normal}
+  .dot{width:7px;height:7px;flex:none;background:var(--good);transform:rotate(45deg);box-shadow:0 0 6px var(--good)}
+  .dot.off{background:var(--bad);box-shadow:0 0 6px var(--bad)}
+  .dot.busy{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+  .main{flex:1;display:flex;min-height:0;gap:10px;padding:10px}
+  .left,.right{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);box-shadow:inset 0 1px 0 #5ad8d314;
+    background:radial-gradient(ellipse 70% 50% at 30% 0%,#5ad8d31c 0%,transparent 70%),linear-gradient(180deg,#0a1011d8,#030506e6)}
+  .left::before,.right::before{content:"";position:absolute;z-index:1;left:0;right:0;top:-1px;height:2px;pointer-events:none;filter:drop-shadow(0 0 4px var(--cyan));
+    background:linear-gradient(90deg,transparent 0%,#5ad8d388 14%,#e2fbf9 32%,#5ad8d388 56%,#5ad8d322 86%,transparent)}
+  .right::before{background:linear-gradient(90deg,#5ad8d366,#5ad8d322 45%,transparent 80%)}
+  .left{width:clamp(262px,37vw,350px);flex:none}
+  .right{flex:1}
+  .sec{padding:9px 11px;border-bottom:1px solid var(--line)}
+  .lbl{font:600 12px/1.2 var(--display);letter-spacing:.16em;text-transform:uppercase;color:var(--cyan)}
+  input[type=text]{background:var(--field);border:1px solid #5f7c7955;color:var(--text);padding:7px 9px;width:100%;font:12px var(--data)}
+  input[type=text]::placeholder{color:var(--dim)}
+  input[type=text]:focus{outline:1px solid var(--cyan)}
+  button{font:600 12px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;cursor:pointer}
+  button:focus-visible,.tab:focus-visible{outline:1px solid var(--cyan);outline-offset:1px}
+  .btn{background:var(--panel);color:var(--title);border:1px solid #5ad8d355;padding:8px 11px}
+  .btn:hover{color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 12px #5ad8d333}
+  .btn.go{background:linear-gradient(180deg,#3a2a14,#1d150a);color:var(--amber-pale);border-color:#f2b45caa}
+  .btn.go:hover{background:linear-gradient(180deg,#4a3519,#261b0c);box-shadow:0 0 12px #f2b45c33}
+  .btn.stop.live{border-color:var(--bad);color:#ffd8cf;background:linear-gradient(180deg,#4a1d14,#220d09)}
+  .btn.sm{padding:5px 8px;font-size:11px;letter-spacing:.1em}
+  .btn.ic{padding:0;width:20px;height:20px;letter-spacing:0;font:11px/1 var(--data);border-color:#5f7c7940;color:var(--silver);flex:none}
+  .btn.upd{border-color:var(--good);color:var(--good)}
+  .btn:disabled,.btn:disabled:hover{opacity:.38;cursor:default;box-shadow:none}
+  .row{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap}
+  .row .lbl{color:var(--silver);font-size:11px;letter-spacing:.12em}
+  .opts .row{justify-content:space-between}
+  .seg{display:inline-flex;border:1px solid #5ad8d344;background:var(--panel)}
+  .seg button{background:none;color:var(--silver);border:none;border-right:1px solid #5ad8d333;padding:5px 8px;font-size:11px;letter-spacing:.06em}
+  .seg button:last-child{border-right:none}
+  .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 10px #5ad8d333,inset 0 -2px 0 var(--cyan)}
+  .seg button:hover{color:var(--hi)}
+  .seg button:disabled{opacity:.38;cursor:default}
+  .seg.chars button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .findwrap{position:relative}
+  .picks{position:absolute;left:0;right:0;top:100%;z-index:20;max-height:260px;overflow:auto;margin-top:2px;border:1px solid #5ad8d366;background:#060a0b;box-shadow:0 10px 30px #000d}
+  .pick{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;cursor:pointer;border-bottom:1px solid var(--line)}
+  .pick:hover{background:#5ad8d318;color:var(--hi)}
+  .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .queue{flex:1;overflow:auto;padding:4px 11px;min-height:46px}
+  .prog{display:flex;align-items:center;gap:8px;padding:0 0 6px 22px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line)}
+  .bar{position:relative;flex:0 0 36%;height:4px;background:#5f7c7930}
+  .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--cyan);box-shadow:0 0 6px #5ad8d388}
+  .bar i.pend{background:#5ad8d34a;box-shadow:none}
+  .prog span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .q{display:flex;align-items:center;gap:3px;padding:5px 0 4px}
+  .q .n{width:18px;flex:none;color:var(--dim)}
+  .q .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .q.cur .nm{color:var(--hi)}
+  .q.cur .n::before{content:"\25B8";color:var(--cyan)}
+  .q.cur .n span{display:none}
+  .q .qty{min-width:24px;text-align:center;font-variant-numeric:tabular-nums;color:var(--amber-pale)}
+  .q input.qty{width:68px;flex:none;background:#030506;border:1px solid #5ad8d355;color:var(--amber-pale);font:inherit;padding:1px 4px;text-align:right;appearance:textfield;-moz-appearance:textfield}
+  .q input.qty::-webkit-inner-spin-button{appearance:none}
+  .btn.st{padding:3px 6px;font-size:10px;letter-spacing:.06em;color:var(--silver);border-color:#5f7c7940;flex:none}
+  .btn.st.set{color:var(--amber-pale);border-color:#f2b45c88} .btn.st.open{color:var(--hi);border-color:#5ad8d3aa}
+  .q .btn.inf{color:var(--amber-pale);border-color:var(--amber-pale)}
+  .gets{padding:0 0 4px 22px;font-size:11px;color:var(--dim)} .gets b{color:var(--amber-pale);font-weight:400}
+  .want{padding:2px 0 8px 22px;border-bottom:1px solid var(--line)}
+  .want .chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
+  .want button{background:var(--panel);color:var(--silver);border:1px solid #5f7c7960;padding:4px 7px;font:11px/1.2 var(--data);cursor:pointer}
+  .want button:hover{color:var(--hi);border-color:#5ad8d3aa}
+  .want button.w1{color:var(--hi);border-color:var(--cyan);background:#0f2020}
+  .want button.w3{color:var(--amber-pale);border-color:var(--amber);background:#2a1f0f}
+  tr.opt td{padding-top:3px;padding-bottom:3px;color:var(--silver)} tr.opt .ore{color:var(--title)} tr.grp td{border-bottom:none;padding-top:9px;color:var(--title)}
+  .better{margin:7px 0 2px;padding:6px 8px;border:1px solid #f2b45c55;border-left:3px solid var(--warn);background:#f2b45c0a}
+  .better b{color:var(--title);font-weight:600} .better .warn{font-weight:600}
+  .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
+  .empty{color:var(--dim);padding:8px 0}
+  .acts{padding:10px 11px;border-top:1px solid #5ad8d333;display:flex;flex-direction:column;gap:7px;background:#03050699}
+  .tabs{display:flex;gap:6px;padding:10px 10px 8px;border-bottom:1px solid #5ad8d333}
+  .tab{padding:8px 11px;border:1px solid #5ad8d344;background:radial-gradient(ellipse 140% 170% at 30% 0%,#5ad8d31c,transparent 72%),var(--panel);color:var(--silver);
+    white-space:nowrap;letter-spacing:.14em;clip-path:var(--cut)}
+  .tab:hover{color:var(--title);border-color:#5ad8d3cc}
+  .tab.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 14px #5ad8d333 inset}
+  .tab .c{font:11px/1 var(--data);letter-spacing:0;color:#f2b45c99;margin-left:6px}
+  .tab .c:empty{display:none}
+  .tab.on .c{color:var(--amber)}
+  .pane{flex:1;overflow-y:auto;overflow-x:hidden;padding:10px 12px}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th{text-align:left;font:600 11px var(--display);letter-spacing:.18em;text-transform:uppercase;color:var(--dim);padding:4px 6px;border-bottom:1px solid #5f7c7955}
+  td{padding:6px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:hover td{background:#5ad8d30a}
+  td.r,th.r{text-align:right}
+  table.fac{table-layout:fixed}
+  table.fac td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+  table.fac td:last-child{text-overflow:clip;padding-right:2px}
+  table.fac .c-state{width:88px} table.fac .c-left{width:58px} table.fac .c-btn{width:112px} table.fac .c-fac{width:30%}
+  .btn .short{display:none}
+  .ore{color:var(--hi)} td.r.ore{color:var(--amber-pale)}
+  .alts{color:var(--dim);font-size:11px}
+  .note{color:var(--silver);margin:4px 0 8px}
+  .note b{color:var(--title)}
+  .ok{color:var(--good)} .bad{color:var(--bad)} .warn{color:var(--warn)} .acc{color:var(--cyan)}
+  .covers .acc{color:var(--amber-pale)}
+  /* the plan: a checklist per queue item */
+  .item{margin:0 0 16px}
+  .item h4{display:flex;align-items:baseline;gap:9px;margin:0 0 5px;font:600 15px/1.2 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--title)}
+  .item h4 .no{color:var(--dim)} .item h4 .x{color:var(--amber)}
+  .item h4 .cnt{margin-left:auto;font:12px var(--data);letter-spacing:0;text-transform:none;color:var(--amber);white-space:nowrap}
+  .item.fin h4 .cnt{color:var(--good)}
+  .item>.bar{height:2px;margin-bottom:4px}
+  .item.fin>.bar i{background:var(--good);box-shadow:none}
+  .step{display:flex;align-items:center;gap:9px;padding:4px 4px;border-bottom:1px solid var(--line)}
+  .step .box{width:14px;height:14px;flex:none;border:1px solid #5f7c79;background:var(--field);display:grid;place-items:center;font:700 11px/1 var(--data);color:#04110f}
+  .step.done .box{background:var(--good);border-color:var(--good)}
+  .step.running .box{border-color:var(--cyan);box-shadow:0 0 7px #5ad8d388}
+  .step.running .box::before{content:"";width:6px;height:6px;background:var(--cyan)}
+  .step.short .box{border-color:var(--bad);color:var(--bad)}
+  .step .k{width:54px;flex:none;font:600 11px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+  .step .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .step .f{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:11px}
+  .step .st{margin-left:auto;white-space:nowrap;color:var(--silver);font-variant-numeric:tabular-nums}
+  .step.done{color:var(--dim)} .step.done .st{color:var(--good)}
+  .step.running{color:var(--hi);background:#5ad8d30d} .step.running .st{color:var(--cyan)}
+  .step.short{color:var(--bad);align-items:flex-start} .step.short .nm{white-space:normal} .step.short .alts{display:block}
+  .step.short .st{color:var(--bad)}
+  .sub{margin:9px 0 2px;font:600 11px/1.2 var(--display);letter-spacing:.18em;text-transform:uppercase;color:var(--cyan)}
+  .log{font:12px/1.5 var(--term);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--silver)}
+  .log .done{color:var(--good)} .log .stuck{color:var(--bad)} .log .hd{color:var(--amber)}
+  .msg{color:var(--silver);min-height:17px;font-size:11px}
+  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)} .msg.warn{color:var(--warn)} .msg.acc{color:var(--cyan)}
+  tr.parked td{color:var(--dim)}
+  .state-running{color:var(--cyan)} .state-ready{color:var(--good)} .state-idle{color:var(--dim)}
+  @media (max-width:1040px){ table.fac .c-btn{width:62px} .btn .long{display:none} .btn .short{display:inline} }
+  @media (max-width:860px){
+    table.fac .c-fac{width:28%}
+    .main{gap:8px;padding:8px} .pane{padding:8px}
+    .tabs{gap:4px;padding:8px 8px 7px} .tab{padding:7px 7px;letter-spacing:.05em}
+  }
+  @media (max-height:560px){ .left{overflow-y:auto} .queue{flex:none;overflow:visible} .eyebrow{display:none} }
+  @media (max-width:700px){ .step .f,.step .k{display:none} .tab{padding:7px 5px;letter-spacing:0;font-size:11px} .hold{display:none} }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="title">
+    <svg class="ring" viewBox="0 0 330 330" fill="none" aria-hidden="true"><circle cx="165" cy="165" r="150" stroke="#5ad8d3" stroke-opacity=".55" stroke-width="10" stroke-dasharray="64 14"/>
+      <circle cx="165" cy="165" r="138" stroke="#f2b45c" stroke-opacity=".3"/><circle cx="165" cy="165" r="112" stroke="#5ad8d3" stroke-opacity=".35" stroke-width="1.5"/>
+      <circle cx="165" cy="165" r="104" stroke="#e0401a" stroke-opacity=".3" stroke-width="6" stroke-dasharray="2 10"/><g stroke="#f2b45c" stroke-opacity=".28" stroke-width="2"><line x1="165" y1="58" x2="165" y2="15" transform="rotate(0 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(45 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(90 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(135 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(180 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(225 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(270 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(315 165 165)"/></g>
+      <circle cx="165" cy="165" r="46" stroke="#ff7024" stroke-opacity=".5" stroke-width="2"/><circle cx="165" cy="165" r="14" fill="#ff7024" fill-opacity=".55"/></svg>
+    <div class="brand"><div class="eyebrow">EVE Frontier</div><h1>&gt;_CRAFT//GHOST<span class="caret" aria-hidden="true"></span></h1>
+      <div class="link"><span class="dot off" id="dot"></span><span class="stat" id="conn">starting…</span></div></div>
+    <span class="sp"></span>
+    <span class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this app works for"></span>
+    <span class="hold">Hold free<em id="hold">–</em></span>
+    <button class="btn sm upd" id="updb" hidden title="A newer version is on GitHub: download it, check it and restart into it">Update</button>
+    <button class="btn sm" id="pairb" hidden>Pair with game</button>
+  </div>
+  <div class="main">
+    <div class="left">
+      <div class="sec">
+        <div class="lbl" style="margin-bottom:6px">Add to queue</div>
+        <div class="findwrap">
+        <input type="text" id="find" placeholder="Find what to build: Thruster, Lens Rack, Anchor…" autocomplete="off">
+        <div class="picks" id="picks" hidden></div>
+        </div>
+      </div>
+      <div class="sec row" style="justify-content:space-between">
+        <span class="lbl" title="Built top to bottom">Queue</span>
+        <button class="btn sm" id="qclear">Clear</button>
+      </div>
+      <div class="queue" id="queue"></div>
+      <div class="acts opts">
+        <div class="row" style="justify-content:flex-start">
+          <button class="btn" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan</button>
+          <button class="btn go" id="buildb" title="Build the queue, top to bottom">Build queue</button>
+          <button class="btn stop" id="stopb" disabled>Stop</button>
+        </div>
+        <div class="row">
+          <span class="lbl">Scoop loose piles within</span>
+          <span class="seg" id="scoop"><button data-r="2.5k">2.5 km</button><button data-r="5k">5 km</button><button data-r="10k">10 km</button></span>
+        </div>
+        <div class="row">
+          <span class="lbl">Ship fuel</span>
+          <button class="btn sm" id="refuelb" title="Load fuel from your cargo into the ship's tank until it is full (the HUD fuel widget's Load)">Refuel all</button>
+        </div>
+        <div class="row">
+          <span class="lbl">Hold full</span>
+          <span class="seg" id="keep"><button data-v="0" title="Drop leftovers nobody in the plan needs (Olivine, Pyroxene…) into one can">Drop leftovers</button><button data-v="1" title="Never jettison: wait for room">Keep all</button></span>
+        </div>
+        <div class="row">
+          <span class="lbl" title="How long a build waits for materials, and how long open-ended (∞) items keep going">Time limit</span>
+          <span class="seg" id="mins"><button data-v="60">1 h</button><button data-v="240">4 h</button><button data-v="480">8 h</button><button data-v="1440">24 h</button></span>
+        </div>
+        <div class="msg" id="msg"></div>
+      </div>
+    </div>
+    <div class="right">
+      <div class="tabs" id="tabs">
+        <button class="tab on" data-t="shop">Shopping<span class="c" id="c-shop"></span></button>
+        <button class="tab" data-t="plan">Plan<span class="c" id="c-plan"></span></button>
+        <button class="tab" data-t="fac">Facilities<span class="c" id="c-fac"></span></button>
+        <button class="tab" data-t="log">Log</button>
+      </div>
+      <div class="pane" id="pane"></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (n, d=0) => Number(n).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:d});
+const tons = kg => kg >= 1000 ? fmt(kg/1000, 1) + ' t' : fmt(kg) ;
+let S = null, prevRun = null, targets = [], tab = 'shop', queue = [], qDirty = 0, openQ = -1, replan = 0;
+
+async function act(body){
+  try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
+  catch(e){ return {code:'offline', message:'app not reachable'}; }
+}
+const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };   // redraw only what changed: a click is never lost under it
+function msg(t, cls=''){ const m = $('msg'); m.textContent = t || ''; m.className = 'msg ' + cls; }
+
+// ---------- picker ----------
+let targetsRev = null;       // which recipe list the picker holds: the server reads it again when the ship changes
+async function loadTargets(rev){
+  const r = await (await fetch('/targets')).json();
+  targets = r.targets || []; if (!r.code) targetsRev = rev; drawPicks();
+  if (r.code) msg(r.message || r.code, 'bad');
+}
+function drawPicks(){
+  const plain = s => s.toLowerCase().replace(/[\s_-]+/g, '');      // "rail gun" finds Railgun
+  const f = plain($('find').value);
+  $('picks').hidden = !f || document.activeElement !== $('find');                       // a dropdown only while typing: the queue keeps the space
+  const list = targets.filter(t => !f || plain(t.name).includes(f) || plain(t.recipe).includes(f));
+  $('picks').innerHTML = list.length ? list.map(t => `<div class="pick" data-n="${esc(t.name)}"><span>${esc(t.name)}</span><i>${esc(t.facs.join(' / '))}</i></div>`).join('')
+    : `<div class="empty" style="padding:4px 6px">${targets.length ? 'nothing matches' : 'loading what this ship can build…'}</div>`;
+}
+$('find').oninput = drawPicks;
+const closePicks = () => { $('find').value = ''; drawPicks(); };
+$('find').onkeydown = e => {
+  if (e.key === 'Enter'){ const p = document.querySelector('.pick'); if (p){ addQ(p.dataset.n); closePicks(); } }
+  if (e.key === 'Escape') closePicks();
+};
+$('picks').onmousedown = e => e.preventDefault();   // keep focus in the box while clicking a pick
+$('picks').onclick = e => { const p = e.target.closest('.pick'); if (p){ addQ(p.dataset.n); closePicks(); } };
+$('find').onblur = () => { $('picks').hidden = true; };
+$('find').onfocus = drawPicks;
+
+// ---------- queue ----------
+const statsOf = name => (targets.find(t => t.name === name) || {}).stats || [];
+const amt = n => fmt(n, n % 1 ? 1 : 0);
+function getsHTML(q){      // the queue counts runs: say what comes out of them
+  if (q.open) return `<div class="gets">${q.name === 'Refine all salvage' ? 'refines salvage, debris and other loot' : q.name === 'Refine all ore' ? 'refines any ore and crude' : 'keeps making it'} until the time is up or you press Stop</div>`;
+  const t = targets.find(t => t.name === q.name); if (!t || t.unit === 'kg') return '';
+  return `<div class="gets" title="One run makes ${amt(t.per)} ${esc(t.out_unit)}">${fmt(q.qty)} run${q.qty === 1 ? '' : 's'} → <b>${amt(q.qty * t.per)} ${esc(t.out_unit === 'units' && q.qty * t.per === 1 ? 'unit' : t.out_unit)}</b></div>`;
+}
+function wantHTML(q, i){      // which stats this item should be good at
+  const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
+  const g = q.goals || {};
+  return `<div class="want" data-i="${i}"><div class="chips">${st.map(x => { const w = g[x.name] || 0;
+    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★ ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
+    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = must have: the plan holds out for the best material you can mine.' : 'None picked: all count the same. Click the ones you want, twice for ★ must have.'}</span></div>`;
+}
+const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
+  stepOf = name => (targets.find(t => t.name === name) || {}).step || 1;   // fuel is queued by the kg
+function addQ(name){
+  const one = stepOf(name);
+  const all = !!(targets.find(t => t.name === name) || {}).open;      // "Refine all ore": always open-ended, once is enough
+  if (all){ if (!queue.some(q => q.name === name)) queue.push({name, qty:1, open:true}); return saveQ(); }
+  const last = queue[queue.length-1];
+  if (last && last.name === name && !last.open) last.qty += one; else queue.push({name, qty:one});
+  saveQ();
+}
+async function saveQ(){ qDirty = Date.now(); drawQ(); const r = await act({cmd:'queue_set', queue}); if (r.queue) queue = r.queue; drawQ(); }
+function progHTML(i){
+  const p = S && S.progress && S.progress[i]; if (!p) return '';
+  const tip = p.parts.map(x => `${x.name}: ${fmt(x.have)}${x.pend ? ' (+' + fmt(x.pend) + ' in jobs)' : ''} / ${fmt(x.need)}${x.have >= x.need ? ' ✓' : ''}`).join('\n');
+  const w = p.parts.reduce((a, x) => x.have / x.need < a.have / a.need ? x : a, p.parts[0]);
+  const txt = p.pct >= 1 ? 'parts ready' : `${Math.floor(p.pct * 100)}% · ${esc(w.name)} ${fmt(w.have)} / ${fmt(w.need)}`;
+  return `<div class="prog" title="${esc(tip)}"><div class="bar"><i class="pend" style="width:${(p.pend_pct*100).toFixed(1)}%"></i><i style="width:${(p.pct*100).toFixed(1)}%"></i></div><span>${txt}</span></div>`;
+}
+let lastProg = '';
+function drawQ(){
+  if (document.activeElement && document.activeElement.matches('#queue input')) return;   // someone is typing an amount
+  const known = new Set(targets.map(t => t.name));
+  const cur = S && S.running === 'build' ? S.item : null;
+  put($('queue'), queue.length ? queue.map((q, i) => `
+    <div class="q ${i === cur || (q.open && S && S.running === 'build' && cur == null) ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
+      <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
+      ${q.open ? '' : `<button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One run fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty" title="Runs">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One run more'}">+</button>`}${(targets.find(t => t.name === q.name) || {}).open ? '<span class="qty">∞</span>' : `<button class="btn ic ${q.open ? 'inf' : ''}" data-a="op" title="${q.open ? 'Open-ended: click to set an amount again' : 'Open-ended: keep making it from what is left over, until the time is up or you press Stop'}">∞</button>`}
+      ${statsOf(q.name).length ? `<button class="btn st ${Object.keys(q.goals || {}).length ? 'set' : ''} ${i === openQ ? 'open' : ''}" data-a="st" title="Pick which stats matter: ${esc(Object.keys(q.goals || {}).join(', ') || 'all count the same now')}">Stats${Object.keys(q.goals || {}).length ? ' ' + Object.keys(q.goals).length : ''}</button>` : ''}<button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
+      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${getsHTML(q)}${wantHTML(q, i)}${progHTML(i)}`).join('')
+    : '<div class="empty">Empty. Pick something above to build.</div>');
+}
+$('queue').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.stat){      // off -> wanted -> top priority -> off
+    const q = queue[+b.closest('.want').dataset.i], g = {...(q.goals || {})}, n = b.dataset.stat;
+    if (!g[n]) g[n] = 1; else if (g[n] === 1) g[n] = 3; else delete g[n];
+    q.goals = g; saveQ();
+    if (S && (S.plan || S.shopping || replan)){ clearTimeout(replan); replan = setTimeout(replanNow, 1200); msg('updating the plan and shopping list…'); }
+    return;
+  }
+  const i = +b.closest('.q').dataset.i, a = b.dataset.a;
+  if (a === 'st') { openQ = openQ === i ? -1 : i; drawQ(); return; }
+  if (['rm', 'mu', 'md'].includes(a) || a === 'dn' && queue[i].qty <= stepOf(queue[i].name)) openQ = -1;
+  if (a === 'mx') { act({cmd:'max', i, name:queue[i].name}).then(r => r.code ? msg(r.message || r.code, 'bad') : (async () => { msg('checking your hold…');
+    for (let n = 0; n < 60; n++){ await new Promise(r => setTimeout(r, 700)); await poll(); if (S && S.running !== 'max'){ if (S.last) msg(S.last.text, S.last.cls); return; } } })()); return; }
+  if (a === 'op') queue[i].open = !queue[i].open;
+  const one = stepOf(queue[i].name);
+  if (a === 'up') queue[i].qty += one;
+  if (a === 'dn') { if (queue[i].qty > one) queue[i].qty -= one; else queue.splice(i, 1); }
+  if (a === 'rm') queue.splice(i, 1);
+  if (a === 'mu' && i > 0) [queue[i-1], queue[i]] = [queue[i], queue[i-1]];
+  if (a === 'md' && i < queue.length-1) [queue[i+1], queue[i]] = [queue[i], queue[i+1]];
+  saveQ();
+};
+$('queue').addEventListener('change', e => { const x = e.target; if (!x.matches('input.qty')) return;
+  queue[+x.closest('.q').dataset.i].qty = Math.max(1, Math.round(+x.value) || 1); x.blur(); saveQ(); });
+$('qclear').onclick = () => { queue = []; openQ = -1; saveQ(); };
+async function replanNow(){      // a stat was changed after planning: plan again, so both tabs follow it
+  replan = 0;
+  if (S && S.running === 'plan') { replan = setTimeout(replanNow, 1000); return; }
+  if (S && S.running) return msg('the new stats count from the next build');
+  const r = await act({cmd:'plan'}); if (r.code) msg(r.message, 'bad');
+}
+
+// ---------- actions ----------
+$('planb').onclick = async () => { const r = await act({cmd:'plan'}); if (r.code) msg(r.message, 'bad'); else { msg('planning…'); tab = 'shop'; drawTabs(); } };
+$('buildb').onclick = async () => { if (!queue.length) return msg('the queue is empty', 'bad');
+  const r = await act({cmd:'build'}); if (r.code) msg(r.message, 'bad'); else { msg('building…', 'good'); tab = 'log'; drawTabs(); } };
+$('stopb').onclick = async () => { await act({cmd:'stop'}); msg('stopping (finishes the current call)…'); };
+$('refuelb').onclick = async () => { const r = await act({cmd:'refuel'}); if (r.code) msg(r.message, 'bad'); else { msg('refueling from cargo…', 'good'); tab = 'log'; drawTabs(); } };
+$('scoop').onclick = async e => { const b = e.target.closest('button'); if (!b) return;
+  const r = await act({cmd:'scoop', range:b.dataset.r}); if (r.code) msg(r.message, 'bad'); else { msg('scooping within ' + b.textContent + '…', 'good'); tab = 'log'; drawTabs(); } };
+$('keep').onclick = async e => { const b = e.target.closest('button'); if (b) { await act({cmd:'options', keep: b.dataset.v === '1'}); poll(); } };
+$('mins').onclick = async e => { const b = e.target.closest('button'); if (b) { await act({cmd:'options', minutes: +b.dataset.v}); poll(); } };
+$('pairb').onclick = async () => { await act({cmd:'pair'}); msg('click Allow in the game…'); };
+$('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) { tab = t.dataset.t; drawTabs(); } };
+$('pane').onclick = async e => { const b = e.target.closest('button[data-park]'); if (!b) return;
+  const r = await act({cmd:'park', module_id: +b.dataset.park, on: b.dataset.on === '1'}); if (r.note) msg(r.note); poll(); };
+
+// ---------- right panes ----------
+function drawTabs(){
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.t === tab));
+  const p = $('pane'); if (!S) return;
+  if (tab === 'shop') put(p, shopHTML());
+  if (tab === 'plan') put(p, planHTML());
+  if (tab === 'fac') put(p, facHTML());
+  if (tab === 'log'){ const atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 30;
+    put(p, `<div class="log">${S.log.map(l => { const c = /DONE/.test(l) ? 'done' : /STUCK|failed|refused/.test(l) ? 'stuck' : /=====/.test(l) ? 'hd' : '';
+      return `<span class="${c}">${esc(l)}</span>`; }).join('\n') || '<span class="empty">nothing yet</span>'}</div>`);
+    if (atEnd) p.scrollTop = p.scrollHeight; }
+}
+function shopHTML(){
+  const sh = S.shopping;
+  if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
+  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>` + upgradesHTML();
+  let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
+  for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
+    <td>${esc(o.rocks)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
+    ${lootHTML(o.loot)}</td></tr>` + o.alts.map(a => `<tr class="opt"><td class="r">or ${fmt(a.units)}</td><td class="ore">${esc(a.ore)}</td><td class="r">${a.m3 ? fmt(a.m3) : '–'}</td>
+    <td>${esc(a.rocks)}${a.note ? `<div class="alts">${esc(a.note)}</div>` : ''}</td><td class="covers">${a.material ? `as ${esc(a.material)} <span class="acc">${tons(a.short)}</span> ${gainHTML(a)}` : a.only && a.only.length ? 'only ' + a.only.map(esc).join(', ') : 'same'}</td></tr>`).join('');
+  for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
+  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + upgradesHTML();
+}
+const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
+const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';
+const lootHTML = l => l && l.length ? `<div class="alts">or from loot: ${l.map(a => esc(a.ore) + ' ×' + fmt(a.units)).join(', ')}</div>` : '';
+function upgradesHTML(){      // regoliths for better materials than the plan uses: optional, so apart from what is missing
+  const up = S.plan ? S.plan.items.flatMap(it => (it.better || []).filter(b => (b.options || []).length || (b.loot || []).length).map(b => ({it, b}))) : [];
+  if (!up.length) return '';
+  return `<div class="sub">Optional: for better stats</div><table><tr><th class="r">Units</th><th>Regolith</th><th class="r">≈ m³</th><th>Found in</th><th>Gives</th></tr>` + up.map(({it, b}) =>
+    `<tr class="grp"><td colspan="5">${esc(it.name)}: ${esc(b.part)}, ${esc(b.input)} <span class="alts">(now ${esc(b.use)}; any one of these)</span></td></tr>` + b.options.map(o =>
+    `<tr class="opt"><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td><td>${esc(o.rocks)}</td>
+    <td>${kgs(o.short)} ${esc(o.material)}: ${gainHTML(o)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td></tr>`).join('')
+    + (b.options.length < 3 || b.loot.length ? `<tr class="opt"><td></td><td colspan="4">${b.options.length < 3 ? `<div class="alts">No other regolith gives a better material than ${esc(b.use)} here.</div>` : ''}${lootHTML(b.loot)}</td></tr>` : '')).join('') + '</table>';
+}
+function betterHTML(it){
+  const g = Object.keys(it.goals || {}), by = g.length ? 'for ' + g.map(esc).join(', ') : 'with every stat counted the same';
+  if (!(it.better || []).length) return it.judged ? `<div class="note ok" style="margin:5px 0 0">Best materials in use ${by}.</div>` : '';
+  return it.better.map(b => `<div class="better"><span class="warn">Better material:</span> <b>${esc(b.better)}</b> instead of ${esc(b.use)} in ${esc(b.part)} (${esc(b.input)})
+    <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.options.length ? ' Mine ' + b.options.map(o => `~${fmt(o.units)} ${esc(o.ore)}${o.material !== b.better ? ` (gives ${esc(o.material)})` : ''}`).join(', or ') + ', then plan again. Rocks are in the Shopping tab.' : ''}</div></div>`).join('');
+}
+function planHTML(){
+  if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
+  return S.plan.items.map((it, i) => {
+    if (it.open) return `<div class="item"><h4><span class="no">${i+1}.</span><span><span class="x">∞</span> ${esc(it.name)}</span><span class="cnt">open-ended</span></h4>
+      ${it.steps.map(stepHTML).join('') || '<div class="note" style="margin:5px 0 0">Uses what the other items leave over, for as long as there is time.</div>'}
+      ${it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('')}</div>`;
+    const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
+    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : amt(it.qty) + ' ×'}</span> ${esc(it.name)}</span>
+      <span class="cnt">${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
+    ${it.steps.map(stepHTML).join('')}
+    ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
+    ${fin ? '' : betterHTML(it)}
+    ${(it.have || []).length ? `<div class="sub">From the hold when planned</div>` + it.have.map(h => `<div class="step"><span class="nm">${esc(h.name)}</span><span class="f"></span><span class="st">${fmt(h.use, 1)} of ${fmt(h.hold, 1)}${h.use > h.hold + 1e-6 ? ' + jobs' : ''}</span></div>`).join('') : ''}</div>`; }).join('');
+}
+function stepHTML(s){
+  const st = s.state === 'done' ? (s.done ? `${fmt(s.done)} done` : 'covered') :
+    s.state === 'running' ? `${s.done || s.running < s.total ? `${fmt(s.done)} / ${fmt(s.total)} · ` : ''}${fmt(s.running)} running` : s.done ? `${fmt(s.done)} / ${fmt(s.total)}` : `×${fmt(s.total)}`;
+  const tip = {done: s.done ? 'Finished and collected' : 'Not needed any more: the hold covers it', running: 'In a facility now', todo: 'Not started'}[s.state];
+  return `<div class="step ${s.state}" title="${tip}"><span class="box">${s.state === 'done' ? '✓' : ''}</span><span class="k">${esc(s.kind)}</span><span class="nm">${esc(s.name)}</span><span class="f">${esc(s.facs.join(' / '))}</span><span class="st">${st}</span></div>`;
+}
+function leftText(j){
+  if (j.state === 'ready' || !(j.ends || j.left)) return '';
+  const s = Math.max(0, Math.round(j.ends ? j.ends - Date.now() / 1000 : j.left));
+  if (!s) return 'done…';
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+setInterval(() => document.querySelectorAll('td.tleft[data-ends]').forEach(td => {   // tick every second between reads
+  const e = +td.dataset.ends; if (e) td.textContent = leftText({ends: e, state: 'running'});
+}), 1000);
+function facHTML(){
+  if (!S.jobs.length) return `<div class="note">${S.error ? esc(S.error) : 'reading facilities…'}</div>`;
+  return `<table class="fac"><tr><th class="c-fac">Facility</th><th class="c-state">State</th><th>Making</th><th class="r c-left">Left</th><th class="c-btn"></th></tr>` + S.jobs.map(j => `
+    <tr class="${j.parked ? 'parked' : ''}"><td title="${esc(j.name)}">${esc(j.name)}</td><td class="state-${esc(j.state)}">${j.parked ? 'left alone' : esc(j.state)}</td>
+    <td title="${esc(j.makes)}">${esc(j.makes)}</td><td class="r tleft" data-ends="${j.ends || ''}">${leftText(j)}</td>
+    <td class="r"><button class="btn sm" data-park="${j.module_id}" data-on="${j.parked ? 0 : 1}" title="${j.parked ? 'Let builds use it again' : 'Builds never touch it (something parked in it)'}">${j.parked ? 'Use' : '<span class="long">Leave alone</span><span class="short">Skip</span>'}</button></td></tr>`).join('') + `</table>
+    <div class="note">Builds never touch a facility set to <b>Leave alone</b>: handy when something is parked in it.</div>`;
+}
+
+// ---------- self-update ----------
+let updBusy = false;
+$('updb').onclick = async () => {
+  updBusy = true; $('updb').disabled = true; $('updb').textContent = 'Updating…';
+  let r = {};
+  try{ r = await (await fetch('/act', {method:'POST', body: JSON.stringify({cmd:'update'})})).json(); }catch(e){ r = {error: 'app not reachable'}; }
+  if (r.error){ updBusy = false; $('updb').disabled = false; $('updb').textContent = 'Update (retry)'; msg(r.error, 'bad'); }
+  else msg('restarting into the new version…', 'acc');
+};
+
+// ---------- several game clients: a button per logged-in character ----------
+let charsKey = '';
+function drawChars(run){
+  const cl = S.clients || [], cur = S.client, key = JSON.stringify([cl, cur, !!run]);
+  if (key === charsKey) return;
+  charsKey = key;
+  $('chars').hidden = cl.length < 2;
+  $('chars').innerHTML = cl.map(c => `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}" ${run && c.pid!==cur ? 'disabled' : ''}
+    title="${run && c.pid!==cur ? 'Stop the ' + esc(run) + ' first' : esc(c.name) + ' (game pid ' + c.pid + ')'}">${esc(c.name)}</button>`).join('');
+}
+$('chars').onclick = async e => {
+  const b = e.target.closest('button'); if (!b || b.disabled || b.classList.contains('on')) return;
+  const r = await act({cmd:'client', pid:+b.dataset.pid});
+  if (r.code) msg(r.message || r.code, 'bad');
+  else { msg('now working for ' + b.textContent, 'acc'); targets = []; }
+  poll();
+};
+
+// ---------- state ----------
+async function poll(){
+  try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
+  const run = S.running;
+  if (prevRun && !run) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended: say how, not "building…"
+  prevRun = run;
+  if (run === 'build') msg(S.waiting === 'waiting for materials' ? 'waiting for materials: mine or loot what the Shopping tab shows' : S.waiting ? S.waiting : 'building…', S.waiting ? 'warn' : 'good');
+  $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}${S.waiting === 'waiting for materials' ? ': see Shopping' : ''}</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
+  const unpaired = /not paired|Pair/.test(S.error || '');
+  $('pairb').hidden = !(unpaired || S.pairing.need);
+  $('pairb').textContent = unpaired ? 'Pair with game' : 'Pair again (new permission)'; if (S.pairing.running) $('conn').textContent = S.pairing.status;
+  if (S.version) document.querySelector('.title h1').title = 'CRAFT//GHOST v' + S.version;
+  drawChars(run);
+  if (!updBusy){ $('updb').hidden = !S.update; $('updb').textContent = 'Update to ' + S.update; $('updb').disabled = !!run;
+    $('updb').title = run ? 'Stop the ' + run + ' first' : 'A newer version is on GitHub: download it, check it and restart into it'; }
+  $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³' : '–';
+  $('stopb').disabled = !run; $('stopb').classList.toggle('live', !!run);
+  $('planb').disabled = $('buildb').disabled = !!run;
+  document.querySelectorAll('#scoop button').forEach(b => b.disabled = !!run);
+  $('refuelb').disabled = !!run;
+  document.querySelectorAll('#keep button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === !!S.keep));
+  document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
+  if (Date.now() - qDirty > 3000) queue = S.queue; if (openQ >= queue.length) openQ = -1;
+  $('c-shop').textContent = S.shopping ? (S.shopping.ores.length + S.shopping.cant.length || '✓') : '';
+  const steps = S.plan ? S.plan.items.filter(i => !i.open).flatMap(i => i.steps) : [];
+  const nb = S.plan ? S.plan.items.reduce((n, i) => n + (i.better || []).length, 0) : 0;
+  $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length + (nb ? ' ⚠' + nb : '') : '';
+  $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
+  if (S.loaded && (!targets.length || targetsRev !== S.recipes)) loadTargets(S.recipes);
+  drawQ(); drawTabs();
+}
+addEventListener('blur', () => document.body.classList.add('away')); addEventListener('focus', () => document.body.classList.remove('away'));   // nothing moves while you fly
+drawPicks(); poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

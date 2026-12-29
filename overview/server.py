@@ -1,0 +1,3676 @@
+"""OVERVIEW//GHOST: an EVE-style overview for EVE Frontier, fed by Ghost Protocol.
+
+One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled every POLL_S seconds:
+list_overview + list_targets + get_ship_state = 3 light reads per pass.
+Serves the page on http://127.0.0.1:8765  (run: py server.py)
+"""
+import json, math, re, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from version import VERSION
+import places as pl
+import stars
+import rocks as rk
+import damage as dm
+
+FROZEN = getattr(sys, "frozen", False)
+# Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
+RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+# Files the app writes (window position, travel log).
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "GhostOverview") if FROZEN \
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs")
+os.makedirs(DATA, exist_ok=True)
+# The name this app pairs under in the game (Settings > GHOST PROTOCOL lists it).
+PROGRAM = os.environ.get("GHOST_OVERVIEW_PROGRAM") or "ghost-overview"
+SCOPES = "observe,nav,combat,ship,ui,cargo"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines; Scoop
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # no console window flashing up for ghostprotocol.exe
+
+
+def find_exe():
+    """ghostprotocol.exe of the running game: each client writes registry/<client>.json with its install root."""
+    env = os.environ.get("GHOSTPROTOCOL_EXE")
+    if env and os.path.isfile(env):
+        return env
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    best = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            exe = os.path.join(d.get("root", ""), "bin64", "ghostprotocol.exe")
+            if os.path.isfile(exe) and (best is None or d.get("heartbeat", 0) > best[0]):
+                best = (d.get("heartbeat", 0), exe)
+        except Exception:
+            pass
+    if best:
+        return best[1]
+    for root in (r"C:\CCP\EVE Frontier", os.path.expandvars(r"%ProgramFiles%\CCP\EVE Frontier")):
+        for exe in glob.glob(os.path.join(root, "*", "bin64", "ghostprotocol.exe")):
+            return exe
+    return None
+
+
+def _pid_alive(pid):
+    """True while that process runs (Windows: open it and ask whether it has ended)."""
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x100000 | 0x1000, False, int(pid))   # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            return k.WaitForSingleObject(h, 0) == 0x102            # WAIT_TIMEOUT = still running
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return True
+
+
+game = {"pid": None, "seen": False}
+
+
+def game_running():
+    """The pid of a running game client (registry files can outlive a crash, so the pid is checked)."""
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    if game["pid"] and _pid_alive(game["pid"]):
+        return game["pid"]
+    game["pid"] = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            pid = json.load(open(f, encoding="utf-8")).get("pid")
+            if pid and _pid_alive(pid):
+                game.update(pid=pid, seen=True)
+                return pid
+        except Exception:
+            pass
+    return None
+
+
+# ---------- several game clients: one overview, a button per logged-in character ----------
+CHAR_FILE = os.path.join(DATA, "character.txt")   # the character you picked last
+client = {"pid": None, "name": None, "list": [], "t": 0}
+
+
+def clients():
+    """Running game clients from the registry (pid checked, since a crash can leave its file), oldest first."""
+    if time.time() - client["t"] < 3:
+        return client["list"]
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    out = []
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            if d.get("pid") and _pid_alive(d["pid"]):
+                out.append({"pid": int(d["pid"]), "name": d.get("character_name") or f"client {d['pid']}",
+                            "started": d.get("started_at") or 0})
+        except Exception:
+            pass
+    out.sort(key=lambda c: c["started"])
+    client.update(list=[{"pid": c["pid"], "name": c["name"]} for c in out], t=time.time())
+    return client["list"]
+
+
+# Follow the game window in front: whichever client you're looking at is the one the overview shows.
+FOLLOW_FILE = os.path.join(DATA, "follow.json")
+FOLLOW_S = 0.25           # how often to look which window is in front (asks Windows, not the game)
+FOLLOW_HOLD_S = 0.5       # it has to stay in front this long, so alt-tabbing past a client doesn't switch
+follow = {"on": True, "want": None, "front": None, "hold": False}
+wake_poll = threading.Event()
+try:
+    follow["on"] = json.load(open(FOLLOW_FILE, encoding="utf-8")).get("on") is not False
+except Exception:
+    pass
+
+
+def front_pid():
+    """The process whose window is in front."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        u, p = ctypes.windll.user32, wt.DWORD()
+        u.GetForegroundWindow.restype = wt.HWND
+        u.GetWindowThreadProcessId(wt.HWND(u.GetForegroundWindow()), ctypes.byref(p))
+        return p.value or None
+    except Exception:
+        return None
+
+
+def follow_step(pid, since, now):
+    """One look at the window in front. since: when it came to the front."""
+    if pid != follow["front"]:
+        follow.update(front=pid, hold=False)      # another window came up: a character picked by hand no longer holds
+        return now
+    if follow["on"] and not follow["hold"] and now - since >= FOLLOW_HOLD_S and pid != client["pid"] and \
+            len(client["list"]) > 1 and any(c["pid"] == pid for c in client["list"]):
+        follow["want"] = pid                      # the grid loop makes the switch, between two reads
+        wake_poll.set()
+    return since
+
+
+def follow_loop():
+    since = time.time()
+    while True:
+        since = follow_step(front_pid(), since, time.time())
+        time.sleep(FOLLOW_S)
+
+
+def set_follow(on):
+    with open(FOLLOW_FILE, "w", encoding="utf-8") as f:
+        json.dump({"on": bool(on)}, f)
+    follow.update(on=bool(on), hold=False)
+    return {"note": "showing whichever game window is in front" if on else "staying on the character you pick"}
+
+
+def pick_client():
+    """Keep following the chosen character; if it logged off, take the one you used last, else the first."""
+    cl = clients()
+    if any(c["pid"] == client["pid"] for c in cl):
+        return
+    want = None
+    try:
+        want = open(CHAR_FILE, encoding="utf-8").read().strip().lower()
+    except Exception:
+        pass
+    pick = next((c for c in cl if want and c["name"].lower() == want), None) or (cl[0] if cl else None)
+    switch_client(pick["pid"] if pick else None, save=False)
+
+
+def switch_client(pid, save=True):
+    """Point Ghost Protocol at another client and forget everything about the old one's grid."""
+    c = next((c for c in clients() if c["pid"] == pid), None)
+    if pid is not None and not c:
+        return {"code": "no_client", "message": "that game client is not running any more"}
+    if pid == client["pid"]:
+        return {"client": pid}
+    client.update(pid=pid, name=c["name"] if c else None)
+    if save and c:
+        with open(CHAR_FILE, "w", encoding="utf-8") as f:
+            f.write(c["name"])
+    main_gp.restart()                 # the view follows the new client; running actions keep their own connection
+    memory.clear()
+    coll.update(t=0, sys=None, objects=[], reach=None, every=None)
+    pilots.update(t=0, balls=frozenset(), ships=[])
+    sigs.update(t=0, list=[])
+    perm["t"] = 0
+    global prev
+    prev = {}
+    state.update(ship={}, objects=[], targets=None, kos=[], error=None)
+    return {"client": pid}
+
+
+def pid_args():
+    return ["--pid", str(client["pid"])] if client["pid"] else []
+
+
+# ---------- grid visits: the alarm sounds once per pilot and visit ----------
+VISIT_M = 1000000         # this far from where the visit began is another grid (casts start at this distance too)
+visits = {}               # client pid -> {n, sys, pos, away}
+
+
+def grid_visit(ship):
+    """Number of the current stay on a grid. It goes up when you come back into space, change system or end up far
+    away. A read that failed says nothing, so it changes nothing."""
+    v = visits.setdefault(client["pid"], {"n": 1, "sys": None, "pos": None, "away": False})
+    if ship.get("in_space") is False:
+        v["away"] = True
+    pos, sysid = ship.get("position"), ship.get("solar_system_id")
+    if ship.get("in_space") and pos and sysid:
+        if v["pos"] and (v["away"] or sysid != v["sys"] or math.dist(pos, v["pos"]) > VISIT_M):
+            v["n"] += 1; v["pos"] = None
+        v["away"] = False
+        if not v["pos"]:
+            v.update(pos=pos, sys=sysid)
+    return v["n"]
+
+
+damage = dm.Damage(clear_file=os.path.join(DATA, "damage-cleared.json"))
+
+sys_names = {}            # solar_system_id -> name (list_landmarks gives it; once per system)
+
+
+def system_name(sysid):
+    if not sysid:
+        return None
+    if sysid not in sys_names:
+        r = gp.call("list_landmarks", kind="sun")
+        if r.get("solar_system_name"):
+            sys_names[sysid] = r["solar_system_name"]
+            suns = r.get("landmarks") or []
+            if suns and sysid not in sun_cache:
+                sun_cache[sysid] = suns[0]["position"]
+        else:
+            return None
+    return sys_names[sysid]
+
+
+PORT = int(os.environ.get("GHOST_OVERVIEW_PORT") or 8765)
+POLL_S = 2.0
+COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
+COLL_REACH = 20000.0
+ACTIONS = {"approach", "lock_target", "unlock_target", "select_target"}
+
+
+class GP:
+    def __init__(self, pid=None):
+        self.pid = pid            # None: follow the selected client; a pid: an action's own connection to that client
+        self.lock = threading.Lock()
+        self.p = None
+        self.n = 0
+        self.unpaired = False
+        self.started = 0
+
+    def _start(self):
+        exe = find_exe()
+        if not exe:
+            raise FileNotFoundError("game_not_found")
+        self.started = time.time()
+        self.unpaired = False
+        target = ["--pid", str(self.pid)] if self.pid else pid_args()
+        self.p = subprocess.Popen([exe, "--program", PROGRAM] + target + ["mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                  creationflags=NO_WINDOW)
+        err = self.err = []
+        p = self.p
+
+        def drain():                  # keep the last lines it writes to stderr (and never let that pipe fill up)
+            for line in p.stderr:
+                err.append(line); del err[:-20]
+        threading.Thread(target=drain, daemon=True).start()
+        try:
+            self._init_rpc()
+        except RuntimeError:
+            # A character that never paired this program: ghostprotocol exits at once with not_paired on stderr.
+            for _ in range(20):
+                if p.poll() is not None:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.1)
+            if "not_paired" in "".join(err):
+                self.unpaired = True
+                self.p = None
+                return
+            raise
+
+    def _init_rpc(self):
+        self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                 "clientInfo": {"name": "overview", "version": "1"}})
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.p.stdin.flush()
+        # An unpaired program is offered only Ghost Protocol's general tools, none of the game's commands
+        # (calls then fail "unknown command").
+        tools = (self._rpc("tools/list", {}).get("result") or {}).get("tools") or []
+        self.unpaired = not any(t.get("name") == "get_ship_state" for t in tools)
+
+    def _rpc(self, method, params):
+        self.n += 1
+        rid = self.n
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError("ghostprotocol closed")
+            msg = json.loads(line)
+            if msg.get("id") == rid:
+                return msg
+
+    def call(self, cmd, **args):
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.unpaired and time.time() - self.started < 10:   # look again only now and then
+                        return {"code": "not_paired", "message": REASONS["not_paired"]}
+                    if self.unpaired or self.p is None or self.p.poll() is not None:
+                        self.restart_nolock(); self._start()
+                    if self.unpaired:
+                        return {"code": "not_paired", "message": REASONS["not_paired"]}
+                    msg = self._rpc("tools/call", {"name": cmd, "arguments": args})
+                    if "error" in msg:
+                        return plain_error(dict(msg["error"]))
+                    res = msg["result"]
+                    text = "".join(c.get("text", "") for c in res.get("content", []))
+                    try:
+                        out = json.loads(text)
+                    except Exception:
+                        out = {"code": "error" if res.get("isError") else "text", "message": text[:300]}
+                    if res.get("isError") and isinstance(out, dict):
+                        out.setdefault("code", "error")
+                    return plain_error(out)
+                except Exception as e:
+                    try:
+                        self.p.kill()
+                    except Exception:
+                        pass
+                    self.p = None
+                    if attempt == 2:
+                        if str(e) == "game_not_found":
+                            return {"code": "game_not_found", "message": REASONS["game_not_found"]}
+                        return {"code": "offline", "message": str(e)[:200]}
+
+    def restart_nolock(self):
+        try:
+            self.p and self.p.kill()
+        except Exception:
+            pass
+        self.p = None
+
+    def restart(self):
+        with self.lock:
+            self.restart_nolock()
+
+
+REASONS = {
+    "debug_lines_off": "turn on \"Let programs draw debug lines\" in the game's External Programs settings",
+    "DeniedTargetInvulnerable": "the game won't lock it: target is invulnerable",
+    "no_autohelm": "Approach needs an auto-approach module fitted and online",
+    "not_approachable": "this can't be approached",
+    "unresolved": "not resolved yet: fly closer or scan it",
+    "warp_replaced": "warp is gone: casting replaces it",
+    "too_close": "too close to warp (needs 10,000 km)",
+    "not_locked": "it isn't locked",
+    "not_paired": "not paired with the game yet: press Pair, then click Allow in the game",
+    "game_not_found": "EVE Frontier isn't running, or Ghost Protocol is off (game Settings > GHOST PROTOCOL > Allow external programs)",
+}
+
+
+def plain_error(out):
+    """Turn Ghost Protocol's error shapes into {code, message} with the game's reason up front."""
+    if not isinstance(out, dict) or "code" not in out:
+        return out
+    det = (out.get("data") or {}).get("detail") or {}
+    reason = det.get("game_reason") or det.get("reason") or (out.get("data") or {}).get("code") or out.get("code")
+    if isinstance(reason, int):
+        reason = "error"
+    return {"code": str(reason), "message": REASONS.get(str(reason), out.get("message") or "")}
+
+
+# ---------- one connection per character for actions ----------
+# The overview reads the grid through main_gp (the selected client). Leap, Find shade, Orbit, Fire and Point at
+# each run on a connection of their own to the client they started on, so switching characters doesn't stop them.
+_tls = threading.local()
+main_gp = GP()
+action_gps = set()
+
+
+class Router:
+    """gp.call goes to the calling action's own connection, else to the selected client's."""
+    def call(self, cmd, **args):
+        return (getattr(_tls, "gp", None) or main_gp).call(cmd, **args)
+
+    def restart(self):
+        """Let go of every ghostprotocol.exe (game closed, app closing)."""
+        main_gp.restart()
+        for g in list(action_gps):
+            g.restart()
+
+
+gp = Router()
+
+
+def others_busy():
+    """What the characters you're not viewing are doing (their actions keep running): [{pid, name, text}]."""
+    names = {c["pid"]: c["name"] for c in clients()}
+    out = []
+    for pid in set(job.by) | set(fire.by) | set(cut.by) | set(gtfo.by):
+        if pid == client["pid"] or pid not in names:
+            continue
+        j, f, g, c = job.d(pid), fire.d(pid), gtfo.d(pid), cut.d(pid)
+        bits = [x for x in ((g["status"] if g["running"] else ""), (j["status"] if j["running"] else ""), (f["status"] if f["on"] else ""), (c["status"] if c["on"] else "")) if x]
+        if bits:
+            out.append({"pid": pid, "name": names[pid], "text": " · ".join(bits)})
+    return out
+
+
+def on_own_client(fn):
+    """Wrap an action so it runs on its own connection to the client selected right now."""
+    pid, name = client["pid"], client["name"]
+
+    def run(*a):
+        own = GP(pid) if pid else None
+        if own:
+            action_gps.add(own)
+        _tls.gp, _tls.pid, _tls.who = own, pid, name
+        try:
+            return fn(*a)
+        finally:
+            _tls.gp = _tls.pid = _tls.who = None
+            if own:
+                action_gps.discard(own)
+                own.restart()
+    return run
+
+
+class Slot:
+    """Per-character state (job, fire, point): an action thread sees its own character's, everything else
+    (the page, the buttons) sees the selected character's."""
+    def __init__(self, **defaults):
+        self.defaults, self.by = defaults, {}
+
+    def d(self, pid=None):
+        pid = pid or getattr(_tls, "pid", None) or client["pid"]
+        if pid not in self.by:
+            self.by[pid] = dict(self.defaults)
+        return self.by[pid]
+
+    def __getitem__(self, k): return self.d()[k]
+    def __setitem__(self, k, v): self.d()[k] = v
+    def __contains__(self, k): return k in self.d()
+    def get(self, k, default=None): return self.d().get(k, default)
+    def update(self, *a, **k): self.d().update(*a, **k)
+state = {"ok": False, "t": 0, "ship": None, "targets": None, "objects": [], "error": "starting"}
+prev = {}  # ball_id -> (distance, time)
+coll = {"t": 0, "sys": None, "objects": [], "reach": None, "every": None}
+COLL_SLOW_S = 0.8         # a scan slower than this stalls the game (Dungeon Decor sites: 3.5 s at 20 km)
+COLL_SMALL = 5000         # ... so such systems are scanned only this far (0.2 s there)
+COLL_BUDGET = 0.04        # and never more than this share of the game's time
+perm = {"t": 0, "denied": {}}  # action -> message, for actions this program's pairing does not allow
+
+
+def check_perms():
+    """Which overlay actions the pairing refuses (scope_denied); re-checked every 60 s."""
+    if time.time() - perm["t"] < 60:
+        return
+    r = gp.call("available_commands")
+    cmds = r.get("commands")
+    if isinstance(cmds, list):
+        alias = {"draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock"}       # page action named after the game command it needs
+        perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
+                          if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
+        perm["t"] = time.time()
+
+
+def collidables(ship):
+    """Hulls you can fly into within COLL_REACH, cached COLL_S seconds."""
+    now = time.time()
+    if coll["sys"] != ship.get("solar_system_id"):
+        coll.update(t=0, sys=ship.get("solar_system_id"), objects=[], reach=COLL_REACH, every=COLL_S)
+    if job["running"]:
+        return coll["objects"]        # travelling: keep the game free for the flight
+    if now - coll["t"] >= coll["every"]:
+        t0 = time.time()
+        r = gp.call("list_collision_objects", reach=coll["reach"])
+        took = time.time() - t0
+        if took > COLL_SLOW_S and coll["reach"] > COLL_SMALL:
+            coll["reach"] = COLL_SMALL
+        coll["every"] = max(COLL_S, took / COLL_BUDGET)
+        if "objects" in r:
+            coll.update(t=now, objects=r["objects"])
+        elif r.get("code") != "too_soon":
+            coll.update(t=now, objects=[])
+    return coll["objects"]
+
+
+def is_effect(c):
+    """Effect volumes, not hulls: screen-effect anchors and sphere-only clouds (rift fuel spills)."""
+    tn = (c.get("type_name") or "").lower()
+    if tn.startswith("postprocess"):
+        return True
+    solid = (c.get("pieces") or 0) + (c.get("boxes") or 0)
+    spheres = c.get("spheres") or 0
+    return solid == 0 and (spheres > 50 or (c.get("radius") or 0) < 5)
+
+
+def is_invisible(c):
+    """Hulls with nothing to see: unnamed set dressing the client holds, and site-wide decor meshes."""
+    tn = (c.get("type_name") or "").lower()
+    return not tn or "decor" in tn
+
+
+# ---------- pilot tribes, from public data ----------
+# The game withholds another player's tribe, but Cycle 8 keeps every pilot on the public Sui chain: the Character
+# entity's id is derived from the in-game pilot id, and its identity component holds tribe_id. CCP's public World API
+# names the tribe. Verified 2026-12-19 against get_tribe in game.
+# Chain ids: CCP's live world-contracts deployment (release 1.1.31, Sui testnet).
+C8_REGISTRY = "0x38c29224449f6ddac6ea6c0d0680ebb318c4c373daeb25d6847e9c366f0e2ac8"
+C8_CORE = "0x69391a9f041505d76bca1377f013a71c3330512925a2ba8b66585cd459a63c68"
+C8_TENANT = "stillness"
+SUI_GQL = "https://graphql.testnet.sui.io/graphql"
+WORLD_API = "https://world-api-stillness.live.pub.evefrontier.com/v2/tribes/"
+TRIBE_FILE = os.path.join(DATA, "tribes.json")
+TRIBE_TTL = 6 * 3600          # re-check a pilot's tribe after this long (people change tribes)
+RETRY_S = 300                 # a failed look-up is tried again after this long
+tribes = {"pilots": {}, "names": {}, "queue": [], "mine": None, "busy": False}
+try:
+    _tf = json.load(open(TRIBE_FILE, encoding="utf-8"))
+    tribes["pilots"].update(_tf.get("pilots", {})); tribes["names"].update(_tf.get("names", {}))
+except Exception:
+    pass
+
+
+def _uleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _bstr(x):
+    x = x.encode(); return _uleb(len(x)) + x
+
+
+def _addr(h):
+    return bytes.fromhex(h[2:].rjust(64, "0"))
+
+
+def _struct_tag(a, mod, name, params=()):
+    return b"\x07" + _addr(a) + _bstr(mod) + _bstr(name) + _uleb(len(params)) + b"".join(params)
+
+
+def pilot_object_id(game_id):
+    """Chain object id of a pilot's Character entity (sui derived object keyed EntityKey{id, tenant})."""
+    key = int(game_id).to_bytes(8, "little") + _bstr(C8_TENANT)
+    tag = _struct_tag("0x2", "derived_object", "DerivedObjectKey", [_struct_tag(C8_CORE, "entity_key", "EntityKey")])
+    data = b"\xf0" + _addr(C8_REGISTRY) + len(key).to_bytes(8, "little") + key + tag
+    return "0x" + hashlib.blake2b(data, digest_size=32).hexdigest()
+
+
+def _http_json(url, body=None):
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"content-type": "application/json", "user-agent": "overview-ghost"})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        return json.loads(r.read().decode())
+
+
+def lookup_tribe(game_id):
+    """-> tribe id, or None when the chain has no Character entity (or no identity) for this pilot.
+    Raises when the chain can't be read (network, GraphQL error)."""
+    q = ("query($a:SuiAddress!){object(address:$a){dynamicFields(first:50){nodes{value{... on MoveValue{type{repr} json}}}}}}")
+    d = _http_json(SUI_GQL, {"query": q, "variables": {"a": pilot_object_id(game_id)}})
+    if d.get("errors") and not d.get("data"):
+        raise RuntimeError(str(d["errors"])[:200])
+    for n in (((d.get("data") or {}).get("object") or {}).get("dynamicFields") or {}).get("nodes") or []:
+        v = n.get("value") or {}
+        if "identity::Identity" in ((v.get("type") or {}).get("repr") or ""):
+            return ((v.get("json") or {}).get("inner") or {}).get("tribe_id")
+    return None
+
+
+def tribe_name(tid):
+    k = str(tid)
+    if k not in tribes["names"]:
+        try:
+            t = _http_json(WORLD_API + k)
+            tribes["names"][k] = {"name": t.get("name") or k, "ticker": t.get("nameShort") or ""}
+        except Exception:
+            return None
+    return tribes["names"][k]
+
+
+tribe_list = {"t": 0, "list": []}
+
+
+def all_tribes():
+    """Every tribe CCP's World API knows (name + ticker), cached for an hour."""
+    if time.time() - tribe_list["t"] > 3600 or not tribe_list["list"]:
+        out, off = [], 0
+        while True:
+            d = _http_json(WORLD_API.rstrip("/") + f"?limit=1000&offset={off}")
+            page = d.get("data") or []
+            out += [{"id": str(t.get("id")), "name": t.get("name") or "", "ticker": t.get("nameShort") or ""} for t in page]
+            if len(page) < 1000:
+                break
+            off += 1000
+        tribe_list.update(t=time.time(), list=out)
+    return tribe_list["list"]
+
+
+def check_tribe_entries(names):
+    """For each 'tribe:' line: does it name a real tribe (by name or ticker)? Suggest close ones when not."""
+    lines = [n[6:].strip() for n in names if n.lower().startswith("tribe:")]
+    if not lines:
+        return []
+    try:
+        tl = all_tribes()
+    except Exception as e:
+        return [{"entry": x, "ok": None, "note": "could not reach CCP's tribe list to check"} for x in lines]
+    by = {}
+    for t in tl:
+        by.setdefault(t["name"].lower(), t)
+        if t["ticker"]:
+            by.setdefault(t["ticker"].lower(), t)
+    out = []
+    for x in lines:
+        t = by.get(x.lower())
+        if t:
+            out.append({"entry": x, "ok": True, "name": t["name"], "ticker": t["ticker"]})
+        else:
+            keys = list(by)
+            close = difflib.get_close_matches(x.lower(), keys, n=3, cutoff=0.6)
+            sug = []
+            for k in close:
+                tt = by[k]
+                lab = f'{tt["name"]} [{tt["ticker"]}]' if tt["ticker"] else tt["name"]
+                if lab not in sug:
+                    sug.append(lab)
+            out.append({"entry": x, "ok": False, "suggest": sug})
+    return out
+
+
+def tribe_worker():
+    """One lookup at a time, off the poll thread, so a slow chain read never stalls the overview."""
+    if tribes["mine"] is None:
+        t = gp.call("get_tribe")
+        if t.get("tribe_id"):
+            tribes["mine"] = str(t["tribe_id"]); tribe_name(t["tribe_id"])
+    while tribes["queue"]:
+        pid = tribes["queue"].pop(0)
+        try:
+            tid = lookup_tribe(pid)
+            if tid is not None:
+                tribe_name(tid)
+            tribes["pilots"][pid] = {"tribe": str(tid) if tid is not None else None, "t": time.time(),
+                                     "status": "ok" if tid is not None else "none"}
+        except Exception as e:
+            tribes["pilots"][pid] = {"tribe": None, "t": time.time() - TRIBE_TTL + RETRY_S, "status": "error",
+                                     "error": str(e)[:120]}
+        time.sleep(0.3)
+    try:
+        json.dump({"pilots": tribes["pilots"], "names": tribes["names"]}, open(TRIBE_FILE, "w", encoding="utf-8"))
+    except Exception:
+        pass
+    tribes["busy"] = False
+
+
+def tribe_of(pid):
+    """Cached tribe for a pilot id (queues a look-up when missing or stale).
+    status: ok | pending (not looked up yet) | none (no record on chain) | error (look-up failed, retry_s)."""
+    if not pid:
+        return None
+    pid = str(pid)
+    c = tribes["pilots"].get(pid)
+    if (c is None or time.time() - c["t"] > TRIBE_TTL) and pid not in tribes["queue"]:
+        tribes["queue"].append(pid)
+    if tribes["queue"] and not tribes["busy"]:
+        tribes["busy"] = True
+        threading.Thread(target=tribe_worker, daemon=True).start()
+    if not c:
+        return {"status": "pending"}
+    st = c.get("status") or ("ok" if c.get("tribe") else "none")
+    if st == "error":
+        return {"status": "error", "retry_s": max(0, int(c["t"] + TRIBE_TTL - time.time())), "error": c.get("error")}
+    if not c.get("tribe"):
+        return {"status": "none"}
+    n = tribes["names"].get(c["tribe"]) or {}
+    return {"status": "ok", "id": c["tribe"], "name": n.get("name") or c["tribe"], "ticker": n.get("ticker") or "",
+            "mine": c["tribe"] == tribes["mine"], "named": bool(n)}
+
+
+# ---------- known hostiles (KOS list) ----------
+# One pilot name per line in hostiles.txt (case ignored, # starts a comment), so a tribe can share the same file.
+# A ship whose pilot is on the list is flagged kos; the page raises an alarm when one comes on grid.
+HOSTILES_FILE = os.path.join(DATA, "hostiles.txt")
+hostiles = {"mtime": None, "names": [], "keys": frozenset()}
+
+
+def load_hostiles():
+    try:
+        mt = os.path.getmtime(HOSTILES_FILE)
+    except OSError:
+        hostiles.update(mtime=None, names=[], keys=frozenset()); return
+    if mt == hostiles["mtime"]:
+        return
+    names = []
+    with open(HOSTILES_FILE, encoding="utf-8") as f:
+        for line in f:
+            n = norm_hostile(line)
+            if n and n.lower() not in {x.lower() for x in names}:
+                names.append(n)
+    hostiles.update(mtime=mt, names=names, keys=frozenset(n.lower() for n in names))
+
+
+def norm_hostile(n):
+    n = str(n).split("#")[0].strip()[:80]
+    if n.lower().startswith("tribe:"):
+        n = "tribe: " + n[6:].strip()
+    return n
+
+
+def save_hostiles(names):
+    seen, out = set(), []
+    for n in names:
+        n = norm_hostile(n)
+        if n and n.lower() not in seen:
+            seen.add(n.lower()); out.append(n)
+    with open(HOSTILES_FILE, "w", encoding="utf-8") as f:
+        f.write("# OVERVIEW//GHOST known hostiles: one pilot name per line\n" + "".join(n + "\n" for n in out))
+    hostiles["mtime"] = None; load_hostiles()
+    return hostiles["names"]
+
+
+# Alarm sounds: arrival plays when a hostile comes on grid, swarm when 2 or more are on grid.
+# The user's own file (DATA/alarm-<kind>.*, set with Choose sound) wins; else the bundled default (sounds/<kind>.*):
+# arrival = Pixabay notification (Pixabay Content License), swarm = the author's own clip.
+SOUND_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg"}
+SOUND_KINDS = ("arrival", "swarm")
+SOUND_MAX = 5 * 1024 * 1024
+
+
+def own_sound(kind):
+    for ext in SOUND_TYPES:
+        f = os.path.join(DATA, f"alarm-{kind}{ext}")
+        if os.path.isfile(f):
+            return f
+    return None
+
+
+def sound_file(kind):
+    if kind not in SOUND_KINDS:
+        return None
+    f = own_sound(kind)
+    if f:
+        return f
+    for ext in SOUND_TYPES:
+        f = os.path.join(RES, "sounds", f"{kind}{ext}")
+        if os.path.isfile(f):
+            return f
+    return None
+
+
+def sounds():
+    out = {}
+    for k in SOUND_KINDS:
+        f = sound_file(k)
+        if f:
+            out[k] = f"/sound/{k}?v={int(os.path.getmtime(f))}"
+    out["own"] = [k for k in SOUND_KINDS if own_sound(k)]
+    return out
+
+
+def set_sound(kind, name, b64):
+    """Save the user's chosen file as their alarm (or clear it with b64 None to go back to the default)."""
+    if kind not in SOUND_KINDS:
+        return {"code": "bad_kind"}
+    ext = os.path.splitext(name or "")[1].lower()
+    if b64 is not None and ext not in SOUND_TYPES:
+        return {"code": "bad_type", "message": "use an .mp3, .m4a, .wav or .ogg file"}
+    raw = base64.b64decode(b64) if b64 is not None else None
+    if raw is not None and len(raw) > SOUND_MAX:
+        return {"code": "too_big", "message": "sound files up to 5 MB"}
+    for e in SOUND_TYPES:   # one file per alarm
+        f = os.path.join(DATA, f"alarm-{kind}{e}")
+        if os.path.isfile(f):
+            os.remove(f)
+    if raw is not None:
+        with open(os.path.join(DATA, f"alarm-{kind}{ext}"), "wb") as fh:
+            fh.write(raw)
+    return {"sounds": sounds()}
+
+
+# ---------- shared list: a text file at a URL (the tribe's Discord sync, a GitHub file...), read every 5 min ----------
+SHARED_URL_FILE = os.path.join(DATA, "hostiles-url.txt")
+SHARED_S = 300
+SHARED_MAX = 256 * 1024
+shared = {"url": "", "names": [], "keys": frozenset(), "t": 0, "status": "", "thread": False, "wake": threading.Event()}
+
+
+def fetch_shared():
+    url = shared["url"]
+    if not url:
+        shared.update(names=[], keys=frozenset(), status="", t=0); return
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OverviewGhost", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read(SHARED_MAX + 1)
+        if len(raw) > SHARED_MAX:
+            raise ValueError("file too big (over 256 KB)")
+        names, seen = [], set()
+        for line in raw.decode("utf-8", "replace").splitlines():
+            n = norm_hostile(line)
+            if n and n.lower() not in seen:
+                seen.add(n.lower()); names.append(n)
+        shared.update(names=names, keys=frozenset(seen), t=time.time(), status="ok")
+    except Exception as e:
+        shared["status"] = f"could not read it: {getattr(e, 'reason', None) or e}"   # keep the last good list
+
+
+def shared_loop():
+    while True:
+        fetch_shared()
+        shared["wake"].wait(SHARED_S)
+        shared["wake"].clear()
+
+
+def start_shared():
+    if shared["thread"]:
+        return
+    try:
+        shared["url"] = open(SHARED_URL_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        pass
+    shared["thread"] = True
+    threading.Thread(target=shared_loop, daemon=True).start()
+
+
+def set_shared_url(url):
+    url = (url or "").strip()
+    if url and not url.lower().startswith(("https://", "http://")):
+        return {"code": "bad_url", "message": "the shared list URL must start with https://"}
+    with open(SHARED_URL_FILE, "w", encoding="utf-8") as f:
+        f.write(url)
+    shared["url"] = url
+    start_shared()
+    fetch_shared()
+    return {"shared": shared_info()}
+
+
+def shared_info():
+    nt = sum(1 for n in shared["names"] if n.lower().startswith("tribe:"))
+    return {"url": shared["url"], "pilots": len(shared["names"]) - nt, "tribes": nt, "status": shared["status"],
+            "age_s": int(time.time() - shared["t"]) if shared["t"] else None}
+
+
+def flag_hostiles(objs):
+    load_hostiles()
+    start_shared()
+    on_grid = []
+    keys = hostiles["keys"] | shared["keys"]
+    tkeys = {k[6:].strip() for k in keys if k.startswith("tribe:")}
+    own_t = {k[6:].strip() for k in hostiles["keys"] if k.startswith("tribe:")}
+    for o in objs:
+        pn = o.get("pilot_name")
+        by_name = bool(pn) and pn.lower() in keys
+        by_tribe = bool(o.get("tribe")) and (o["tribe"].lower() in tkeys or (o.get("tribe_ticker") or "").lower() in tkeys)
+        o["kos"] = by_name or by_tribe
+        o["kos_why"] = "pilot" if by_name else ("tribe" if by_tribe else None)
+        # only on the shared list: the right-click menu can't remove it (edit the Discord pin instead)
+        if by_name:
+            o["kos_shared"] = pn.lower() not in hostiles["keys"]
+        elif by_tribe:
+            o["kos_shared"] = not (o["tribe"].lower() in own_t or (o.get("tribe_ticker") or "").lower() in own_t)
+        if o["kos"] and not o.get("ghost"):
+            on_grid.append({"name": pn, "ball_id": str(o.get("ball_id")), "distance": o.get("distance"),
+                            "ticker": o.get("tribe_ticker") or "", "why": o["kos_why"]})
+    return on_grid
+
+
+pilots = {"t": 0, "balls": frozenset(), "ships": []}
+PILOTS_S = 10             # re-read who flies what at least this often, or at once when a new ship appears
+
+
+def merge_pilots(objs):
+    """list_ships names who flies each ship (pilot_name) and who owns it; the overview only has the hull's name."""
+    ships_now = frozenset(str(o.get("ball_id")) for o in objs
+                          if any(w in ((o.get("type_name") or "") + (o.get("group_name") or "")).lower()
+                                 for w in ("assembly", "modular", "ship")))
+    if not (ships_now <= pilots["balls"]) or time.time() - pilots["t"] >= PILOTS_S:
+        r = gp.call("list_ships")
+        if "ships" in r:
+            pilots.update(t=time.time(), balls=ships_now, ships=r["ships"])
+    r = {"ships": pilots["ships"]}
+    by_ball = {str(o.get("ball_id")): o for o in objs}
+    for sh in r.get("ships") or []:
+        o = by_ball.get(str(sh.get("ball_id")))
+        if o is None or sh.get("npc"):
+            continue
+        o["player"] = True
+        o["pilot_name"] = sh.get("pilot_name")
+        o["owner_name"] = sh.get("owner_name") or None
+        o["iff"] = sh.get("iff")
+        o["pilot_id"] = sh.get("pilot_id")
+        tr = tribe_of(sh.get("pilot_id"))
+        if tr:
+            o["tribe_status"] = tr["status"]
+            if tr["status"] == "ok":
+                o["tribe"], o["tribe_ticker"], o["own_tribe"] = tr["name"], tr["ticker"], tr["mine"]
+            elif tr["status"] == "error":
+                o["tribe_retry"] = tr["retry_s"]
+        o["empty"] = sh.get("pilot_name") is None
+
+
+def merge_collidables(objs, ship):
+    by_ball = {str(o.get("ball_id")): o for o in objs}
+    own = ship.get("radius") or 0
+    for c in collidables(ship):
+        b = str(c.get("ball_id"))
+        if b == str(ship.get("ball_id")) or is_effect(c):
+            continue
+        surf = max(0.0, (c.get("gap") or 0) - own)  # gap is from our centre; make it surface-to-surface like the overview
+        o = by_ball.get(b)
+        if o is None and is_invisible(c):
+            continue
+        if o is None:
+            tn = c.get("type_name") or ""
+            o = {"ball_id": b, "type_name": tn or "Unnamed hull", "name": "",
+                 "group_name": "Set dressing" if not tn else "Collidable", "distance": surf, "scenery": True}
+            objs.append(o)
+            by_ball[b] = o
+        o["collide"] = True
+        o["radius"] = c.get("radius")
+        o["hull_gap"] = surf
+    objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
+
+
+# ---------- remembered ships: a d-scan resolves a blob, then it drops back to a signature ----------
+REMEMBER_S = 600          # keep a lost ship this long after it was last placed (resolved or on a matched signature)
+MATCH_MIN_M = 20000       # a signature within its blur (or this, if bigger) of where the ship was counts as that ship
+memory = {}               # ball_id -> {"obj": last row, "pos": [x,y,z], "t": time placed, "sys": system}
+
+
+def world_dir(az, el):
+    """list_overview's bearing is in world axes: azimuth = atan2(z, x), elevation = asin(y)."""
+    a, e = math.radians(az), math.radians(el)
+    return [math.cos(e) * math.cos(a), math.sin(e), math.cos(e) * math.sin(a)]
+
+
+def _sig_fields(sg):
+    d = sg.get("direction") or sg.get("world_direction") or [0, 0, 0]
+    blur = sg.get("blur_radius") or sg.get("blur") or sg.get("radius") or 0
+    sid = sg.get("scan_id") or sg.get("id") or sg.get("signature_id")
+    return d, sg.get("distance") or 0, blur, sid
+
+
+def remember_and_match(objs, ship, sigs, now):
+    """Remember where each player ship was while resolved; when it drops back to a blob, keep its row on the
+    matching signature (or as last seen) instead of letting it vanish. Unmatched blobs get rows of their own."""
+    me = ship.get("position") or [0, 0, 0]
+    sysid = ship.get("solar_system_id")
+    here = {str(o.get("ball_id")) for o in objs}
+    for o in objs:
+        if o.get("player") and o.get("azimuth") is not None and o.get("distance") is not None:
+            u = world_dir(o["azimuth"], o["elevation"])
+            memory[str(o["ball_id"])] = {"obj": dict(o), "pos": [me[i] + u[i] * o["distance"] for i in range(3)],
+                                         "t": now, "sys": sysid}
+    blobs = []
+    for sg in sigs:
+        d, dist, blur, sid = _sig_fields(sg)
+        blobs.append({"sg": sg, "pos": [me[i] + d[i] * dist for i in range(3)], "dist": dist, "dir": d,
+                      "blur": blur, "sid": sid, "used": False})
+    for b, m in list(memory.items()):
+        if m["sys"] != sysid or now - m["t"] > REMEMBER_S:
+            memory.pop(b); continue
+        if b in here:
+            continue
+        best = None
+        for bl in blobs:
+            if bl["used"]:
+                continue
+            gap = math.dist(bl["pos"], m["pos"])
+            if gap <= max(bl["blur"] * 1.5, MATCH_MIN_M) and (best is None or gap < best[0]):
+                best = (gap, bl)
+        row = dict(m["obj"])
+        row.pop("rate", None); row.pop("collide", None)
+        if best:
+            bl = best[1]; bl["used"] = True
+            m["pos"], m["t"] = bl["pos"], now
+            row.update(distance=bl["dist"], ghost="sig", scan_id=bl["sid"], blur=bl["blur"],
+                       azimuth=round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
+                       elevation=round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1))
+        else:
+            row.update(distance=math.dist(me, m["pos"]), ghost="lost", seen_s=int(now - m["t"]))
+        objs.append(row)
+    for bl in blobs:
+        if bl["used"]:
+            continue
+        sg = bl["sg"]
+        objs.append({"ball_id": f"sig:{bl['sid']}", "type_name": "Signature", "group_name": "Signature",
+                     "name": sg.get("title") or "Signature", "distance": bl["dist"], "ghost": "blob",
+                     "scan_id": bl["sid"], "blur": bl["blur"], "count": sg.get("count"),
+                     "azimuth": round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
+                     "elevation": round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1)})
+    objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
+
+
+SIG_S = 6                 # signatures change slowly: read them every 6 s, not every pass
+sigs = {"t": 0, "list": []}
+
+
+def poll():
+    global prev
+    threading.Thread(target=follow_loop, daemon=True).start()
+    while True:
+        t0 = time.time()
+        wake_poll.clear()
+        if not game_running():
+            # no game: let go of ghostprotocol.exe (it runs from the game's bin64; holding it can get in the way
+            # of the launcher) and don't start it again until a game is up
+            gp.restart()
+            state.update(ok=False, t=time.time(), ship={}, objects=[], targets=None, need_pair=False,
+                         error="game not running")
+            time.sleep(3)
+            continue
+        pick_client()
+        want, follow["want"] = follow["want"], None
+        if want and follow["on"] and not follow["hold"]:
+            switch_client(want)
+        now_on = client["pid"]
+        check_perms()
+        ship = gp.call("get_ship_state")
+        if ship.get("solar_system_id"):
+            ship["solar_system_name"] = system_name(ship["solar_system_id"])
+        visit = grid_visit(ship)
+        if ship.get("in_space"):
+            ov = gp.call("list_overview", limit=500, ships_first=True)
+            tg = gp.call("list_targets")
+            objs = ov.get("objects") or []
+            if client["pid"] != now_on:          # you picked another character during this read: don't mix the two
+                continue
+            merge_pilots(objs)
+            merge_collidables(objs, ship)
+            now = time.time()
+            if now - sigs["t"] >= SIG_S:
+                sigs.update(t=now, list=gp.call("list_signatures").get("signatures") or [])
+            remember_and_match(objs, ship, sigs["list"], now)
+            kos = flag_hostiles(objs)
+            if client["pid"] != now_on:
+                continue
+            if "objects" in ov:
+                gtfo_watch(kos)
+            nxt = {}
+            for o in objs:
+                if o.get("ghost"):
+                    continue
+                b = str(o.get("ball_id"))
+                d = o.get("distance")
+                if b in prev and d is not None:
+                    pd, pt = prev[b]
+                    if now - pt > 0.2:
+                        o["rate"] = (d - pd) / (now - pt)  # + opening, - closing
+                if d is not None:
+                    nxt[b] = (d, now)
+            prev = nxt
+            err = ov.get("code") if "objects" not in ov else None
+            state.update(need_pair=False)
+            state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
+                         objects=objs, kos=kos, visit=[now_on, visit], total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
+        else:
+            state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
+                         need_pair=ship.get("code") == "not_paired",
+                         error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
+        wake_poll.wait(max(0.2, POLL_S - (time.time() - t0)))
+
+
+# ---------- Leap travel (Cycle 8 has no warp) ----------
+LEAP_MIN_M = 20000        # Leap only for targets farther than this; nearer ones use Approach
+BRAKE_M = 8000            # let go this far before the stop point, plus LEAD_S of travel (mine.py: brake eats ~13 km)
+LEAD_S = 4.0
+LOG = os.path.join(DATA, "overview-leap.log")
+job = Slot(running=False, status="", stop=False)
+
+
+def jlog(msg, keep=True):
+    job["status"] = msg
+    if not keep:                  # shown on the page only
+        return
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+# ---------- braking: each ship coasts by its own time constant ----------
+# Speed eases off exponentially (EVE-style physics): v(t) = v0 * exp(-t/tau), so letting go at speed v the ship
+# coasts about tau * v before it is slow. Under Leap it speeds up by the same law, v = vmax * (1 - exp(-t/tau)),
+# so tau is measured on every trip, before letting go: heavier ships and full holds show a bigger tau.
+BRAKE_FILE = os.path.join(DATA, "leap-brake.json")
+LEAP_TICK = 0.35          # seconds between reads while Leaping (no faster: it makes the game stutter)
+BRAKE_PAD_M = 2000        # let go this much earlier than the estimate on top
+DEFAULT_TAU = 9.0         # seconds, when nothing is measured or stored yet (cautious)
+
+
+def _brake_db():
+    try:
+        return json.load(open(BRAKE_FILE))
+    except Exception:
+        return {}
+
+
+class Brake:
+    """Per trip: collects (time, speed) while the Leap speeds up, fits tau, and says when to let go.
+    After the trip, records how far the ship really coasted so the next trip in this ship is corrected."""
+
+    def __init__(self, ship):
+        self.key = str(ship.get("ship_item_id") or ship.get("type_name") or "ship")
+        self.saved = _brake_db().get(self.key, {})
+        self.samples = []
+        self.tau_fit = None
+
+    def sample(self, v, vmax):
+        if vmax > 500 and 0.08 * vmax < v < 0.92 * vmax:
+            self.samples.append((time.time(), math.log(vmax - v)))
+            if len(self.samples) >= 4 and self.samples[-1][0] - self.samples[0][0] > 1.5:
+                ts, ys = [p[0] for p in self.samples], [p[1] for p in self.samples]
+                mt, my = sum(ts) / len(ts), sum(ys) / len(ys)
+                den = sum((t - mt) ** 2 for t in ts)
+                slope = sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den if den else 0
+                if slope < 0:
+                    self.tau_fit = min(60.0, max(1.0, -1 / slope))
+
+    def tau(self):
+        t = self.tau_fit or self.saved.get("tau") or DEFAULT_TAU
+        return t * self.saved.get("ratio", 1.1)          # learned correction (starts 10% cautious)
+
+    def coast(self, v):
+        return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M + v * (LEAP_TICK + 0.3)   # + travel until the next read
+
+    def learn(self, v0, coasted):
+        """coasted = metres from letting go to under 100 m/s, at release speed v0."""
+        t = self.tau_fit or self.saved.get("tau") or DEFAULT_TAU
+        if v0 < 500 or coasted <= 0:
+            return
+        ratio = coasted / (t * (v0 - 100))
+        old = self.saved.get("ratio", 1.1)
+        db = _brake_db()
+        db[self.key] = {"tau": round(t, 2), "ratio": round(min(3.0, max(0.5, 0.4 * old + 0.6 * ratio)), 3),
+                        "last_v": round(v0), "last_coast_m": round(coasted)}
+        try:
+            json.dump(db, open(BRAKE_FILE, "w"), indent=1)
+        except Exception:
+            pass
+        jlog(f"braking learned: tau {t:.1f} s, coasted {coasted/1000:.1f} km from {v0:,.0f} m/s")
+
+
+def settle(brake, v0, p0):
+    """After letting go: wait until slow, then teach the brake how far the ship really coasted."""
+    sh = {}
+    for _ in range(90):
+        sh = gp.call("get_ship_state")
+        if (sh.get("speed") or 0) < 100:
+            break
+        time.sleep(0.5)
+    if p0 and "position" in sh:
+        brake.learn(v0, math.dist(p0, sh["position"]))
+
+
+def leap_module():
+    mods = gp.call("list_modules").get("modules", [])
+    leaps = [m for m in mods if m.get("type_name") == "Leap" and m.get("online")]
+    return leaps[0]["module_id"] if leaps else None
+
+
+def leap_to(ball, gap):
+    """Turn onto the target, hold Leap, let go BRAKE_M + LEAD_S of travel before gap, brake, fly the rest."""
+    job.update(running=True, stop=False)
+    leap = None
+    try:
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return jlog("can't see the target: " + plain_error(d).get("message", ""))
+        dist = d["distance"]
+        if dist <= max(gap, LEAP_MIN_M):
+            gp.call("fly_to", ball_id=ball, distance=gap, go_around=True)
+            return jlog(f"close already ({dist/1000:.0f} km): flying the rest")
+        leap = leap_module()
+        if not leap:
+            return jlog("no online Leap module")
+        jlog(f"aligning on target, {dist/1000:,.0f} km")
+        r = gp.call("fly_to", ball_id=ball, distance=gap)
+        if r.get("code"):
+            return jlog("can't turn onto it: " + r.get("message", r["code"]))
+        t_end = time.time() + 45
+        while time.time() < t_end and not job["stop"]:
+            if gp.call("get_direction", ball_id=ball).get("angle_off_nose", 99) < 3:
+                break
+            time.sleep(1)
+        if job["stop"]:
+            return
+        r = gp.call("activate_module", module_id=leap)
+        if r.get("code"):
+            return jlog("Leap refused: " + r.get("message", r["code"]))
+        d0 = gp.call("get_direction", ball_id=ball).get("distance", dist)
+        deadline = time.time() + d0 / 2000 + 30
+        last = d0
+        brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
+        while time.time() < deadline and not job["stop"]:
+            time.sleep(LEAP_TICK)
+            d = gp.call("get_direction", ball_id=ball).get("distance")
+            sh = gp.call("get_ship_state")
+            v = sh.get("speed") or 0
+            brake.sample(v, sh.get("max_speed") or 0)
+            if d is None:
+                jlog("target lost: letting go"); break
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s (coast ~{brake.coast(v)/1000:,.0f} km)")
+            p_rel = sh.get("position")
+            if d < gap + brake.coast(v):
+                break
+            if d > last + 200:
+                jlog("gap opening (passed it): letting go"); break
+            last = d
+            if (sh.get("max_speed") or 0) < 500:   # Leap dropped: press again
+                gp.call("activate_module", module_id=leap)
+        gp.call("deactivate_module", module_id=leap)
+        leap = None
+        gp.call("stop")
+        settle(brake, v, p_rel)
+        if job["stop"]:
+            return
+        d = gp.call("get_direction", ball_id=ball).get("distance")
+        if d is not None and d > gap + 1000:
+            gp.call("fly_to", ball_id=ball, distance=gap, go_around=True)
+            jlog(f"Leap done, {d/1000:,.1f} km out: flying the last bit")
+        else:
+            jlog(f"arrived, {0 if d is None else d/1000:,.1f} km out")
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        if leap:
+            gp.call("deactivate_module", module_id=leap)
+            gp.call("stop")
+        if job["stop"]:
+            jlog("stopped")
+        job["running"] = False
+
+
+def _norm(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+ORBIT_STEP_DEG = 25       # aim this far ahead round the circle
+ORBIT_TICK_S = 3.0        # re-aim every few seconds (3 light reads per tick)
+
+
+def _dot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+LEAP_TICK_S = 0.4         # at Leap speed, re-aim every few tenths of a second (the client sends 4 key changes/s)
+STEER_GAIN = 3.0          # full stick at ~19 deg off
+
+
+def _keys(yaw=0.0, pitch=0.0):
+    return gp.call("set_flight_input", yaw=yaw, pitch=pitch, roll=0.0, brake=0.0,
+                   vertical_strafe=0.0, horizontal_strafe=0.0)
+
+
+def orbit(ball, gap):
+    """No orbit command in Ghost Protocol: aim at a point a little ahead on the circle, re-aimed every tick.
+    Normal speed: fly_to that point. While Leap is held fly_to is refused (leap_engaged), so steer with the
+    flight keys instead (manual flight), and hand back to fly_to when Leap is let go."""
+    job.update(running=True, stop=False)
+    axis = None
+    manual = False            # we switched Assisted Flight off to steer with keys
+    try:
+        jlog(f"orbiting at {gap/1000:,.0f} km")
+        while not job["stop"]:
+            t0 = time.time()
+            d = gp.call("get_direction", ball_id=ball)
+            sh = gp.call("get_ship_state")
+            if "distance" not in d or not sh.get("position"):
+                jlog("target lost: orbit ended"); break
+            me = sh["position"]
+            v = sh.get("speed") or 0
+            leaping = (sh.get("max_speed") or 0) > 500
+            u = d["direction"]                                  # ship -> target
+            tgt = [me[i] + u[i] * d["centre_distance"] for i in range(3)]
+            R = gap + (d["centre_distance"] - d["distance"])   # surface gap -> centre radius
+            r = _norm([-x for x in u])                          # target -> ship
+            if axis is None:                                    # orbit plane: keep the current motion's sense
+                vel = sh.get("velocity") or [0, 0, 0]
+                axis = _cross(r, vel) if math.sqrt(_dot(vel, vel)) > 5 else [0, 1, 0]
+                if math.sqrt(_dot(_cross(axis, r), _cross(axis, r))) < 1e-3:
+                    axis = [1, 0, 0]
+                axis = _norm(axis)
+            t = _norm(_cross(axis, r))
+            # aim further round the circle the faster we go (about 3 s of travel, 25..100 deg)
+            step = max(ORBIT_STEP_DEG, min(100.0, math.degrees(v * 3.0 / max(R, 1.0))))
+            a = math.radians(step)
+            p = _norm([r[i] * math.cos(a) + t[i] * math.sin(a) for i in range(3)])
+            way = [tgt[i] + p[i] * R for i in range(3)]
+            if job["stop"]:
+                break
+            if not leaping:
+                if manual:                                      # Leap let go: release keys, Assisted Flight back
+                    _keys(); gp.call("set_flight_mode", assisted=True); manual = False
+                res = gp.call("fly_to", ball_id=0, x=way[0], y=way[1], z=way[2], distance=100, go_around=True)
+                if "leap" in (str(res.get("code", "")) + str(res.get("message", ""))).lower():
+                    leaping = True
+                elif res.get("code"):
+                    jlog("orbit refused: " + res.get("message", res["code"])); break
+            if leaping:
+                if not manual:
+                    m = gp.call("set_flight_mode", assisted=False)
+                    if m.get("code"):
+                        jlog("can't steer under Leap: " + m.get("message", m["code"])); break
+                    manual = True
+                fi = gp.call("get_flight_input")
+                fwd, up = fi.get("forward"), fi.get("up")
+                if not fwd or not up:
+                    time.sleep(LEAP_TICK_S); continue
+                right = _cross(fwd, up)                         # the game's frame: right = forward x up
+                w = _norm([way[i] - me[i] for i in range(3)])
+                ahead = _dot(w, fwd)
+                ang_r = math.atan2(_dot(w, right), ahead)
+                ang_u = math.atan2(_dot(w, up), ahead)
+                yaw = -max(-1.0, min(1.0, ang_r * STEER_GAIN))   # -1 = nose right
+                pitch = -max(-1.0, min(1.0, ang_u * STEER_GAIN))  # -1 = nose up
+                k = _keys(yaw, pitch)
+                if k.get("code"):
+                    jlog("keys refused: " + k.get("message", k["code"])); break
+            jlog(f"orbiting at {gap/1000:,.0f} km{' (Leap)' if leaping else ''}: now {d['distance']/1000:,.1f} km, {v:,.0f} m/s")
+            time.sleep(max(0.05, (LEAP_TICK_S if leaping else ORBIT_TICK_S) - (time.time() - t0)))
+    except Exception as e:
+        jlog(f"orbit stopped on error: {e}")
+    finally:
+        if manual:
+            _keys()
+            gp.call("set_flight_mode", assisted=True)
+        if job["stop"]:
+            gp.call("stop")   # a re-aim may have gone out just as Stop was pressed
+            jlog("stopped")
+        job["running"] = False
+
+
+pairing = {"running": False, "status": ""}
+
+
+def pair():
+    """Ask the game to pair this app (the player clicks Allow in the game)."""
+    pairing.update(running=True, status="waiting for you to click Allow in the game…")
+    try:
+        exe = find_exe()
+        if not exe:
+            pairing["status"] = REASONS["game_not_found"]; return
+        p = subprocess.run([exe, "--program", PROGRAM] + pid_args() + ["pair", "--scopes", SCOPES], capture_output=True, text=True,
+                           timeout=300, creationflags=NO_WINDOW)
+        out = (p.stdout or "") + (p.stderr or "")
+        if '"scopes"' in out and p.returncode == 0:
+            pairing["status"] = "paired"
+            gp.restart()
+            perm["t"] = 0
+        else:
+            pairing["status"] = "pairing failed: " + out.strip()[:200]
+    except subprocess.TimeoutExpired:
+        pairing["status"] = "pairing timed out: press Pair again"
+    except Exception as e:
+        pairing["status"] = f"pairing failed: {e}"
+    finally:
+        pairing["running"] = False
+
+
+# ---------- Find shade: park on the far side of a solid hull from the sun ----------
+SHADE_MIN_R = 40          # hulls smaller than this (bounding radius, m) cast too small a shadow to hide in
+SHADE_MAX_R = 5000        # bigger bounding spheres are site-wide meshes (Dungeon Decor: 83 km of invisible pieces)
+SHADE_MARGIN = 400        # stop this far past the hull's bounding sphere
+
+
+SHADE_RANGE = 150000      # look this far for something to hide behind (Leap covers the trip)
+
+
+def shade_kind_ok(o):
+    """A real, visible, still thing: not scenery/decor, not a ship, drone or signature."""
+    tn = ((o.get("type_name") or "") + " " + (o.get("group_name") or "")).lower()
+    return (not o.get("scenery") and not o.get("player") and not o.get("ghost")
+            and not any(w in tn for w in ("decor", "set dressing", "ship", "modular", "assembly", "drone",
+                                          "frigate", "destroyer", "cruiser", "rogue", "npc")))
+
+
+def shade_ok(o):
+    """A real, visible hull of a sane size (radius known)."""
+    r = o.get("radius") or 0
+    return shade_kind_ok(o) and SHADE_MIN_R <= r <= SHADE_MAX_R
+
+
+def hull_radius(o):
+    """Radius from the collision data when it is within 20 km, else centre distance minus surface distance."""
+    if o.get("radius"):
+        return o["radius"]
+    d = gp.call("get_direction", ball_id=str(o["ball_id"]))
+    if "centre_distance" in d and "distance" in d:
+        return max(0.0, d["centre_distance"] - d["distance"])
+    return 0
+sun_cache = {}            # solar_system_id -> sun position
+
+
+def sun_pos(sysid):
+    if sysid not in sun_cache:
+        r = gp.call("list_landmarks", kind="sun")
+        suns = r.get("landmarks") or []
+        if not suns:
+            return None
+        sun_cache[sysid] = suns[0]["position"]
+    return sun_cache[sysid]
+
+
+def shade_geom(ship, ball):
+    """The hull's centre and the unit direction pointing away from the sun; None if unseen."""
+    me = ship["position"]
+    d = gp.call("get_direction", ball_id=ball)
+    if "direction" not in d:
+        return None
+    cd = d.get("centre_distance") or d.get("distance")
+    c = [me[i] + d["direction"][i] * cd for i in range(3)]
+    sun = sun_pos(ship.get("solar_system_id"))
+    if not sun:
+        return None
+    return c, _norm([c[i] - sun[i] for i in range(3)])
+
+
+def shade_spot(ship, ball, radius):
+    """World point straight behind the hull from the sun, just outside its bounding sphere; None if unseen."""
+    g = shade_geom(ship, ball)
+    if not g:
+        return None
+    c, a = g
+    return [c[i] + a[i] * (radius + SHADE_MARGIN) for i in range(3)]
+
+
+SHADE_APPROACH_M = 2500   # the Leap aims this far out from the hull on the shade side; the slow leg is short
+SHADE_CLEAR_M = 1500      # the Leap's straight line keeps at least this far off the hull
+
+
+def seg_gap(s, e, c):
+    """Closest distance from point c to the segment s-e."""
+    d = [e[i] - s[i] for i in range(3)]
+    L2 = sum(v * v for v in d) or 1
+    t = max(0.0, min(1.0, sum((c[i] - s[i]) * d[i] for i in range(3)) / L2))
+    return math.dist(c, [s[i] + d[i] * t for i in range(3)])
+
+
+def shade_approach(ship_pos, c, a, r):
+    """Where to Leap to: on the shade side, swung round toward the ship just enough that the straight line there
+    misses the hull. Tries 0..90 degrees round from the shade axis."""
+    rel = [ship_pos[i] - c[i] for i in range(3)]
+    side = [rel[i] - a[i] * sum(rel[j] * a[j] for j in range(3)) for i in range(3)]
+    if math.sqrt(sum(v * v for v in side)) < 1:
+        side = _cross(a, [0, 1, 0]) if abs(a[1]) < 0.9 else _cross(a, [1, 0, 0])
+    side = _norm(side)
+    R = r + SHADE_APPROACH_M
+    for deg in range(0, 91, 10):
+        t = math.radians(deg)
+        u = [a[i] * math.cos(t) + side[i] * math.sin(t) for i in range(3)]
+        p = [c[i] + u[i] * R for i in range(3)]
+        if seg_gap(ship_pos, p, c) >= r + SHADE_CLEAR_M:
+            return p, deg
+    return [c[i] + side[i] * R for i in range(3)], 90
+
+
+def leap_point(p):
+    """Leap in a straight line to a point (same axes as get_ship_state), letting go in time to brake there."""
+    leap = leap_module()
+    if not leap:
+        jlog("no online Leap module: flying at normal speed"); return
+    try:
+        r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=0)
+        if r.get("code"):
+            jlog("can't turn onto it: " + plain_error(r).get("message", r["code"])); return
+        t_end = time.time() + 45
+        while time.time() < t_end and not job["stop"]:
+            sh = gp.call("get_ship_state"); fwd = gp.call("get_flight_input").get("forward")
+            if fwd and "position" in sh:
+                to = _norm([p[i] - sh["position"][i] for i in range(3)])
+                if math.degrees(math.acos(max(-1, min(1, sum(fwd[i] * to[i] for i in range(3)))))) < 3:
+                    break
+            time.sleep(1)
+        if job["stop"]:
+            return
+        gp.call("stop"); time.sleep(0.3)          # end the alignment fly_to, or the Leap would cancel it anyway
+        r = gp.call("activate_module", module_id=leap)
+        if r.get("code"):
+            jlog("Leap refused: " + plain_error(r).get("message", r["code"])); return
+        sh = gp.call("get_ship_state")
+        far = math.dist(sh["position"], p) if "position" in sh else 0
+        last, deadline = 1e30, time.time() + max(120, far / 2000 + 30)
+        brake, v, p_rel = Brake(sh), 0, None
+        while time.time() < deadline and not job["stop"]:
+            time.sleep(LEAP_TICK)
+            sh = gp.call("get_ship_state")
+            d, v = math.dist(sh["position"], p), sh.get("speed") or 0
+            brake.sample(v, sh.get("max_speed") or 0)
+            p_rel = sh["position"]
+            jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s (coast ~{brake.coast(v)/1000:,.0f} km)")
+            if d < brake.coast(v) or d > last + 200:
+                break
+            last = d
+            if (sh.get("max_speed") or 0) < 500:
+                gp.call("activate_module", module_id=leap)
+    finally:
+        gp.call("deactivate_module", module_id=leap)
+        gp.call("stop")
+        try:
+            settle(brake, v, p_rel)
+        except NameError:               # left before the Leap started
+            pass
+
+
+def find_shade(ball=None):
+    job.update(running=True, stop=False)
+    try:
+        ship = gp.call("get_ship_state")
+        if "position" not in ship:
+            return jlog("shade: no ship position")
+        t0 = gp.call("get_temperature")
+        if ball:
+            rows = [o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball) and shade_ok(o)]
+            if not rows:
+                return jlog("shade: can't hide behind that one (scenery, a ship, or too small / too big)")
+        else:
+            rows = [o for o in state.get("objects") or [] if shade_kind_ok(o)
+                    and (o.get("distance") or 1e30) <= SHADE_RANGE]
+            rows = sorted(rows, key=lambda o: o.get("hull_gap") or o.get("distance") or 1e30)[:10]
+            for o in rows:
+                o["radius"] = hull_radius(o)
+            rows = [o for o in rows if shade_ok(o)]
+        if not rows:
+            return jlog("shade: no rock or structure within %d km to hide behind (scenery doesn't count)" % (SHADE_RANGE // 1000))
+        best = None
+        for o in rows:
+            p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R)
+            if p:
+                dd = math.dist(ship["position"], p)
+                r = o.get("radius") or 0
+                drifting = "drift" in (o.get("type_name") or "").lower()
+                score = dd * (1 if r >= 150 and not drifting else 3)   # big, still rocks give real cover
+                if best is None or score < best[3]:
+                    best = (dd, o, p, score)
+        if not best:
+            return jlog("shade: can't place the sun or the hull")
+        dd, o, p, _ = best
+        name = o.get("name") or o.get("type_name") or "hull"
+        if dd > LEAP_MIN_M:
+            c, a = shade_geom(ship, str(o["ball_id"]))
+            ap, deg = shade_approach(ship["position"], c, a, o.get("radius") or SHADE_MIN_R)
+            jlog(f"shade: Leaping to the shade side of {name} ({dd/1000:.0f} km" + (f", {deg} deg round it)" if deg else ")"))
+            leap_point(ap)
+            if job["stop"]:
+                return
+            ship = gp.call("get_ship_state")
+            p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R) or p
+        jlog(f"shade: flying behind {name}. Don't press Leap now: it ends the flight")
+        r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=50, go_around=True)
+        if r.get("code"):
+            return jlog("shade: " + plain_error(r).get("message", r.get("code")))
+        time.sleep(2)
+        while not job["stop"]:
+            fi = gp.call("get_flight_input").get("guided") or {}
+            if not fi.get("flight"):
+                break
+            time.sleep(2)
+        if job["stop"]:
+            return
+        gp.call("stop")
+        time.sleep(3)
+        t1 = gp.call("get_temperature")
+        e0, e1 = t0.get("external"), t1.get("external")
+        end = fi.get("last_end") or "done"
+        if e0 is not None and e1 is not None:
+            verdict = "in shade" if e1 < e0 - 1 else ("already in shade" if e1 < 50 else "no cooler here")
+            jlog(f"shade: {end} behind {name}: outside {e0:.0f} K -> {e1:.0f} K ({verdict})")
+        else:
+            jlog(f"shade: {end} behind {name}")
+    finally:
+        job["running"] = False
+
+
+# ---------- Point at: a line in space from the ship to the object (no API turns the camera) ----------
+POINT_S = 10              # how long the line follows the object
+POINT_TICK = 0.7
+POINT_FAR_M = 500000
+point = Slot(until=0, ball=None, row=None)
+
+
+def _point_end(me):
+    """World point of the object: by ball id when the game can see it, else from the row's bearing (signatures)."""
+    if point.get("pos"):                 # a saved place: only the direction matters, so keep the line short
+        v = [point["pos"][i] - me[i] for i in range(3)]
+        d = math.sqrt(sum(c * c for c in v))
+        return [me[i] + v[i] * min(1.0, POINT_FAR_M / d) for i in range(3)] if d > 1 else None
+    b = point["ball"]
+    if b and not str(b).startswith("sig:"):
+        d = gp.call("get_direction", ball_id=str(b))
+        if "direction" in d:
+            cd = d.get("centre_distance") or d.get("distance") or 0
+            return [me[i] + d["direction"][i] * cd for i in range(3)]
+    o = point["row"] or {}
+    if o.get("azimuth") is not None and o.get("distance") is not None:
+        u = world_dir(o["azimuth"], o["elevation"])
+        return [me[i] + u[i] * o["distance"] for i in range(3)]
+    return None
+
+
+def point_loop():
+    first = True
+    while time.time() < point["until"]:
+        sh = gp.call("get_ship_state")
+        me = sh.get("position")
+        end = _point_end(me) if me else None
+        if end:
+            r = gp.call("draw_line", x1=me[0], y1=me[1], z1=me[2], x2=end[0], y2=end[1], z2=end[2],
+                        color="#ffb43aff", width=3.0, seconds=POINT_TICK * 2, key="overview-point")
+            if first:
+                point["result"] = r
+                first = False
+            if r.get("code"):
+                break
+        time.sleep(POINT_TICK)
+    point["running"] = False
+
+
+def point_at(ball, pos=None):
+    row = None if pos else next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
+    point.update(ball=ball, row=row, pos=pos, until=time.time() + POINT_S, result=None)
+    if not point.get("running"):
+        point["running"] = True
+        threading.Thread(target=on_own_client(point_loop), daemon=True).start()
+    for _ in range(20):                  # wait for the first draw so a refusal reaches the page
+        if point.get("result") is not None or not point.get("running"):
+            break
+        time.sleep(0.1)
+    r = point.get("result") or {}
+    return r if r.get("code") else {"note": f"pointing for {POINT_S} s"}
+
+
+# ---------- saved places ----------
+CAST_MIN_M = 1000000      # Go to: Leap up to here, cast (the game's hop) beyond
+GOTO_MAX_M = 2000000      # when a cast isn't possible, Leap this far at most (~7 minutes)
+CAST_SHORT_M = 2000       # land this far short, so a cast never aims into what stands at the place
+ALIGN_S = 120             # give a heavy ship this long to turn onto the plot
+own_places = pl.Store(os.path.join(DATA, "places.json"))
+tribe_places = pl.Tribe(os.path.join(DATA, "places-sync.json"))
+
+
+def places_info():
+    tribe_places.start()
+    return {"own": own_places.list, "tribe": tribe_places.list, "sync": tribe_places.info()}
+
+
+def place_save(req):
+    """Save where the ship is, or where an object is (its centre)."""
+    sh = gp.call("get_ship_state")
+    me, sysid = sh.get("position"), sh.get("solar_system_id")
+    if not me or not sysid:
+        return {"code": "no_position", "message": plain_error(sh).get("message") if sh.get("code") else "not in space"}
+    pos, name, note = me, req.get("name"), req.get("note") or ""
+    ball = req.get("ball_id")
+    if ball:
+        row = next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball)), None)
+        d = {} if str(ball).startswith("sig:") else gp.call("get_direction", ball_id=str(ball))
+        if "direction" in d:
+            cd = d.get("centre_distance") or d.get("distance") or 0
+            pos = [me[i] + d["direction"][i] * cd for i in range(3)]
+        elif row and row.get("azimuth") is not None and row.get("distance") is not None:
+            u = world_dir(row["azimuth"], row["elevation"])
+            pos = [me[i] + u[i] * row["distance"] for i in range(3)]
+            note = note or "rough spot (from a signature)"
+        else:
+            return {"code": "unknown_object", "message": "can't see it any more, so its spot is unknown"}
+        name = name or (row or {}).get("name") or (row or {}).get("type_name")
+    p = pl.make(name or time.strftime("Place %b %d %H:%M"), note, sysid, system_name(sysid), pos)
+    if not own_places.add([p]):
+        return {"code": "not_saved", "message": f"not saved: already there, or the list is full ({pl.KEEP_MAX})"}
+    return {"note": "saved " + p["name"]}
+
+
+def cast_aim(p, me):
+    """What to cast at: a site of the game's own (p["target"], a stargate), or a hop to just short of the place."""
+    if p.get("target"):
+        return {"target_id": p["target"]}
+    return {"target_id": 0, "distance": math.dist(me, p["pos"]) - CAST_SHORT_M, "x": p["pos"][0], "y": p["pos"][1], "z": p["pos"][2]}
+
+
+def cast_quote(p, me):
+    """The game's own quote for the cast: {ok, why, charge_s, fuel_kg, fuel_held_kg, arrival, settle_s}."""
+    q = gp.call("get_cast_quote", **cast_aim(p, me))
+    if q.get("code"):
+        return {"ok": False, "why": plain_error(q).get("message") or str(q["code"]), "settle_s": 0}
+    settle, ok = q.get("settle_left_s") or 0, bool(q.get("castable"))
+    return {"ok": ok, "why": "" if ok else str(q.get("why_not") or "the game won't cast there"), "settle_s": settle,
+            "charge_s": q.get("charge_s"), "transit_s": q.get("transit_s"), "fuel_kg": q.get("fuel_kg"), "fuel_held_kg": q.get("fuel_held_kg"), "arrival": q.get("arrival")}
+
+
+def cast_turn(name):
+    """Wait while the ship turns onto the plot. Returns "" once aligned, or why it won't be."""
+    jlog(f"cast: turning onto {name}")
+    t_end = time.time() + ALIGN_S
+    while not job["stop"]:
+        st = gp.call("get_cast_status")
+        if (st.get("plot") or {}).get("aligned"):
+            return ""
+        if "plotted" in st and not st["plotted"]:
+            return "the plot was dropped"
+        if time.time() > t_end:
+            return "the ship couldn't turn onto it in time"
+        time.sleep(1)
+    return "stopped"
+
+
+def cast_to(p):
+    """Cast to just short of the place. Returns "" once landed, or why it didn't happen."""
+    me = gp.call("get_ship_state").get("position")
+    if not me:
+        return "no ship position"
+    q = cast_quote(p, me)
+    t_end = time.time() + 60
+    while q["settle_s"] > 0 and time.time() < t_end and not job["stop"]:
+        jlog(f"cast: Emitters settling, {q['settle_s']:.0f} s left")
+        time.sleep(min(5, q["settle_s"] + 0.5))
+        q = cast_quote(p, me)
+    if job["stop"]:
+        return "stopped"
+    if not q["ok"]:
+        return q["why"]
+    gp.call("stop")
+    me = gp.call("get_ship_state").get("position") or me
+    d0 = math.dist(me, p["pos"])
+    committed = done = False
+    try:
+        r = gp.call("cast_plot", **cast_aim(p, me))
+        if r.get("code"):
+            return plain_error(r).get("message") or str(r["code"])
+        why = cast_turn(p["name"])
+        if why:
+            return why
+        committed = True                     # from here a failed answer may still be a cast: abort on the way out
+        r = gp.call("cast_commit")
+        if r.get("code") and r["code"] not in ("timeout", "pipe_error"):
+            return plain_error(r).get("message") or str(r["code"])
+        charging = False
+        t_end = time.time() + (q.get("charge_s") or 20) + (q.get("transit_s") or 5) + 60
+        while time.time() < t_end:
+            if job["stop"]:
+                a = gp.call("cast_abort")
+                if not a.get("code"):
+                    done = True
+                    return "stopped"
+                # already under way: see it land, then stop there
+            st, sh = gp.call("get_cast_status"), gp.call("get_ship_state")
+            ph = st.get("phase") or {}
+            pos = sh.get("position")
+            if pos and math.dist(pos, me) > d0 / 4:      # the old phase stays after a cast, so go by where the ship is
+                if ph.get("name") in (None, "landing") and not ph.get("left_s"):
+                    done = True
+                    return "stopped" if job["stop"] else ""
+                jlog("cast: landing")
+            elif st.get("charging"):
+                charging = True
+                jlog("cast: charging" + (f", {ph['left_s']:.0f} s left" if ph.get("name") == "charge" and ph.get("left_s") else ""))
+            elif charging and ph.get("name") == "stopped":
+                done = True
+                return "the game stopped the charge"
+            time.sleep(1)
+        return "no landing seen: check the game"
+    finally:
+        if not done:                         # never leave a plot or a charge behind
+            gp.call("cast_abort")
+
+
+# ---------- cast to a stargate ----------
+# The game casts to the gate as a site and picks the landing spot beside it. A hop at the gate's own position would
+# end inside its hull (18 km from centre to surface), and the game says such a cast is sure to break.
+SUN_NEVER_M = 5e9         # a cast that breaks near a star can strand the ship: too hot (800 K) to cast out again
+HULL_CLEAR_M = 5000       # casts made right beside a big hull have failed and still burned the fuel
+LIGHT_S = 299792458.0
+
+
+def gate_place(ball):
+    """The stargate of an overview row as something cast_to can take, or why not."""
+    o = next((x for x in state.get("objects") or [] if str(x.get("ball_id")) == str(ball) and not x.get("ghost")), None)
+    if not o:
+        raise ValueError("it isn't on the overview any more")
+    if o.get("group_name") != "Stargate" or not o.get("item_id"):
+        raise ValueError("that isn't a stargate")
+    me = gp.call("get_ship_state").get("position")
+    d = gp.call("get_direction", ball_id=str(ball))
+    if not me or "direction" not in d:
+        raise ValueError("can't see it right now: try again")
+    if d["distance"] < CAST_MIN_M:
+        raise ValueError(f"only {d['distance'] / 1000:,.0f} km away: use Leap to instead")
+    cd = d.get("centre_distance") or d["distance"]
+    return {"name": o.get("name") or "the stargate", "ball": str(ball), "target": o["item_id"],
+            "pos": [me[i] + d["direction"][i] * cd for i in range(3)]}, me
+
+
+def sun_gap(me, to, sun):
+    """(closest the straight line gets to the sun, True when that is on the way and not at one of its ends)."""
+    seg = [to[i] - me[i] for i in range(3)]
+    k = sum((sun[i] - me[i]) * seg[i] for i in range(3)) / (sum(c * c for c in seg) or 1)
+    near = math.dist(sun, [me[i] + max(0.0, min(1.0, k)) * seg[i] for i in range(3)])
+    return near, 0 < k < 1 and near < 0.9 * min(math.dist(sun, me), math.dist(sun, to))
+
+
+def hull_risk():
+    """[text] when a big hull stands too close to cast from here."""
+    hull = next((o for o in sorted(state.get("objects") or [], key=lambda o: o.get("distance") or 0)
+                 if not o.get("ghost") and not o.get("player") and (o.get("collide") or o.get("group_name") == "Stargate")
+                 and (o.get("radius") or 1000) >= 100 and (o.get("distance") or 1e18) < HULL_CLEAR_M), None)
+    return [f"{hull.get('name') or hull.get('type_name') or 'a hull'} is only {hull['distance'] / 1000:.1f} km away: get 5 km clear"] if hull else []
+
+
+def gate_check(p, me):
+    """The quote plus what could go wrong on this line: {.., risks: [text]}; not ok when it must not be flown."""
+    q = dict(cast_quote(p, me), risks=[])
+    sun = sun_pos((gp.call("get_ship_state")).get("solar_system_id"))
+    if sun:
+        near, passing = sun_gap(me, p["pos"], sun)
+        if passing and near < SUN_NEVER_M:
+            return dict(q, ok=False, settle_s=0, why=f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
+        if passing:
+            q["risks"].append(f"passes {near / LIGHT_S:,.0f} light-seconds from the sun")
+    if q.get("arrival") is not None and q["arrival"] < 0.995:
+        q["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
+    q["risks"] += hull_risk()
+    return q
+
+
+def cast_gate(ball, accepted):
+    """Cast to the stargate. accepted: the risks shown on the button when you pressed it the second time."""
+    try:
+        p, me = gate_place(ball)
+        q = gate_check(p, me)
+        if not q["ok"] and not q["settle_s"]:
+            return jlog(f"can't cast to {p['name']}: {q['why']}")
+        if len(q["risks"]) > accepted:
+            return jlog(f"not casting to {p['name']}, something changed: {'; '.join(q['risks'])}")
+        why = cast_to(p)
+        if job["stop"]:
+            return
+        if why:
+            return jlog(f"can't cast to {p['name']}: {why}")
+        d = gp.call("get_direction", ball_id=p["ball"]).get("distance")
+        jlog(f"landed {d / 1000:,.0f} km from {p['name']}" + (": Leap to takes you in" if d < GOTO_MAX_M else ", well short of it: check the game")
+             if d is not None else f"landed: check where {p['name']} is")
+    except Exception as e:
+        jlog(f"cast stopped: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
+# ---------- cast toward a place in another system ----------
+# One cast per press: as far as the ship can go along the straight line to the place's star, landing in open space
+# between the stars, or into the system itself once it's in range. Laid Torches (a Torch Ejector and Torches in the
+# hold) and fitted ones are both quoted, and whichever reaches farther is used.
+CHARGE_USE = 0.98         # plan on this much of a full Capacitor: the need drifts a little between quote and cast
+FUEL_USE = 0.70           # fitted Torches burn fuel for every light-year: keep 30% of what's in the tank
+TOWARD_MAX_LY = 500       # nothing casts farther than this, so don't ask
+RECHARGE_S = 900          # wait this long at most for the Capacitors to fill
+
+
+def torches_held():
+    r = gp.call("list_cargo")
+    return sum(int(i.get("quantity") or 0) for i in r.get("items") or [] if i.get("type_name") == "Cast Torch")
+
+
+def kit_count():
+    """How many Torches a laid cast takes here, 0 when the ship can't lay any."""
+    q = gp.call("get_cast_quote", target_id=0, distance=stars.LY, lanterns=3)
+    if q.get("code") == "not_the_kit":                 # "...quotes that many: pass lanterns 4"
+        m = re.search(r"lanterns (\d+)", str(q.get("message") or ""))
+        return int(m[1]) if m else 0
+    return 0 if q.get("code") else 3
+
+
+def galaxy_at(sysid):
+    """Where the ship is on the star map (light-years), or None."""
+    return stars.star(sysid) or stars.locate(gp.call("list_known_systems", limit=25).get("systems"))
+
+
+def toward_fits(q, cap):
+    """Why this quote can't be cast even with full Capacitors, or "". The charge held right now doesn't count."""
+    if q.get("code"):
+        return str(q.get("message") or q["code"])
+    if q.get("walled"):
+        return f"it needs {q.get('wall_mw') or 0:.0f} MW of spare generator power, you have {q.get('spare_mw') or 0:.1f}"
+    if q.get("no_generator"):
+        return "no generator is running to burn the fuel"
+    if q.get("over_capacity"):
+        return "the ship is heavier than its Torches can carry"
+    if (q.get("temperature_k") or 0) + (q.get("heat_k") or 0) > (q.get("heat_limit_k") or 1e9):
+        return "the ship is too hot"
+    rating = (q.get("reaches") or {}).get("lantern_rating")
+    if rating and (q.get("distance") or 0) > rating:
+        return "it's past the Torches' rating"
+    if q.get("fuel_short") or (q.get("fuel_kg") or 0) > (q.get("fuel_held_kg") or 0) * FUEL_USE:
+        return f"it burns {q.get('fuel_kg') or 0:,.0f} kg of fuel, you have {q.get('fuel_held_kg') or 0:,.0f}"
+    if (q.get("charge_need") or 0) > cap * CHARGE_USE:
+        return f"it needs {q['charge_need']:,.0f} MJ, your Capacitors hold {cap:,.0f}"
+    return ""
+
+
+def toward_reach(kit, want, cap):
+    """(the farthest hop up to want light-years with full Capacitors, why no farther)."""
+    def ask(ly):
+        q = gp.call("get_cast_quote", target_id=0, distance=ly * stars.LY, **({"lanterns": kit} if kit else {}))
+        return toward_fits(q, cap), q
+    hi = min(want, TOWARD_MAX_LY)
+    limit, q = ask(hi)
+    if not limit:
+        return hi, ""
+    if q.get("code"):
+        return 0, limit
+    lo, guess = 0, hi * min(1, cap * CHARGE_USE / (q.get("charge_need") or 1e9)) * 0.995   # the need grows evenly with distance
+    for _ in range(8):
+        why, q = ask(guess)
+        if why:
+            hi, limit = guess, why
+        else:
+            lo = guess
+            if hi - lo < 0.5 or (q.get("charge_need") or 0) > cap * CHARGE_USE * 0.97:
+                break
+        guess = (lo + hi) / 2
+        if guess < 1:
+            break
+    return lo, limit
+
+
+def toward_plan(p):
+    """The next cast toward the place's system: {ok, why, ly, total, left, into, kit, torches, casts, .., risks}."""
+    def no(why):
+        return {"ok": False, "why": why, "risks": []}
+    sh = gp.call("get_ship_state")
+    me, here = sh.get("position"), sh.get("solar_system_id")
+    if not me or not here:
+        return no("no ship position")
+    if docked():
+        return no("you're docked: undock first")
+    to = stars.star(p["sys"])
+    if not to:
+        return no(f"{p['sys_name'] or 'that spot'} isn't on the star map")
+    at = galaxy_at(here)
+    if not at:
+        return no("can't work out where you are on the star map")
+    total = math.dist(at, to)
+    if total < 0.01:
+        return no("you're already there")
+    u = [(to[i] - at[i]) / total for i in range(3)]
+    kit = kit_count()
+    # the game's own distance to that system has to agree, or the line would point the wrong way
+    into = gp.call("get_cast_quote", target_id=p["sys"], **({"lanterns": kit} if kit else {}))
+    if into.get("distance") and abs(into["distance"] / stars.LY - total) > 1:
+        return no(f"the game says {into['distance'] / stars.LY:,.1f} LY to {p['sys_name']}, the star map says {total:,.1f}")
+    cap = gp.call("get_vitals").get("capacitor_capacity") or 0
+    if not cap:
+        return no("can't read your Capacitors")
+    reach, limit, laid = 0, "", 0
+    for k in ([kit] if kit else []) + [0]:
+        if reach and toward_fits(gp.call("get_cast_quote", target_id=0, distance=(reach + 1) * stars.LY), cap):
+            break                                   # the fitted ones don't get past the laid ones: no need to search
+        r, why = toward_reach(k, total, cap)
+        if r > reach:
+            reach, limit, laid = r, why, k
+        limit = limit or why
+        if reach >= total:
+            break
+    if reach < 1:
+        return no(limit or "the ship can't cast between the stars")
+    lan = {"lanterns": laid} if laid else {}
+    plan = {"ok": True, "why": "", "risks": [], "total": total, "kit": laid, "into": False, "at": at, "u": u}
+    if reach >= total:
+        q = into if laid == kit else gp.call("get_cast_quote", target_id=p["sys"], **lan)
+        why = toward_fits(q, cap)
+        if why:
+            return no(f"{p['sys_name']} is in range, but the game won't cast into it: {why}")
+        plan.update(into=True, ly=total, left=0, casts=0)
+        if q.get("arrival") is not None and q["arrival"] < 0.995:
+            plan["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
+    else:
+        plan.update(ly=reach, left=total - reach, casts=math.ceil((total - reach) / reach))
+        q = gp.call("get_cast_quote", target_id=0, distance=reach * stars.LY, **lan)
+    plan.update({k: q.get(k) for k in ("charge_need", "charge_held", "charge_s", "transit_s", "fuel_kg", "settle_left_s")})
+    if laid:
+        plan["torches"] = max(0, torches_held() - laid)
+        if plan["torches"] < plan["casts"] * laid:
+            plan["risks"].append(f"{plan['torches']} Torches left after this, about {plan['casts'] * laid} needed to get there: you could be stranded")
+    elif plan["casts"] and (q.get("fuel_kg") or 0) * (plan["casts"] + 1) > (q.get("fuel_held_kg") or 0):
+        plan["risks"].append("not enough fuel for the casts after this one: you could be stranded")
+    sun = sun_pos(here)
+    if sun:
+        near, passing = sun_gap(me, [me[i] + u[i] * 1e15 for i in range(3)], sun)
+        if passing and near < SUN_NEVER_M:
+            return no(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
+        if passing and near < SUN_NEVER_M * 10:
+            plan["risks"].append(f"passes {near / LIGHT_S:,.0f} light-seconds from the sun")
+    plan["risks"] += hull_risk()
+    return plan
+
+
+def toward_aim(p, plan):
+    if plan["into"]:
+        return {"target_id": p["sys"]}
+    me = gp.call("get_ship_state").get("position")
+    if not me:
+        raise RuntimeError("no ship position")
+    return dict(zip("xyz", (me[i] + plan["u"][i] * 1e13 for i in range(3))), target_id=0, distance=plan["ly"] * stars.LY)
+
+
+def toward_ready(p, plan):
+    """Wait for the Emitters and the Capacitors. Returns "" when the game would cast now, or why it won't."""
+    lan = {"lanterns": plan["kit"]} if plan["kit"] else {}
+    t_end = time.time() + RECHARGE_S
+    while not job["stop"]:
+        q = gp.call("get_cast_quote", **toward_aim(p, plan), **lan)
+        if q.get("castable"):
+            return ""
+        need, held, settle = q.get("charge_need") or 0, q.get("charge_held") or 0, q.get("settle_left_s") or 0
+        if q.get("code") or not (settle or need > held):
+            return str(q.get("message") or q.get("why_not") or "the game won't cast there")
+        if time.time() > t_end:
+            return f"the Capacitors never filled ({held:,.0f} of {need:,.0f} MJ)"
+        jlog(f"cast: Emitters settling, {settle:.0f} s left" if settle else f"cast: Capacitors filling, {held:,.0f} of {need:,.0f} MJ", keep=False)
+        time.sleep(4)
+    return "stopped"
+
+
+def toward_fly(p, plan):
+    """Make the cast. Returns "" once the ship is in another system or in open space, or why it isn't."""
+    start = gp.call("get_ship_state").get("solar_system_id")
+    if plan["into"]:                                # the game casts only into the last system of your route
+        r = gp.call("add_waypoint", system=str(p["sys"]))
+        listed = lambda: any(str(t.get("target_id")) == str(p["sys"]) for t in gp.call("list_cast_targets").get("targets") or [])
+        for _ in range(5):
+            if listed():
+                break
+            time.sleep(1)
+        else:
+            return "it wouldn't go on your route" + (f": {r.get('message')}" if r.get("message") else "")
+    done = False
+    try:
+        if plan["kit"]:
+            r = gp.call("deploy_cast", **toward_aim(p, plan))
+        else:
+            gp.call("stop")
+            r = gp.call("cast_plot", **toward_aim(p, plan))
+            if not r.get("code"):
+                why = cast_turn(p["sys_name"] or p["name"])
+                if why:
+                    return why
+                r = gp.call("cast_commit")
+        if r.get("code") and r["code"] not in ("timeout", "pipe_error", "offline"):    # those may still be a cast
+            return plain_error(r).get("message") or str(r["code"])
+        charging = asked = False
+        t_end = time.time() + (plan.get("charge_s") or 20) + (plan.get("transit_s") or 0) + 120
+        while time.time() < t_end:
+            sh = gp.call("get_ship_state")
+            if sh.get("solar_system_id") not in (None, start):
+                done = True
+                return ""
+            if job["stop"] and not asked:
+                asked = True
+                if not gp.call("cast_abort").get("code"):
+                    done = True
+                    return "stopped"
+                jlog("cast: too late to stop, it's on its way")
+            st = gp.call("get_cast_status")
+            ph = st.get("phase") or {}
+            if st.get("charging"):
+                charging = True
+                if not asked:
+                    jlog("cast: charging" + (f", {ph['left_s']:.0f} s left" if ph.get("name") == "charge" and ph.get("left_s") else ""), keep=False)
+            elif charging and ph.get("name") == "stopped":
+                done = True
+                return "the game stopped the charge"
+            elif charging and not asked:
+                jlog("cast: on its way", keep=False)
+            time.sleep(1)
+        return "no landing seen: check the game"
+    finally:
+        if not done:
+            gp.call("cast_abort")
+
+
+def cast_toward(p, accepted):
+    """One cast toward the place's system. accepted: how many risks the button showed when you pressed it again."""
+    name = p["sys_name"] or p["name"]
+    try:
+        jlog(f"cast toward {name}: checking")
+        plan = toward_plan(p)
+        if job["stop"]:
+            return
+        if not plan["ok"]:
+            return jlog(f"can't cast toward {name}: {plan['why']}")
+        if len(plan["risks"]) > accepted:
+            return jlog(f"not casting toward {name}, something changed: {'; '.join(plan['risks'])}")
+        why = toward_ready(p, plan) or toward_fly(p, plan)
+        if why:
+            return None if job["stop"] else jlog(f"can't cast toward {name}: {why}")
+        jlog("cast: landing")
+        t_end, sh = time.time() + 60, {}
+        while time.time() < t_end:                  # the new system takes a few seconds to load
+            sh = gp.call("get_ship_state")
+            if sh.get("position"):
+                break
+            time.sleep(2)
+        if sh.get("solar_system_id") == p["sys"]:
+            jlog(f"landed in {name}: Go to takes you to {p['name']}")
+        else:
+            at = galaxy_at(sh.get("solar_system_id"))
+            left = math.dist(at, stars.star(p["sys"])) if at else None
+            held = f", {torches_held()} Torches left" if plan["kit"] else ""
+            jlog((f"landed: {left:,.1f} LY to {name}" if left is not None else f"landed short of {name}") + held + ". Press Cast toward again to go on")
+        job["stop"] = False                         # a Stop pressed too late has nothing left to stop
+    except Exception as e:
+        jlog(f"cast stopped: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
+# ---------- GTFO: an emergency cast to open space ----------
+# It goes straight ahead, so there's no turn to wait for: only the charge, and the game forming the Aperture after it.
+# Short on purpose: 5,000 light-seconds takes twice as long to charge.
+GTFO_KM = (100000, 50000, 30000)      # the farthest of these the ship can pay for
+GTFO_TRIES = 3
+GTFO_GIVE_UP_S = 180
+gtfo = Slot(running=False, status="", stop=False, why="")
+GTFO_FILE = os.path.join(DATA, "gtfo.json")
+gtfo_auto = {"on": False, "who": None, "seen": frozenset()}
+try:
+    gtfo_auto["on"] = json.load(open(GTFO_FILE, encoding="utf-8")).get("auto") is True
+except Exception:
+    pass
+
+
+def gtfo_log(msg):
+    gtfo["status"] = "GTFO: " + msg
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "GTFO: " + msg + "\n")
+    except Exception:
+        pass
+
+
+def docked():
+    """True, False, or None when the game doesn't say. (The game would let a docked ship cast.)"""
+    if (gp.call("get_ship_state") or {}).get("berthed"):
+        return True
+    r = gp.call("available_commands")
+    if not isinstance(r.get("commands"), list):
+        return None
+    return bool((r.get("situation") or {}).get("docked_anywhere")) or \
+        any(c.get("reason") == "docked" for c in r["commands"] if c.get("name") == "stop")
+
+
+def gtfo_quote():
+    """(quote, km) for the farthest hop straight ahead the ship can make, or (None, why not)."""
+    shaky, why = None, "no answer from the game"
+    for km in GTFO_KM:
+        q = gp.call("get_cast_quote", target_id=0, distance=km * 1000)
+        if q.get("code"):
+            why = plain_error(q).get("message") or str(q["code"])
+            if q["code"] in ("offline", "not_paired", "game_not_found", "scope_denied", "no_casting_vector"):
+                break
+            continue
+        if q.get("castable") or q.get("settle_left_s"):
+            if (q.get("arrival") if q.get("arrival") is not None else 1) >= 0.5:
+                return q, km
+            shaky = shaky or (q, km)          # likely to break on the way: still off grid, so better than staying
+        else:
+            why = q.get("why_not") or why
+    return shaky or (None, why)
+
+
+def gtfo_wait(s):
+    """Sleep, but wake up at once when cancelled. True when cancelled."""
+    t_end = time.time() + s
+    while time.time() < t_end and not gtfo["stop"]:
+        time.sleep(min(0.25, max(0.01, t_end - time.time())))
+    return gtfo["stop"]
+
+
+def gtfo_cast(me, step):
+    """One try, fast: plot and commit at once, and only ask what's wrong when the game refuses.
+    Returns "gone", "stopped", or why it failed."""
+    km, done, t_end = GTFO_KM[0], False, time.time() + GTFO_GIVE_UP_S
+    try:
+        while True:
+            # no turning: it casts wherever the Emitters point now, and anywhere will do
+            r = gp.call("cast_plot", target_id=0, distance=km * 1000, align=False)
+            step("plot")
+            if gtfo["stop"]:
+                return "stopped"
+            if not r.get("code"):
+                r = gp.call("cast_commit")
+                step("commit")
+            if not r.get("code") or r["code"] in ("timeout", "pipe_error", "offline"):
+                break
+            why = plain_error(r).get("message") or str(r["code"])
+            st = gp.call("get_cast_status")
+            if st.get("charging") or (st.get("phase") or {}).get("left_s"):
+                done = True
+                gtfo_log("a cast is already under way: letting that one go")
+                return "gone"
+            q, km2 = gtfo_quote()
+            if q is None:
+                return str(km2)
+            settle = q.get("settle_left_s") or 0
+            if time.time() > t_end or (settle <= 0 and km2 >= km):
+                return why                        # nothing the quote explains: the game just won't
+            km = km2
+            t_settled = time.time() + settle
+            while time.time() < t_settled:        # nothing can cast before the Emitters settle
+                left = t_settled - time.time()
+                gtfo_log(f"Emitters settling, {left:.0f} s until it can charge")
+                if gtfo_wait(min(1, left)):
+                    return "stopped"
+        gtfo_log("charging")
+        me = gp.call("get_ship_state").get("position") or me
+        charging, t_end = False, time.time() + 120
+        while time.time() < t_end:
+            st = gp.call("get_cast_status")
+            ph = st.get("phase") or {}
+            name, left = ph.get("name"), ph.get("left_s")
+            if gtfo["stop"] and not gp.call("cast_abort").get("code"):
+                done = True
+                return "stopped"                  # else the charge is done and it can't be called back
+            pos = gp.call("get_ship_state").get("position")
+            if me and pos and math.dist(pos, me) > km * 500:
+                done = True
+                step("jump")
+                gtfo_log(f"out: {math.dist(pos, me) / 1000:,.0f} km from where you were")
+                return "gone"
+            tail = f", {left:.0f} s left" if left else ""
+            if name == "charge":
+                charging = True
+                gtfo_log("charging" + tail)
+            elif charging and name == "stopped":
+                done = True
+                return "the game stopped the charge"
+            elif charging and name == "formation":
+                gtfo_log("locked in, the Aperture is forming" + tail)
+            elif charging and name:
+                gtfo_log("going")
+            time.sleep(0.5)
+        return "no jump seen"
+    finally:
+        if not done:
+            gp.call("cast_abort")
+
+
+def gtfo_run(why):
+    """Drop everything and cast away. why: "" for the button, else the hostile who set it off."""
+    t0, times = time.time(), []
+
+    def step(name):
+        times.append(f"{name} {time.time() - t0:.1f}")
+    try:
+        gtfo_log(f"{why} on grid, leaving" if why else "leaving")
+        d = docked()
+        step("docked?")
+        if d or (d is None and why):
+            return gtfo_log("you're docked, so it stays put" if d else "can't tell whether you're docked, so press the button yourself")
+        if job["running"]:                    # a flight, Leap, Orbit or Scoop has the helm: take it back
+            job["stop"] = True
+            leap = leap_module()
+            if leap:
+                gp.call("deactivate_module", module_id=leap)
+            gp.call("stop")
+            t_end = time.time() + 8
+            while job["running"] and time.time() < t_end and not gtfo["stop"]:
+                time.sleep(0.2)
+            step("job stopped")
+        me = gp.call("get_ship_state").get("position")
+        for n in range(GTFO_TRIES):
+            r = gtfo_cast(me, step)
+            if r == "gone":
+                return
+            if r == "stopped" or gtfo["stop"]:
+                return gtfo_log("cancelled")
+            if n + 1 < GTFO_TRIES:
+                gtfo_log(f"{r}: trying again")
+                if gtfo_wait(1):
+                    return gtfo_log("cancelled")
+        gtfo_log(f"CAN'T CAST: {r}")
+    except Exception as e:
+        gtfo_log(f"failed: {e}")
+    finally:
+        try:
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "GTFO timing (s): " + ", ".join(times) + "\n")
+        except Exception:
+            pass
+        gtfo["running"] = False
+
+
+def gtfo_start(why=""):
+    if gtfo["running"]:
+        return False
+    gtfo.update(running=True, stop=False, why=why, status="GTFO: leaving")
+    threading.Thread(target=on_own_client(gtfo_run), args=(why,), daemon=True).start()
+    return True
+
+
+def gtfo_watch(kos):
+    """Called on every read of the grid: leave when a hostile shows up who wasn't there on the last one."""
+    who = (client["pid"], client["name"])
+    now = frozenset(k["name"].lower() for k in kos if k.get("name") and k["name"] != client["name"])
+    first = gtfo_auto["who"] != who           # just started, or you switched characters: only look around
+    new = now - gtfo_auto["seen"]
+    gtfo_auto.update(who=who, seen=now)
+    if gtfo_auto["on"] and new and not first:
+        k = min((k for k in kos if (k.get("name") or "").lower() in new), key=lambda k: k.get("distance") or 0)
+        gtfo_start(k["name"])
+
+
+def gtfo_set_auto(on):
+    with open(GTFO_FILE, "w", encoding="utf-8") as f:
+        json.dump({"auto": bool(on)}, f)
+    gtfo_auto["on"] = bool(on)
+    return {"note": "GTFO will go off when a hostile lands on grid" if on else "automatic GTFO is off"}
+
+
+def goto_place(p):
+    """Cast to a saved place over 1,000 km away, Leap when it's over 20 km, then fly the rest."""
+    job.update(running=True, stop=False)
+    try:
+        def ship_at():
+            sh = gp.call("get_ship_state")
+            if "position" not in sh:
+                raise RuntimeError("no ship position")
+            if sh.get("solar_system_id") != p["sys"]:
+                raise RuntimeError(f"{p['name']} is in another system")
+            return math.dist(sh["position"], p["pos"])
+        d = ship_at()
+        if d > CAST_MIN_M:
+            why = cast_to(p)
+            if job["stop"]:
+                return
+            d = ship_at()
+            if why and d > GOTO_MAX_M:
+                return jlog(f"can't cast to {p['name']}: {why}")
+            if not why:
+                jlog(f"landed {d/1000:,.1f} km from {p['name']}")
+                if d > GOTO_MAX_M:
+                    return
+            else:
+                jlog(f"no cast ({why}): Leaping instead")
+        if d > LEAP_MIN_M:
+            leap_point(p["pos"])
+            if job["stop"]:
+                return
+            d = ship_at()
+            if d > LEAP_MIN_M * 1.5:
+                gp.call("stop")
+                return jlog(f"stopped {d/1000:,.0f} km short of {p['name']}: {job['status']}")
+        for attempt in range(4):
+            r = gp.call("fly_to", ball_id=0, x=p["pos"][0], y=p["pos"][1], z=p["pos"][2], distance=100, go_around=True)
+            if r.get("code"):
+                return jlog("can't fly there: " + plain_error(r).get("message", r["code"]))
+            jlog(f"{d/1000:,.1f} km out: flying the last bit to {p['name']}")
+            t_fly = time.time()
+            time.sleep(2)
+            while not job["stop"]:
+                fi = gp.call("get_flight_input")
+                g = fi.get("guided") or {}
+                if not fi.get("code") and not g.get("flight"):
+                    break
+                time.sleep(2)
+            # just after a cast the game may still be ending the landing, which drops the flight: go again
+            if job["stop"] or not str(g.get("last_end") or "").startswith("the game took") or time.time() - t_fly > 10:
+                break
+            time.sleep(4)
+            if job["stop"]:
+                break
+        if not job["stop"]:
+            jlog(f"{p['name']}: {g.get('last_end') or 'done'}, {ship_at()/1000:,.1f} km away")
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
+def place_cmd(cmd, req):
+    pid = str(req.get("id") or "")
+    if cmd == "place_save":
+        return place_save(req)
+    if cmd == "place_import":
+        got = pl.from_text(req.get("text"))
+        if not got:
+            return {"code": "no_places", "message": "no place code in that text (it starts with [place])"}
+        n = own_places.add(got)
+        return {"note": f"added {n} place{'' if n == 1 else 's'}" + (f", {len(got)-n} already there" if n < len(got) else "")}
+    if cmd == "place_sync":
+        return tribe_places.set(req.get("url"), req.get("key"))
+    if cmd == "place_edit":
+        return {"note": "saved"} if own_places.edit(pid, req.get("name"), req.get("note")) else {"code": "gone", "message": "that place is gone"}
+    if cmd == "place_remove":
+        return {"note": "removed"} if own_places.remove(pid) else {"code": "gone", "message": "that place is gone"}
+    p = own_places.get(pid) or tribe_places.get(pid)
+    if not p:
+        return {"code": "gone", "message": "that place is gone"}
+    if cmd == "place_code":
+        return {"code_line": pl.to_code(p)}
+    if cmd == "place_route":
+        r = gp.call("add_waypoint", system=str(p["sys"]))
+        return plain_error(r) if r.get("code") else {"note": f"{p['sys_name'] or p['sys']} added to your route"}
+    if cmd == "place_toward_quote":
+        return {"plan": toward_plan(p)}
+    if cmd == "place_toward":
+        if job["running"]:
+            return {"code": "busy", "message": "already travelling: Stop first"}
+        job.update(running=True, stop=False, status="cast: checking")
+        threading.Thread(target=on_own_client(cast_toward), args=(p, int(req.get("risks") or 0)), daemon=True).start()
+        return {"started": True}
+    if (state.get("ship") or {}).get("solar_system_id") != p["sys"]:
+        return {"code": "other_system", "message": f"{p['name']} is in another system"}
+    if cmd == "place_point":
+        return point_at(None, p["pos"])
+    if cmd == "place_quote":
+        me = gp.call("get_ship_state").get("position")
+        return {"quote": cast_quote(p, me)} if me else {"code": "no_position", "message": "no ship position"}
+    if cmd == "place_goto":
+        if job["running"]:
+            return {"code": "busy", "message": "already travelling: Stop first"}
+        job["running"] = True
+        threading.Thread(target=on_own_client(goto_place), args=(p,), daemon=True).start()
+        return {"started": True}
+    return {"code": "not_allowed"}
+
+
+# ---------- rock scans: post what your Material Analyzer found to the tribe's Discord ----------
+rock_poster = rk.Poster(os.path.join(DATA, "rock-post.json"))
+rock_ready = {}           # post id -> (time, summary, ball ids), shown to you and waiting for the second press
+rock_done = {}            # ball id -> share analyzed when it was posted: the same scan isn't posted twice
+ROCK_NEAR = 10            # nothing selected: look for an analyzed rock among this many nearest
+ROCK_PIECES_M = 5000      # pieces of one Shocked rock lie this close together
+
+
+def rock_posted(ball, r):
+    return (r.get("analyzed_share") or 0) <= rock_done.get(str(ball), -1) + 0.01
+
+
+def rock_find(ball):
+    """The analyzed rock to post (the selected one, else the nearest) with the other pieces of it: (row, {ball: reading})."""
+    rows = [o for o in state.get("objects") or [] if o.get("group_name") == "Asteroid" and not o.get("ghost")]
+    rows.sort(key=lambda o: o.get("distance") or 0)
+    pick = [o for o in rows if str(o["ball_id"]) == str(ball)] if ball else rows[:ROCK_NEAR]
+    if not pick:
+        raise ValueError("select an asteroid" if ball else "no asteroid around")
+    old = False
+    for o in pick:
+        r = gp.call("get_rock_analysis", ball_id=str(o["ball_id"]))
+        if rk.analyzed(r):
+            if ball or not rock_posted(o["ball_id"], r):
+                break
+            old = True
+        if r.get("code") in ("scope_denied", "offline", "not_paired", "game_not_found"):
+            raise ValueError(r.get("message") or r["code"])
+    else:
+        if old:
+            raise ValueError("you already posted the scans near you")
+        raise ValueError("nothing analyzed on it yet: hold your Material Analyzer on it first" if ball
+                         else "no analyzed rock near you: scan one with your Material Analyzer first")
+    got = {str(o["ball_id"]): r}
+
+    def at(x):
+        u = world_dir(x["azimuth"], x["elevation"])
+        return [c * x["distance"] for c in u]
+    if (o.get("name") or "").startswith("Shocked ") and o.get("azimuth") is not None:
+        main = (r["materials"][0].get("variant") or {}).get("variant_id")
+        for x in rows:
+            if len(got) >= rk.PIECES_MAX:
+                break
+            if x is o or x.get("name") != o["name"] or x.get("azimuth") is None or math.dist(at(x), at(o)) > ROCK_PIECES_M:
+                continue
+            q = gp.call("get_rock_analysis", ball_id=str(x["ball_id"]))
+            if rk.analyzed(q) and main in [(m.get("variant") or {}).get("variant_id") for m in q["materials"]]:
+                got[str(x["ball_id"])] = q
+    return o, got
+
+
+def rock_cmd(cmd, req):
+    if cmd == "rock_setup":
+        return rock_poster.set(req.get("url"), req.get("key"))
+    if cmd == "rock_system":
+        rock_poster.show_system(req.get("on"))
+        return {}
+    if cmd == "rock_preview":
+        if not rock_poster.url:
+            return {"code": "not_set_up", "message": "set the bot's address and rock key first (Bot setup)"}
+        o, got = rock_find(req.get("ball_id"))
+        if all(rock_posted(b, r) for b, r in got.items()):
+            return {"code": "posted", "message": "you already posted this scan"}
+        sysid = (state.get("ship") or {}).get("solar_system_id")
+        s = rk.summary(o.get("name") or o.get("type_name") or "Rock", list(got.values()), client["name"],
+                       system_name(sysid) if rock_poster.system and sysid else "")
+        now = time.time()
+        for k in [k for k, v in rock_ready.items() if now - v[0] > 60]:
+            del rock_ready[k]
+        rid = os.urandom(6).hex()
+        rock_ready[rid] = (now, s, {b: r.get("analyzed_share") or 0 for b, r in got.items()})
+        return {"id": rid, "line": rk.line(s) + (f", in {s['system']}" if s["system"] else ", system name off")}
+    if cmd == "rock_post":
+        _, s, balls = rock_ready.pop(str(req.get("id")), (0, None, None))
+        if not s:
+            return {"code": "expired", "message": "press Post rock scan again"}
+        why = rock_poster.post(s)
+        if why:
+            return {"code": "not_posted", "message": "not posted: " + why}
+        rock_done.update(balls)
+        return {"note": f"posted {s['name']} to Discord"}
+    return {"code": "not_allowed"}
+
+
+# ---------- Fire: keep every weapon on the active target (hit-scan guns aim at its centre, slugs are led) ----------
+FIRE_TICK = 0.6           # seconds between aim updates; single-shot guns fire again as soon as they are ready
+fire = Slot(on=False, status="", stop=False, ball=None)   # ball: shoot this one, locked or not; None = the active target
+
+
+def fire_ball(ball):
+    """The row to shoot without a lock, checked: (ball id, None) or (None, why not)."""
+    o = next((x for x in state.get("objects") or [] if str(x.get("ball_id")) == str(ball)), None) if ball else None
+    if not o:
+        return None, "select what to shoot first (no lock needed), or lock it and Make active"
+    if o.get("ghost"):
+        return None, "that's only a last known spot: nothing there to shoot"
+    if o.get("own_tribe"):
+        return None, "that's your own tribe: not firing"
+    return str(o["ball_id"]), None
+
+
+GUNS_S = 2.0              # re-read the weapons this often: a reloading or just-onlined gun rejoins
+FIRE_GIVE_UP_S = 15.0     # stop when no gun could fire for this long
+WAIT_CODES = ("empty", "offline", "cooldown")
+# Beam reach by module type, from the game files (neotypeproperty "Range" rolls per crafted module: Cutting Laser
+# 9.9-14.4 km; players see ~12 km). Fire holds beams until the target is this close: out of reach they light up and do nothing.
+# Railgun: 45 km, times the slug's range roll (0.90 at worst).
+REACH_M = {"Cutting Laser": 12500, "Railgun": 40500}
+# Shots that fly (the charge's maxVelocity in the game files, m/s). The slug keeps your ship's own speed, so the lead
+# comes from how the target moves relative to you: the same sum as the game's lead marker. No entry = hit-scan.
+SHOT_MPS = {"Railgun": 8000.0}
+# Readings come in up to ~0.3 s early or late (measured 2026-12-26: a ship at constant speed reads 72-152 m/s over
+# 1.5 s), so the motion is a straight-line fit over a long watch, started over only when the target really turns.
+TRACK_S = 7.0             # the target's motion is measured over this long...
+TRACK_MIN_S = 2.0         # ... and a slug waits until it has been watched at least this long
+TRACK_MIN_N = 5           # ... with this many readings
+TURN_M = 25.0             # this far off the line sideways = it turned (uneven timing only shifts readings along the line)
+SLUG_TICK = 0.3           # look this often while slugs are led
+SLUG_GAP_S = 1.5          # after a slug, leave that gun alone this long (it needs 2.8-4.4 s): more readings instead
+SEND_S = 0.05             # a shot's way to the server
+REFIRE_GAP_S = 1.5        # a dropped beam only takes again after a stop and a short pause
+
+
+def track_fit(track):
+    """Straight line through [(time, offset from us)]: (mean time, offset then, velocity relative to us)."""
+    n = len(track)
+    tm = sum(t for t, _ in track) / n
+    den = sum((t - tm) ** 2 for t, _ in track) or 1e-9
+    return tm, [sum(p[i] for _, p in track) / n for i in range(3)], \
+        [sum((t - tm) * p[i] for t, p in track) / den for i in range(3)]
+
+
+def off_line(fit, p):
+    """How far p lies sideways from the fitted path (metres)."""
+    _, at, v = fit
+    d = [p[i] - at[i] for i in range(3)]
+    sp2 = _dot(v, v)
+    k = _dot(d, v) / sp2 if sp2 > 1 else 0
+    return math.sqrt(sum((d[i] - k * v[i]) ** 2 for i in range(3)))
+
+
+def track_add(track, t, p):
+    """The track with a new reading; only the newest ones are kept once the last two both lie off the old path."""
+    track = [s for s in track if t - s[0] <= TRACK_S] + [(t, p)]
+    if len(track) >= TRACK_MIN_N + 2:
+        fit = track_fit(track[:-2])
+        if all(off_line(fit, q) > TURN_M for _, q in track[-2:]):
+            return track[-3:]
+    return track
+
+
+def rel_motion(track):
+    """The path to lead by (see track_fit), None until the target has been watched long enough."""
+    if len(track) < TRACK_MIN_N or track[-1][0] - track[0][0] < TRACK_MIN_S:
+        return None
+    return track_fit(track)
+
+
+def lead_dir(p, v, speed):
+    """Unit direction that puts a shot flying at speed on a target at offset p moving at v (both relative to us);
+    None if it can't catch it."""
+    a, b, c = _dot(v, v) - speed * speed, 2 * _dot(p, v), _dot(p, p)
+    if a >= 0 or c <= 0:
+        return None                                # the target outruns the slug
+    t = (-b - math.sqrt(b * b - 4 * a * c)) / (2 * a)
+    return _norm([p[i] + v[i] * t for i in range(3)])
+
+
+def weapons():
+    """Fitted modules that fire with fire_weapon: {module id: {name, mode, ready, why}} (ready = can fire now)."""
+    out = {}
+    for m in gp.call("list_abilities").get("modules") or []:
+        act = next((a for a in m.get("abilities") or [] if "fire_weapon" in (a.get("commands") or [])), None)
+        if not act:
+            continue
+        why = None if m.get("online") else "offline"
+        if why is None and not act.get("usable"):
+            why = act.get("reason") or "not ready"
+        out[m["module_id"]] = {"name": m.get("name") or "weapon", "mode": m.get("fire_mode") or "single",
+                               "reach": REACH_M.get(m.get("type_name") or m.get("name") or ""),
+                               "speed": SHOT_MPS.get(m.get("type_name") or m.get("name") or ""),
+                               "active": bool(m.get("active")), "why": why}
+    return out
+
+
+SIGHT_S = 3.0             # look this often whether something stands between us and the target
+SIGHT_W = 60              # the guns sit off the ship's centre: a beam this wide should fit through too
+SHOT_LOG = os.path.join(DATA, "shots.jsonl")      # every slug with its aim, on this PC only: to compare with the combat log
+
+
+def line_of_sight(ball, dist):
+    """(state, what): state "blocked" (something fills the straight line), "tight" (only a thin line fits), "clear" or None (unknown)."""
+    for width, st in ((0, "blocked"), (SIGHT_W, "tight")):
+        r = gp.call("look_around", ball_id=str(ball), reach=min(50000, max(1000, dist + 1000)), width=width)
+        t = next((l for l in r.get("looks") or [] if "clear" in l), None)
+        if not t:
+            return None, ""
+        if not t["clear"] and t.get("ball_id"):
+            what = t.get("type_name") or "scenery"
+            if what == "Dungeon Decor" or what.startswith("Unnamed type"):
+                what = "scenery"
+            return st, f"{what} at {(t.get('distance') or 0) / 1000:.1f} km"
+    return "clear", ""
+
+
+def log_shot(**row):
+    try:
+        if os.path.exists(SHOT_LOG) and os.path.getsize(SHOT_LOG) > 2_000_000:
+            os.replace(SHOT_LOG, SHOT_LOG + ".old")
+        with open(SHOT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
+def fire_loop():
+    end = time.time() + 5
+    while cut["on"] and time.time() < end:        # Fire takes the lasers over from Salvage
+        cut["stop"] = True; time.sleep(0.1)
+    held = set()                                  # beams we are holding
+    rest = {}                                     # beam -> time it may fire again after the game dropped it
+    track, tracked = [], None                     # recent (time, offset) of the target, and whose they are
+    lag = 0.2                                     # how long a fire call takes
+    sight, sight_t, axes = (None, ""), 0, {}      # is the way clear, when we looked, and how the ship lies
+    try:
+        guns, guns_t = weapons(), time.time()
+        if not guns:
+            fire["status"] = "fire: no weapon fitted"; return
+        last_ok = time.time()
+        name = "target"
+        while not fire["stop"]:
+            viewed = getattr(_tls, "pid", None) == client["pid"]
+            # the overview already reads the selected client's targets; another character's are read here
+            act = fire["ball"]
+            if not act:
+                tg = (state.get("targets") if viewed else gp.call("list_targets")) or {}
+                act = tg.get("active")
+            if not act:
+                fire["status"] = "fire: no target left"; break
+            if time.time() - guns_t >= GUNS_S:
+                fresh = weapons()
+                if fresh:
+                    guns, guns_t = fresh, time.time()
+            t0 = time.time()
+            d = gp.call("get_direction", ball_id=str(act))
+            if "direction" not in d:
+                fire["status"] = "fire: target gone"; break
+            if act != tracked:
+                track, tracked, sight_t = [], act, 0
+            seen = (t0 + time.time()) / 2
+            off = [c * (d.get("centre_distance") or d.get("distance") or 0) for c in d["direction"]]
+            track = track_add(track, seen, off)
+            x, y, z = d["direction"]
+            if viewed:
+                name = next((o.get("pilot_name") or o.get("name") or o.get("type_name") for o in state.get("objects") or []
+                             if str(o.get("ball_id")) == str(act)), name)
+            waiting = {}
+            dist = d.get("distance", 0) or 0
+            if time.time() - sight_t >= SIGHT_S and any(g.get("speed") and not g["why"] and dist <= (g.get("reach") or dist)
+                                                        for g in guns.values()):
+                sight, sight_t = line_of_sight(act, dist), time.time()
+                axes = gp.call("get_flight_input")
+            for mid, g in guns.items():
+                if g.get("reach") and dist > g["reach"]:
+                    if mid in held:
+                        gp.call("stop_weapon", module_id=mid); held.discard(mid)
+                    waiting[mid] = f"out of reach (~{g['reach'] / 1000:g} km)"
+                    last_ok = time.time()                    # not a failure: it fires once the target is close enough
+                    continue
+                if g["mode"] == "beam" and mid in held:
+                    r = gp.call("aim_weapon", module_id=mid, x=x, y=y, z=z)
+                    if r.get("code") == "not_firing":
+                        # the game let go: a straight refire doesn't take, so stop it and fire fresh after a pause
+                        held.discard(mid); gp.call("stop_weapon", module_id=mid); rest[mid] = time.time() + REFIRE_GAP_S
+                    else:
+                        last_ok = time.time()
+                    continue
+                if time.time() < rest.get(mid, 0):
+                    continue
+                if g["why"] in ("empty", "offline"):
+                    waiting[mid] = g["why"]; continue      # rejoins once the re-read says it can fire
+                ax, ay, az = x, y, z
+                if g.get("speed"):
+                    if sight[0] == "blocked":
+                        waiting[mid] = f"holding: {sight[1]} is in the way"; last_ok = time.time(); continue
+                    fit = rel_motion(track)
+                    if fit is None:
+                        waiting[mid] = "taking aim"; continue
+                    tm, at, v = fit
+                    late = time.time() + lag / 2 + SEND_S - tm      # where it is when the slug leaves
+                    aim = lead_dir([at[i] + v[i] * late for i in range(3)], v, g["speed"])
+                    if aim is None:
+                        waiting[mid] = "target too fast to lead"; continue
+                    ax, ay, az = aim
+                t1 = time.time()
+                r = gp.call("fire_weapon", module_id=mid, x=ax, y=ay, z=az)
+                code = r.get("code")
+                if g.get("speed"):
+                    lag += 0.3 * (min(time.time() - t1, 1.0) - lag)
+                    if not code:
+                        rest[mid] = time.time() + SLUG_GAP_S
+                        log_shot(t=round(time.time(), 2), gun=str(mid), target=name, ball=str(act), range=round(dist),
+                                 to=[round(c, 5) for c in (x, y, z)], aim=[round(c, 5) for c in (ax, ay, az)],
+                                 v=[round(c, 1) for c in v], watched=round(track[-1][0] - track[0][0], 1), lag=round(lag, 2),
+                                 fwd=axes.get("forward"), up=axes.get("up"), sight=sight)
+                if not code:
+                    last_ok = time.time()
+                    if g["mode"] == "beam":
+                        held.add(mid)
+                elif code == "cooldown":
+                    last_ok = time.time()                    # firing, just between shots
+                elif code in ("not_a_weapon", "unknown_module"):
+                    g["why"] = code; waiting[mid] = code
+                else:
+                    if code in WAIT_CODES:
+                        g["why"] = code
+                    waiting[mid] = plain_error(r).get("message", code) if code not in WAIT_CODES else code
+            if time.time() - last_ok > FIRE_GIVE_UP_S:
+                fire["status"] = "fire stopped, no gun could fire: " + \
+                                 "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()); break
+            firing = len(guns) - len(waiting)
+            if waiting and all(str(w).startswith("out of reach") for w in waiting.values()) and len(waiting) == len(guns):
+                fire["status"] = f"holding fire: {name} at {dist / 1000:,.1f} km, out of reach (~{max(g['reach'] for g in guns.values() if g.get('reach')) / 1000:g} km): get closer"
+                time.sleep(FIRE_TICK); continue
+            fire["status"] = f"{'firing at' if firing else 'holding fire on'} {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
+                             (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "") + \
+                             (f" · tight shot past {sight[1]}: some slugs will hit it" if sight[0] == "tight" else "")
+            time.sleep(SLUG_TICK if any(g.get("speed") and not g["why"] for g in guns.values()) else FIRE_TICK)
+    except Exception as e:
+        fire["status"] = f"fire stopped on error: {e}"
+    finally:
+        for mid in held:
+            gp.call("stop_weapon", module_id=mid)
+        if fire["stop"]:
+            fire["status"] = "ceased fire"
+        fire.update(on=False, stop=False, ball=None)
+
+
+# ---------- Salvage: hold the Cutting Lasers on the debris a wreck leaves, until it's cut up ----------
+CUTTABLE = "Cuttable Container Debris"    # "Salvageable Debris": what lasers cut. The wreck beside it is only looted
+CUT_NEAR_M = 1000         # a wreck's own debris lies this close to it
+CUT_TICK = 1.0
+CUT_CHECK_S = 4.0         # look this often whether the beams really bite
+CUT_TRIES = 6             # fresh starts for a beam that is drawn but cuts nothing, before giving up on it
+CUT_WAIT_S = 20.0         # stop when no laser could fire for this long
+CUT_WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated",
+           "MiningLaserTooWeak": "lens too weak for this"}
+cut = Slot(on=False, status="", stop=False)
+
+
+def cut_target(ball):
+    """What to cut for a right-clicked row: the debris itself, or the piece nearest to a wreck."""
+    rows = [o for o in state.get("objects") or [] if not o.get("ghost")]
+    o = next((x for x in rows if str(x["ball_id"]) == str(ball)), None)
+    if not o:
+        raise ValueError("it's no longer there")
+    if o.get("group_name") == CUTTABLE:
+        return str(o["ball_id"])
+
+    def at(x):
+        return [k * x["distance"] for k in world_dir(x["azimuth"], x["elevation"])]
+    near = [(math.dist(at(x), at(o)), str(x["ball_id"])) for x in rows
+            if x.get("group_name") == CUTTABLE and x.get("azimuth") is not None] if o.get("azimuth") is not None else []
+    near = [n for n in near if n[0] <= CUT_NEAR_M]
+    if not near:
+        raise ValueError("nothing to cut at this wreck: lasers only cut Salvageable Debris, the wreck itself is looted")
+    return min(near)[1]
+
+
+def cut_loop(ball):
+    held, rest, tries, note = {}, {}, {}, {}       # held: laser -> time it was fired
+    try:
+        def lasers():
+            return {m: g for m, g in weapons().items() if g["name"] == "Cutting Laser"}
+        guns, guns_t = lasers(), time.time()
+        if not guns:
+            cut["status"] = "salvage: no Cutting Laser fitted"; return
+        if all(g["why"] == "offline" for g in guns.values()):
+            cut["status"] = "salvage: your Cutting Lasers are offline, bring them online first"; return
+        me = (gp.call("get_ship_state").get("radius") or 0)
+        last_ok, checked, seen = time.time(), time.time(), False
+        while not cut["stop"]:
+            d = gp.call("get_direction", ball_id=ball)
+            if "direction" not in d:
+                cut["status"] = "salvage: all cut up, Scoop picks up the pieces" if seen else "salvage: it's no longer there"; return
+            now, dist = time.time(), d.get("distance") or 0
+            if dist > REACH_M["Cutting Laser"]:
+                for m in list(held):
+                    gp.call("stop_weapon", module_id=m)
+                held.clear(); last_ok = now
+                cut["status"] = f"salvage: {dist / 1000:,.1f} km away, lasers reach ~{REACH_M['Cutting Laser'] / 1000:g} km: get closer"
+                time.sleep(CUT_TICK); continue
+            if now - guns_t >= GUNS_S:
+                guns, guns_t = lasers() or guns, now
+            u, cd = d["direction"], d.get("centre_distance") or dist
+            size = max(0.0, cd - dist - me)
+            side = _norm(_cross(u, [0, 1, 0] if abs(u[1]) < 0.9 else [1, 0, 0]))
+            check = now - checked >= CUT_CHECK_S
+            if check:
+                checked = now
+            for m, g in guns.items():
+                if tries.get(m, 0) > CUT_TRIES:
+                    continue
+                # a retry aims a little off the centre: a beam that didn't take there often does beside it
+                k = 0.3 * size * (0, 1, -1)[tries.get(m, 0) % 3]
+                aim = _norm([u[i] * cd + side[i] * k for i in range(3)])
+                if m in held:
+                    r = gp.call("aim_weapon", module_id=m, x=aim[0], y=aim[1], z=aim[2])
+                    lost = r.get("code") == "not_firing"
+                    if check and not lost and now - held[m] >= CUT_CHECK_S:
+                        b = gp.call("get_beam_state", module_id=m)
+                        fails = [CUT_WHY.get(f["reason"], f["reason"]) for f in b.get("failures") or []
+                                 if f.get("module_id") == m and f.get("at", 0) > now - CUT_CHECK_S - 1]
+                        if b.get("hitting") and str(b.get("hit_ball_id") or ball) != ball:
+                            note[m] = "something is in the way"
+                        elif b.get("hitting") or (b.get("last_damage_at") or 0) > now - CUT_CHECK_S:
+                            note.pop(m, None); tries[m] = 0; last_ok = now; seen = True; continue
+                        else:
+                            note[m] = fails[-1] if fails else "beam isn't biting, trying again"
+                        if (b.get("heat") or {}).get("overheated"):
+                            note[m] = "overheated"; rest[m] = now + (b["heat"].get("release_in_s") or 10) + 1; last_ok = rest[m]
+                        else:
+                            tries[m] = tries.get(m, 0) + 1
+                        lost = True
+                    if lost:
+                        held.pop(m); gp.call("stop_weapon", module_id=m); rest[m] = max(rest.get(m, 0), now + REFIRE_GAP_S)
+                    continue
+                if now < rest.get(m, 0):
+                    continue
+                if g["why"] and g["why"] != "cooldown":
+                    note[m] = "already firing, let go of it first" if g["why"] == "active" else g["why"]; continue
+                r = gp.call("fire_weapon", module_id=m, x=aim[0], y=aim[1], z=aim[2])
+                if not r.get("code"):
+                    held[m] = now; note.pop(m, None)
+                elif r["code"] != "cooldown":
+                    note[m] = plain_error(r).get("message", r["code"])
+            why = "; ".join(sorted(set(note.values())))
+            if all(tries.get(m, 0) > CUT_TRIES for m in guns) or time.time() - last_ok > CUT_WAIT_S and not held:
+                cut["status"] = "salvage stopped: " + (why or "no laser could fire"); return
+            cut["status"] = f"salvaging ({dist / 1000:,.1f} km) · {len(held)}/{len(guns)} lasers" + (" · " + why if why else "")
+            time.sleep(CUT_TICK)
+        cut["status"] = "salvage lasers off"
+    except Exception as e:
+        cut["status"] = f"salvage stopped on error: {e}"
+    finally:
+        for m in held:
+            gp.call("stop_weapon", module_id=m)
+        cut.update(on=False, stop=False)
+
+
+# ---------- Reload guns: fill every Charge Rack with its lens or ammo, and top up its Coolant bay ----------
+RELOAD_WAIT_S = 4.0       # loading takes a moment: wait this long for the rack or the cargo count to change
+reload_job = Slot(on=False, status="")
+
+
+def is_bulk(t):
+    """Coolant and Propellant Grain go into a rack's bay, not its slots, and never into a gun."""
+    n = (t.get("type_name") or "").lower()
+    return "coolant" in n or "propellant" in n
+
+
+def rack_room(rack):
+    """Slots a reload can fill: the free ones and those holding a spent unit (a reload clears these into cargo)."""
+    return max(0, (rack.get("slots") or 0) - (rack.get("slots_used") or 0)) + sum(bool(u.get("spent")) for u in rack.get("units") or [])
+
+
+def rack_types(ch, fed):
+    """What to load into a rack's slots, best first. fed = {type id: name} the Handling Rooms linked to this rack
+    are set to: only those can be fired, the one with the fewest spares first. A rack with no room linked gets more
+    of what it holds, or if it's empty, whatever there is most of in cargo."""
+    good = [u["type_id"] for u in ch["rack"].get("units") or [] if not u.get("spent")]
+    held = list(dict.fromkeys(u["type_id"] for u in ch["rack"].get("units") or []))
+    avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_bulk(a) and (a.get("quantity") or 0) > 0}
+    if fed:
+        want = sorted(fed, key=good.count)
+    else:
+        want = held or sorted(avail, key=lambda t: -avail[t]["quantity"])[:1]
+    return [avail[t] for t in want if t in avail]
+
+
+def rack_rooms():
+    """{rack id: [Handling Room ids it supplies]} from the ship's module links; None if they can't be read."""
+    r = gp.call("list_module_links")
+    if "modules" not in r:
+        return None
+    return {m["module_id"]: [x["module_id"] for p in m.get("ports") or [] if p.get("direction") == "output"
+                             for x in p.get("linked") or []] for m in r["modules"]}
+
+
+def load_and_wait(mid, ch, t):
+    """Load one type into a rack. Returns (charges read afterwards, how many left the cargo, the game's refusal)."""
+    def count(c):
+        return sum(a.get("quantity") or 0 for a in c.get("available") or [] if a["type_id"] == t["type_id"])
+    before = count(ch)
+    r = gp.call("load_charge", module_id=mid, type_id=t["type_id"])
+    if r.get("code"):
+        return ch, 0, r.get("message") or r["code"]
+    end = time.time() + RELOAD_WAIT_S
+    while time.time() < end:
+        time.sleep(0.5)
+        now = gp.call("list_charges", module_id=mid)
+        if now.get("rack"):
+            ch = now
+            if count(now) < before:
+                break
+    return ch, max(0, before - count(ch)), None
+
+
+def reload_turrets(mods):
+    """No Charge Rack on the ship: load each online gun straight from cargo. Only empty or spent guns and part-used
+    ammo are touched: loading puts what was in the gun back into cargo. Never Coolant or propellant, which would push the lens out."""
+    done, notes, guns = [], [], []
+    for m in mods:
+        if m.get("group_name") not in ("Weapon", "Extractor") or m.get("type_name") == "Handling Room" or not m.get("online"):
+            continue
+        ch = gp.call("list_charges", module_id=m["module_id"])
+        if "available" in ch and not ch.get("rack"):
+            guns.append((m["module_id"], m.get("type_name") or "gun", ch))
+        elif ch.get("code") not in (None, "no_charges"):
+            notes.append(f"{m.get('type_name')}: {ch.get('message') or ch['code']}")
+    same = {name: ch["loaded"]["type_id"] for _, name, ch in guns if ch.get("loaded")}      # what guns of this kind use
+    for mid, name, _ in guns:
+        ch = gp.call("list_charges", module_id=mid)              # the gun before may have used up the cargo
+        cur = ch.get("loaded") or {}
+        if (cur.get("health") or 0) > 0:
+            continue                                             # a lens with life left
+        avail = {a["type_id"]: a for a in ch.get("available") or [] if not is_bulk(a) and (a.get("quantity") or 0) > 0}
+        want = cur.get("type_id") or same.get(name)
+        t = avail.get(want) if want else max(avail.values(), key=lambda a: a["quantity"], default=None)
+        ammo = bool(cur) and cur.get("health") is None           # rounds, not a lens
+        if not t:
+            if not ammo:
+                notes.append(f"{name}: no {cur.get('type_name') or 'lens or ammo for it'} in cargo")
+            continue
+        r = gp.call("load_charge", module_id=mid, type_id=t["type_id"])
+        if r.get("code"):
+            notes.append(f"{name}: {r.get('message') or r['code']}"); continue
+        end, had = time.time() + RELOAD_WAIT_S, cur.get("quantity") or 0
+        ok = False
+        while not ok and time.time() < end:
+            time.sleep(0.5)
+            now = gp.call("list_charges", module_id=mid).get("loaded") or {}
+            ok = now.get("quantity", 0) > had if ammo else bool(now) and now.get("health") != 0
+        if ok:
+            done.append(f"{name} +{t['type_name']}")
+        elif not ammo:                                           # ammo that didn't grow was already full
+            notes.append(f"{name}: {t['type_name']} didn't load")
+    if not guns and not notes:
+        return "reload: no Charge Rack and no gun that takes lenses or ammo"
+    return ("reloaded: " + "; ".join(done) if done else "guns already loaded" if not notes else "nothing loaded") + \
+           (" · " + "; ".join(notes) if notes else "")
+
+
+def reload_guns():
+    done, notes = [], []
+    try:
+        r = gp.call("list_modules")
+        if "modules" not in r:
+            reload_job["status"] = f"reload: {r.get('message') or r.get('code')}"; return
+        racks, fed = [], {}                                       # fed: Handling Room -> {type id: name} it feeds
+        for m in r["modules"]:
+            name = m.get("type_name") or ""
+            if name == "Handling Room":
+                a = gp.call("get_room_ammo", module_id=m["module_id"]).get("current")
+                if a:
+                    fed[m["module_id"]] = {a["type_id"]: a.get("type_name")}
+            elif name.endswith(" Rack"):
+                if not m.get("online"):
+                    notes.append(f"{name} is offline"); continue
+                ch = gp.call("list_charges", module_id=m["module_id"])
+                if ch.get("rack"):
+                    racks.append((m["module_id"], name, ch))
+                elif ch.get("code") != "no_charges":
+                    notes.append(f"{name}: {ch.get('message') or ch.get('code')}")
+        if not racks:
+            # racks fitted but offline still feed the guns, so only a ship with none loads them directly
+            reload_job["status"] = "reload: " + "; ".join(notes) if notes else reload_turrets(r["modules"]); return
+        links = rack_rooms()
+        # emptiest rack first, so it gets the spares when cargo is short
+        racks.sort(key=lambda x: sum(not u.get("spent") for u in x[2]["rack"].get("units") or []) / max(1, x[2]["rack"].get("slots") or 1))
+        for i, (mid, name, _) in enumerate(racks, 1):
+            reload_job["status"] = f"reloading {name} ({i}/{len(racks)})"
+            ch = gp.call("list_charges", module_id=mid)          # the rack before may have used up the cargo
+            if not ch.get("rack"):
+                notes.append(f"{name}: {ch.get('message') or ch.get('code')}"); continue
+            got, why = [], []
+            mine = {t: n for room, a in fed.items() if links is None or room in links.get(mid, []) for t, n in a.items()}
+            if links is None:                                    # can't tell whose is whose: keep what suits this rack
+                here = {x["type_id"] for x in (ch.get("available") or []) + (ch["rack"].get("units") or [])}
+                mine = {t: n for t, n in mine.items() if t in here}
+            types = rack_types(ch, mine)
+            for t in types:
+                if not rack_room(ch["rack"]):
+                    break
+                ch, n, err = load_and_wait(mid, ch, t)
+                if n:
+                    got.append(f"{n:g} {t['type_name']}")
+                elif err:
+                    why.append(err)
+            if rack_room(ch["rack"]) and not why:
+                n = rack_room(ch["rack"])
+                names = [x for x in mine.values() if x] or \
+                    [u["type_name"] for u in ch["rack"].get("units") or [] if u.get("type_name")][:1]
+                other = [x["type_name"] for x in ch.get("available") or [] if not is_bulk(x) and x["type_id"] not in mine]
+                why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{' or '.join(names) or 'lens or ammo for it'} in cargo"
+                           + (f" (you have {', '.join(other)}: set the Handling Room to it)" if mine and other and not types else ""))
+            bulk = [x for x in ch.get("available") or [] if is_bulk(x) and (x.get("quantity") or 0) > 0]
+            bulk.sort(key=lambda x: "coolant" in x["type_name"].lower())     # propellant first: without it nothing fires
+            for x in bulk:
+                ch, n, err = load_and_wait(mid, ch, x)
+                if n:
+                    got.append(f"{n:g} {x['type_name']}")
+                else:
+                    why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
+            if not any("coolant" in x["type_name"].lower() for x in bulk):
+                why.append("no Coolant in cargo")
+            if got:
+                done.append(f"{name} +" + " +".join(got))
+            if why:
+                notes.append(f"{name}: " + ", ".join(why))
+        reload_job["status"] = ("reloaded: " + "; ".join(done) if done else "nothing loaded") + \
+                               (" · " + "; ".join(notes) if notes else "")
+    except Exception as e:
+        reload_job["status"] = f"reload stopped on error: {e}"
+    finally:
+        reload_job["on"] = False
+
+
+# ---------- Scoop: pick up everything loose around the ship ----------
+TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
+SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
+REEL_S = 5.0              # a pile that hasn't come closer for this long after a take isn't coming aboard
+REEL_MAX_S = 30.0         # and one still on its way gets this long in all
+SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
+SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
+
+
+def is_pile(o):
+    """Loose things take picks up: ore piles, cut debris pieces and salvage. Whole rocks, cans and wrecks are left alone."""
+    cat, grp = o.get("category_name"), o.get("group_name")
+    if grp == CUTTABLE or (o.get("type_name") or "").lower().startswith("salvageable"):
+        return False                    # must be cut first: take refuses it, only the pieces come aboard
+    if cat in ("Asteroid", "Commodity") and grp not in ("Asteroid", "Cuttable Container Debris", "Rift"):
+        return True
+    return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
+
+
+def list_piles(rng):
+    """Every loose pile within rng. A reply holds 100 objects at most: when more are around, ask again without
+    the groups that hold no piles (whole rocks, ships...)."""
+    skip = set()
+    for _ in range(4):
+        r = gp.call("list_nearby", distance=rng, **({"skip_group_ids": sorted(skip)[:50]} if skip else {}))
+        if "objects" not in r:
+            raise RuntimeError(r.get("message") or r.get("code") or "can't read what's around")
+        objs = r["objects"]
+        piles = [o for o in objs if is_pile(o)]
+        more = {o["group_id"] for o in objs if o.get("group_id")} - {o.get("group_id") for o in piles} - skip
+        if not r.get("truncated") or not more:
+            break
+        skip |= more
+    return [o for o in piles if o.get("distance", 1e18) <= rng]
+
+
+def scoop_piles(rng):
+    """list_piles, tried again when the game doesn't answer for a moment."""
+    for n in range(1, SCOOP_READS + 1):
+        try:
+            return list_piles(rng)
+        except RuntimeError as e:
+            if n == SCOOP_READS or job["stop"]:
+                raise
+            jlog(f"scoop: the game didn't answer ({e}), trying again")
+            time.sleep(2)
+
+
+def fly_to_pile(ball, name):
+    """Get within harpoon reach. Returns "" or why not."""
+    d = gp.call("get_direction", ball_id=ball)
+    if d.get("distance", 0) > LEAP_MIN_M:
+        me = gp.call("get_ship_state").get("position")
+        if me and d.get("direction"):
+            cd = d.get("centre_distance") or d["distance"]
+            leap_point([me[i] + d["direction"][i] * cd for i in range(3)])
+            if job["stop"]:
+                return "stopped"
+    r = gp.call("fly_to", ball_id=ball, distance=1500, go_around=True)
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    try:
+        time.sleep(1)
+        while not job["stop"]:
+            d = gp.call("get_direction", ball_id=ball)
+            if "distance" not in d:
+                return "it's gone"
+            if d["distance"] < TAKE_M:
+                return ""
+            jlog(f"scoop: {d['distance']/1000:,.1f} km to {name}", keep=False)
+            fi = gp.call("get_flight_input")
+            g = fi.get("guided") or {}
+            if not fi.get("code") and not g.get("flight"):
+                end = str(g.get("last_end") or "the flight ended")
+                if end.startswith("pilot took"):
+                    job["stop"] = True          # you grabbed the controls: hand the ship back, don't fight for it
+                    return "you took the controls"
+                return end
+            time.sleep(2)
+        return "stopped"
+    finally:
+        gp.call("stop")
+
+
+def scoop(rng):
+    """Take every loose pile within rng of where the ship is now, nearest first."""
+    job.update(running=True, stop=False)
+    n, skipped, tries, sent, misses = 0, {}, {}, {}, 0
+    fails = {}                                     # pile -> flights or takes that failed: one more try each
+    end = ""
+
+    def failed(b, name, why):
+        fails[b] = fails.get(b, 0) + 1
+        if fails[b] >= 2:
+            skipped[b] = why; jlog(f"scoop: skipping {name}: {why}")
+        else:
+            jlog(f"scoop: {name}: {why}, trying again")
+            time.sleep(1.5)
+    try:
+        jlog(f"scoop: looking within {rng/1000:g} km")
+        start = gp.call("get_ship_state").get("position")
+        first = None
+        while not job["stop"]:
+            me = gp.call("get_ship_state").get("position")
+            moved = math.dist(me, start) if me and start else 0
+            now = time.time()
+            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved)}
+            if first is None:
+                first = set(piles)
+            for b in list(sent):                       # what became of the ones we fired at
+                f = sent[b]
+                if b not in piles:
+                    f["gone"] += 1
+                    if f["gone"] >= 2:             # missing from two reads in a row: one read can drop a pile by chance
+                        del sent[b]; n += 1; misses = 0
+                    continue
+                f["gone"] = 0
+                d = piles[b]["distance"]
+                if now - f["t"] > REEL_S:
+                    if d < f["d"] - 50 and now - f["t0"] < REEL_MAX_S:
+                        f.update(t=now, d=d); continue      # slow, but still being reeled in
+                    del sent[b]
+                    if tries[b] >= 2:
+                        skipped[b] = "didn't come aboard"; misses += 1
+            if misses >= SCOOP_MISSES:
+                end = "piles aren't coming aboard (hold full?)"; break
+            # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
+            todo = [o for b, o in piles.items() if b not in skipped and b not in sent
+                    and (b in first or o["distance"] + moved <= rng)]
+            if not todo:
+                if sent:
+                    jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
+                    time.sleep(1.5); continue
+                break
+            room = gp.call("list_cargo").get("containers")
+            if room is not None and sum(max(0, c.get("free") or 0) for c in room) < 1:
+                end = "hold full"; break
+            p = min(todo, key=lambda o: o["distance"])
+            b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
+            if p["distance"] > TAKE_M:
+                why = fly_to_pile(b, name)
+                if job["stop"]:
+                    end = why if why != "stopped" else ""; break
+                if why:
+                    failed(b, name, why); continue
+            r = gp.call("take", ball_id=b)
+            if r.get("code"):
+                why = str(r.get("message") or r["code"])
+                low = (str(r["code"]) + " " + why).lower()
+                if "not allowed" in low or "scope" in low:
+                    end = "not allowed yet: press Pair with game"; break
+                if "docked" in low or r["code"] in ("offline", "not_paired", "game_not_found", "not_in_space"):
+                    end = why; break
+                if any(w in low for w in ("full", "notenoughcargo", "notenoughspace", "not enough cargo",
+                                          "not enough space", "not enough room", "capacity", "no room", "overload")):
+                    end = f"hold full ({why})"; break
+                if "cannot be taken" in low or "not_takeable" in low:
+                    skipped[b] = why; jlog(f"scoop: skipping {name}: {why}"); continue
+                failed(b, name, why); continue     # too far, out of energy...: often fine a moment later
+            # to go = everything not aboard yet, the ones on their way in too, so a second try doesn't push it up
+            jlog(f"scoop: taking {name} ({n} aboard, {len(todo) + len(sent)} to go)")
+            now = time.time()
+            sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
+            time.sleep(1.5)
+    except Exception as e:
+        end = f"error: {e}"
+    finally:
+        what = f"scooped {n} pile{'' if n == 1 else 's'}"
+        if job["stop"]:
+            what = "stopped: " + what
+        elif not n and not skipped and not end:
+            what = f"nothing loose within {rng/1000:g} km"
+        if sent:
+            what += f", {len(sent)} more on the way in"
+        if skipped:
+            what += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
+        jlog(what + (f" · {end}" if end else ""))
+        job["running"] = False
+
+
+# ---------- Dock: fly close, then the game's own Dock, always pinned to a Docking Clamp ----------
+DOCK_CLOSE_M = 50.0           # fly this close in the pilot's own view first: the game's dock forces its Docking Cam
+DOCK_NEAR_M = (50.0, 25.0)    # and closer still when dock says too far (it measures port to port)
+DOCK_LEAP_M = 2500            # a Leap there ends this far from the hull
+DOCK_S = 240                  # give up on one flight in after this long
+DOCK_PAIRS = 3                # clamp pairs to fly before giving up (one that can't close hangs a few metres off)
+CLAMP_LANES = ("dock", "quay")   # both use your Docking Clamps; the third lane, connect, joins Section ports: never used
+DOCK_ENDS = {"blocked": "something is in the way", "cannot_move": "the ship can't move (fuel or power?)", "timed_out": "it took too long",
+             "cancelled": "docking was cancelled", "plan_ended": "docking mode ended", "failed": "the game ended it",
+             "slipped": "the magnet caught the ship, then lost it: press Dock again"}
+DOCK_SLIP_S = 10              # caught but neither docked nor held for this long: the magnet lost it
+
+
+def dock_fly(ball, near):
+    """Fly to within near metres. Returns "" once the flight is over, or why it can't go on."""
+    r = gp.call("fly_to", ball_id=ball, distance=near, go_around=True)
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    time.sleep(1)
+    while not job["stop"]:
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return "it's gone"
+        jlog(f"dock: {d['distance']/1000:,.2f} km to go", keep=False)
+        fi = gp.call("get_flight_input")
+        g = fi.get("guided") or {}
+        if not fi.get("code") and not g.get("flight"):
+            end = str(g.get("last_end") or "")
+            if end.startswith("pilot took"):
+                job["stop"] = True              # you grabbed the controls: hand the ship back
+            return "" if end.startswith("arrived") else end or "the flight ended"
+        time.sleep(2)
+    return "stopped"
+
+
+def dock_ask(ball, pair):
+    """Commit a dock on this pair of ports. Returns "" once it's under way, or why not."""
+    r = gp.call("dock", ball_id=ball, ship_port=pair[0], target_port=pair[1])
+    if r.get("code"):
+        return r.get("message") or r["code"]
+    if [str(x) for x in r.get("ship_port") or []] != [str(x) for x in pair[0]]:
+        gp.call("cancel_docking")               # never let it go in on a port we didn't name
+        return "the game chose another port than your Docking Clamp"
+    return ""
+
+
+def dock_follow():
+    """Watch the flight in. Returns "" once docked, or the state it ended in."""
+    t_end, loose = time.time() + DOCK_S, None
+    while time.time() < t_end and not job["stop"]:
+        s = gp.call("get_dock_status")
+        if s.get("docked"):
+            return ""
+        if s.get("code") in ("offline", "not_paired", "game_not_found", "scope_denied"):
+            return s.get("message") or s["code"]
+        st = (s.get("approach") or {}).get("state")
+        if st in DOCK_ENDS:
+            return st
+        if st == "captured" and not s.get("magnet"):     # the flight is over, so nothing would bring it back
+            loose = loose or time.time()
+            if time.time() - loose > DOCK_SLIP_S:
+                return "slipped"
+        else:
+            loose = None
+        gap = s.get("gap")
+        jlog("docking" + (": the magnet has it" if s.get("magnet") == "captured" else f": {gap:,.0f} m between the ports" if gap is not None else ""), keep=False)
+        time.sleep(2)
+    return "stopped" if job["stop"] else "timed_out"
+
+
+def dock_pairs(ball):
+    """Your Docking Clamps against the ports they fit on the target, the ready ones: (pairs, why there are none)."""
+    for near in DOCK_NEAR_M + (None,):
+        r = gp.call("list_dock_ports", ball_id=ball)
+        if r.get("code") != "too_far" or near is None:
+            break
+        why = dock_fly(ball, near)
+        if why or job["stop"]:
+            return [], why or "stopped"
+    if r.get("code"):
+        return [], r.get("message") or r["code"]
+    pairs, mine, theirs = [], [], []
+    for lane in r.get("lanes") or []:
+        if lane.get("kind") in CLAMP_LANES:
+            a, b = lane.get("ship_ports") or [], lane.get("target_ports") or []
+            mine += a; theirs += b
+            pairs += [(x["port"], y["port"]) for x in a for y in b if x.get("mark") == y.get("mark") == "ready"]
+    if pairs:
+        return pairs, ""
+    marks = {p.get("mark") for p in mine}
+    return [], ("it has no free port for a Docking Clamp" if not theirs else
+                "your ship has no free Docking Clamp" if not mine else
+                "your Docking Clamp is offline" if marks == {"offline"} else
+                "your Docking Clamp doesn't fit any free port on it from here")
+
+
+def berth_at(ball):
+    """A Refuge takes the ship in through its own Dock. Returns "" or why not."""
+    b = gp.call("get_berth", ball_id=ball)
+    if b.get("code"):
+        return b.get("message") or b["code"]
+    no = b.get("berth_unavailable")
+    if no:
+        return no.get("message") or no.get("reason") or "it doesn't offer Dock"
+    rng = b.get("access_range") or 250.0
+    if gp.call("get_direction", ball_id=ball).get("distance", 0) > rng * 0.9:
+        why = dock_fly(ball, rng * 0.6)
+        if why:
+            return why
+        if job["stop"]:
+            return "stopped"
+    r = gp.call("berth", ball_id=ball)
+    return (r.get("message") or r["code"]) if r.get("code") else ""
+
+
+def dock_at(ball, name, refuge):
+    """Leap when it's far, fly close, dock with a Docking Clamp. Never by Section ports, which connect Assemblies."""
+    job.update(running=True, stop=False)
+    started = done = False
+    try:
+        if docked():
+            return jlog("you're docked already: undock first")
+        d = gp.call("get_direction", ball_id=ball)
+        if "distance" not in d:
+            return jlog("can't dock: " + (d.get("message") or "can't see it"))
+        jlog(f"docking at {name}, {d['distance']/1000:,.1f} km away")
+        if d["distance"] > LEAP_MIN_M:
+            me = gp.call("get_ship_state").get("position")
+            if me and d.get("direction"):
+                short = d["distance"] - DOCK_LEAP_M         # brake short of the hull, not at its centre
+                leap_point([me[i] + d["direction"][i] * short for i in range(3)])
+            if job["stop"]:
+                return
+            d = gp.call("get_direction", ball_id=ball)
+            if d.get("distance", 1e12) > LEAP_MIN_M * 1.5:
+                gp.call("stop")
+                return jlog(f"not docked, stopped far from {name}: {job['status']}")
+        if refuge:
+            why = berth_at(ball)
+            done = not why
+        else:
+            if d["distance"] > DOCK_CLOSE_M * 1.3:
+                why = dock_fly(ball, DOCK_CLOSE_M)
+                if job["stop"]:
+                    return
+                if why and not why.startswith("blocked"):       # held up on the way: dock may still reach from here
+                    return jlog("not docked: " + why)
+            pairs, why = dock_pairs(ball)
+            flown = 0
+            for pair in pairs:
+                if job["stop"] or flown >= DOCK_PAIRS:
+                    break
+                started = True
+                why = dock_ask(ball, pair)
+                if why:                         # this pair is refused: the next one may do
+                    continue
+                flown += 1
+                why = dock_follow()
+                done = not why
+                if why != "blocked":            # only a pair that can't close is worth another pair
+                    break
+                gp.call("cancel_docking")
+        if done:
+            jlog(f"docked at {name}")
+        elif not job["stop"]:
+            jlog("not docked: " + DOCK_ENDS.get(why, why))
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        if started and not done:
+            gp.call("cancel_docking")
+        if job["stop"] and not done:
+            jlog("stopped")
+        job["running"] = False
+
+
+def stop_travel():
+    job["stop"] = True
+    gtfo["stop"] = True
+    leap = leap_module()
+    if leap:
+        gp.call("deactivate_module", module_id=leap)
+    r = gp.call("stop")
+    jlog("stopped")
+    return r
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.startswith("/state"):
+            load_hostiles()
+            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
+                                                   fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
+                                                   cut={"on": cut["on"], "status": cut["status"]},
+                                                   reload={"on": reload_job["on"], "status": reload_job["status"]},
+                                                   pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
+                                                   follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
+                                                   places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds(), damage=damage.view(client["name"]))))
+        if self.path.startswith("/sound/"):
+            f = sound_file(self.path.split("/")[2].split("?")[0])
+            if not f:
+                return self._send(404, "{}")
+            with open(f, "rb") as fh:
+                return self._send(200, fh.read(), SOUND_TYPES[os.path.splitext(f)[1]])
+        if self.path.split("?")[0] in ("/", "/index.html"):
+            with open(os.path.join(RES, "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        self._send(404, "{}")
+
+    def do_POST(self):
+        if self.path != "/act":
+            return self._send(404, "{}")
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except Exception:
+            return self._send(400, json.dumps({"code": "bad_json"}))
+        cmd = req.get("cmd")
+        if req.get("for") and client["pid"] and req["for"] != client["pid"]:
+            # the page still showed the other character's grid when you clicked
+            return self._send(200, json.dumps({"code": "switched", "message": f"just switched to {client['name']}: nothing done, press it again"}))
+        if cmd == "follow":
+            try:
+                return self._send(200, json.dumps(set_follow(req.get("on") is True)))
+            except OSError as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"not saved: {e}"}))
+        if cmd == "sound_set":
+            return self._send(200, json.dumps(set_sound(req.get("kind"), req.get("name"), req.get("b64"))))
+        if str(cmd).startswith("place_"):
+            try:
+                return self._send(200, json.dumps(place_cmd(cmd, req)))
+            except (OSError, ValueError) as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"didn't work: {e}"}))
+        if str(cmd).startswith("rock_"):
+            try:
+                return self._send(200, json.dumps(rock_cmd(cmd, req)))
+            except (OSError, ValueError) as e:
+                return self._send(200, json.dumps({"code": "failed", "message": str(e)}))
+        if cmd == "client":
+            try:
+                r = switch_client(int(req.get("pid")))
+                follow.update(hold=True, want=None)   # yours until another window comes to the front
+                wake_poll.set()
+                return self._send(200, json.dumps(r))
+            except (TypeError, ValueError):
+                return self._send(400, json.dumps({"code": "bad_pid"}))
+        if cmd == "hostile_url":
+            return self._send(200, json.dumps(set_shared_url(req.get("url"))))
+        if cmd in ("hostile_add", "hostile_remove", "hostile_set"):
+            load_hostiles(); cur = list(hostiles["names"])
+            if cmd == "hostile_set":
+                cur = [n for n in (req.get("names") or [])][:2000]
+            elif cmd == "hostile_add":
+                cur.append(req.get("name") or "")
+            else:
+                cur = [n for n in cur if n.lower() != norm_hostile(req.get("name") or "").lower()]
+            saved = save_hostiles(cur)
+            return self._send(200, json.dumps({"hostiles": saved, "tribe_check": check_tribe_entries(saved)}))
+        if cmd == "pair":
+            if not pairing["running"]:
+                threading.Thread(target=pair, daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "dscan":
+            mods = gp.call("list_modules").get("modules", [])
+            sc = next((m["module_id"] for m in mods if m.get("type_name") == "Directional Scanner" and m.get("online")), None)
+            if not sc:
+                return self._send(200, json.dumps({"code": "no_scanner", "message": "no online Directional Scanner fitted"}))
+            args = {"module_id": sc, "angle": float(req.get("angle") or 5.0)}
+            if req.get("scan_id") is not None:
+                args["scan_id"] = req["scan_id"]
+            return self._send(200, json.dumps(gp.call("directional_scan", **args)))
+        if cmd == "gtfo":
+            if gtfo["running"]:
+                gtfo["stop"] = True
+                return self._send(200, json.dumps({"note": "cancelling GTFO"}))
+            gtfo_start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "gtfo_auto":
+            try:
+                return self._send(200, json.dumps(gtfo_set_auto(req.get("on") is True)))
+            except OSError as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"not saved: {e}"}))
+        if cmd == "fire":
+            if fire["on"]:
+                fire["stop"] = True
+                return self._send(200, json.dumps({"note": "ceasing fire"}))
+            ball = None
+            if not (state.get("targets") or {}).get("active"):
+                ball, why = fire_ball(req.get("ball_id"))
+                if why:
+                    return self._send(200, json.dumps({"code": "no_target", "message": why}))
+            fire.update(on=True, stop=False, ball=ball, status="opening fire")
+            threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "fire_at":
+            ball, why = fire_ball(req.get("ball_id"))
+            if why:
+                return self._send(200, json.dumps({"code": "no_target", "message": why}))
+            fire["ball"] = ball                              # already firing: just swing over to this one
+            if not fire["on"]:
+                fire.update(on=True, stop=False, status="opening fire")
+                threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "salvage":
+            if cut["on"]:
+                cut["stop"] = True
+                return self._send(200, json.dumps({"note": "salvage lasers off"}))
+            if fire["on"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "Fire is using your guns: cease fire first"}))
+            try:
+                ball = cut_target(req.get("ball_id"))
+            except ValueError as e:
+                return self._send(200, json.dumps({"code": "no_target", "message": str(e)}))
+            cut.update(on=True, stop=False, status="salvage lasers on")
+            threading.Thread(target=on_own_client(cut_loop), args=(ball,), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "reload":
+            if reload_job["on"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already reloading"}))
+            reload_job.update(on=True, status="reloading guns")
+            threading.Thread(target=on_own_client(reload_guns), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "point_at":
+            return self._send(200, json.dumps(point_at(req.get("ball_id"))))
+        if cmd == "stop_travel":
+            return self._send(200, json.dumps(stop_travel()))
+        if cmd == "orbit":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            gap = float(req.get("distance") or 0) or 5000.0
+            threading.Thread(target=on_own_client(orbit), args=(str(req.get("ball_id")), gap), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "shade":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            threading.Thread(target=on_own_client(find_shade), args=(req.get("ball_id"),), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "dock":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            ball = str(req.get("ball_id"))
+            o = next((x for x in state.get("objects") or [] if str(x["ball_id"]) == ball and not x.get("ghost")), None)
+            if not o:
+                return self._send(200, json.dumps({"code": "gone", "message": "it isn't on the overview any more"}))
+            refuge = "refuge" in f"{o.get('group_name')} {o.get('type_name')}".lower()
+            threading.Thread(target=on_own_client(dock_at), args=(ball, o.get("name") or o.get("type_name") or "it", refuge), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "gate_quote":
+            try:
+                return self._send(200, json.dumps({"quote": gate_check(*gate_place(req.get("ball_id")))}))
+            except ValueError as e:
+                return self._send(200, json.dumps({"code": "no_cast", "message": str(e)}))
+        if cmd == "gate_cast":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            job.update(running=True, stop=False, status="cast: checking")
+            threading.Thread(target=on_own_client(cast_gate), args=(str(req.get("ball_id")), int(req.get("risks") or 0)), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "damage_clear":
+            return self._send(200, json.dumps(damage.clear(client["name"])))
+        if cmd == "scoop":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            try:
+                rng = float(req.get("distance"))
+            except (TypeError, ValueError):
+                rng = 0
+            if not SCOOP_MIN_M <= rng <= SCOOP_MAX_M:     # also refuses NaN
+                return self._send(200, json.dumps({"code": "bad_range", "message": "type a range from 0.1 to 100 km"}))
+            threading.Thread(target=on_own_client(scoop), args=(rng,), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "leap_to":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            gap = float(req.get("distance") or 0) or 2000.0
+            threading.Thread(target=on_own_client(leap_to), args=(str(req.get("ball_id")), gap), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd not in ACTIONS:
+            return self._send(400, json.dumps({"code": "not_allowed"}))
+        args = {"ball_id": str(req.get("ball_id"))}
+        if cmd == "approach" and req.get("distance") is not None:
+            args["distance"] = float(req["distance"])
+        r = gp.call(cmd, **args)
+        if cmd == "approach" and r.get("code") in ("not_approachable", "no_autohelm", "refused"):
+            # NPCs and pilots fly themselves, so the game's Approach refuses them: steer there by hand instead
+            f = gp.call("fly_to", ball_id=args["ball_id"], distance=args.get("distance") or 2500.0, go_around=True)
+            if not f.get("code"):
+                f["note"] = "steering by hand (the game won't Approach this)"
+            r = f
+        self._send(200, json.dumps(r))
+
+
+if __name__ == "__main__":
+    threading.Thread(target=poll, daemon=True).start()
+    print(f"Overview on http://127.0.0.1:{PORT}  (poll {POLL_S}s, Ctrl+C to stop)", flush=True)
+    try:
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    except KeyboardInterrupt:
+        sys.exit(0)

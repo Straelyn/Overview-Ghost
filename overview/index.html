@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OVERVIEW//GHOST</title>
+<style>
+  :root{
+    --bg:#07090b; --panel:rgba(14,18,21,.94); --line:#1d252b; --line2:#2a353d;
+    --text:#c9d2d8; --dim:#6f7d86; --hi:#ffffff; --accent:#d9a441;
+    --hostile:#e0443a; --hostile-bg:rgba(224,68,58,.16); --warn:#e8862a; --warn-bg:rgba(232,134,42,.12);
+    --loot:#e3c25b; --ship:#9fd3ff; --struct:#8fb9a8; --rock:#a89a86; --rift:#c08bff; --sel:rgba(217,164,65,.18);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:12px/1.25 "Segoe UI",Tahoma,sans-serif}
+  body{background:radial-gradient(ellipse at 70% 10%,#12202a 0%,#07090b 60%)}
+  .win{position:absolute;inset:12px;display:flex;flex-direction:column;background:var(--panel);
+    border:1px solid var(--line2);box-shadow:0 0 0 1px #000,0 8px 30px rgba(0,0,0,.6)}
+  .title{display:flex;align-items:center;gap:10px;padding:5px 8px;border-bottom:1px solid var(--line2);
+    background:linear-gradient(#182026,#11171b);letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+  .title b{color:var(--hi);font-weight:600}
+  .title .sp{flex:1}
+  .stat{color:var(--dim);font-variant-numeric:tabular-nums;text-transform:none;letter-spacing:0}
+  .stat em{color:var(--text);font-style:normal}
+  .dot{width:7px;height:7px;border-radius:50%;background:#3a4;display:inline-block;box-shadow:0 0 6px #3a4}
+  .dot.off{background:var(--hostile);box-shadow:0 0 6px var(--hostile)}
+  .tabs{display:flex;gap:1px;padding:4px 6px 0;border-bottom:1px solid var(--line2);background:#0c1013}
+  .tab{padding:4px 12px;border:1px solid var(--line);border-bottom:none;background:#10161a;color:var(--dim);
+    cursor:pointer;font-size:11px;letter-spacing:.04em;user-select:none}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:#1a232a;color:var(--hi);border-color:var(--line2);box-shadow:inset 0 2px 0 var(--accent)}
+  .tab .n{color:var(--dim);margin-left:5px;font-size:10px}
+  .tools{display:flex;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line)}
+  .tools input{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;width:180px;font:inherit}
+  .seg{display:flex;border:1px solid var(--line2)}
+  .seg button{background:#0f1418;color:var(--dim);border:none;border-right:1px solid var(--line2);
+    padding:3px 8px;font:inherit;font-size:11px;cursor:pointer}
+  .seg button:last-child{border-right:none}
+  .seg button.on{background:#1f2a31;color:var(--hi)}
+  .lbl{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+  .grid{flex:1;overflow:auto}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  thead th{position:sticky;top:0;background:#141b20;color:var(--dim);font-weight:400;text-align:left;
+    padding:3px 6px;border-bottom:1px solid var(--line2);border-right:1px solid var(--line);cursor:pointer;
+    white-space:nowrap;font-size:11px;user-select:none}
+  thead th.s{color:var(--hi)}
+  thead th.s::after{content:" \25BE";color:var(--accent)}
+  thead th.s.up::after{content:" \25B4"}
+  td{padding:2px 6px;border-bottom:1px solid rgba(29,37,43,.7);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;max-width:260px}
+  tbody tr{cursor:default}
+  tbody tr:hover{background:rgba(255,255,255,.04)}
+  tbody tr.sel{background:var(--sel)}
+  td.r{text-align:right}
+  td.ic{width:22px;padding:1px 2px 1px 6px}
+  tr.hostile td{color:#f08a83}
+  tr.tgt td{background:var(--warn-bg)}
+  tr.atk td{background:var(--hostile-bg);animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{background:rgba(224,68,58,.32)}}
+  tr.locked td.nm::before{content:"\25A3 ";color:var(--hi)}
+  tr.active td.nm::before{content:"\25C9 ";color:var(--accent)}
+  tr.locking td.nm::before{content:"\25CC ";color:var(--dim)}
+  tr.empty td{color:var(--dim)}
+  tr.scen td{color:#9aa6ad;font-style:italic}
+  tr.near td:nth-child(2){color:var(--warn)}
+  .closing{color:#e7a95d}.opening{color:#6f9fb3}
+  .foot{border-top:1px solid var(--line2);padding:6px 8px;display:flex;gap:8px;align-items:center;min-height:38px;
+    background:#0c1114}
+  .foot .who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .foot .who b{color:var(--hi)}
+  .btn{background:#162027;color:var(--text);border:1px solid var(--line2);padding:4px 10px;font:inherit;cursor:pointer}
+  .btn:hover{border-color:var(--accent);color:var(--hi)}
+  .btn:disabled{opacity:.35;cursor:default;border-color:var(--line2)}
+  .btn.warn{border-color:#6a3b20}
+  .gtb{font:inherit;font-weight:700;padding:4px 12px;cursor:pointer;color:#fff;background:#a3201a;border:1px solid #e0443a}
+  .gtb:hover{background:#c92a22} .gtb.live{background:#3a0f0d}
+  .gtl{display:flex;align-items:center;gap:5px;color:var(--dim);cursor:pointer;font-size:11px}
+  .gtl.on{color:#ff8a82}
+  .gtl input{accent-color:#e0443a;width:13px;height:13px;margin:0;cursor:pointer}
+  .foot .num{width:46px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 5px;font:inherit;text-align:right}
+  .foot .num.bad{border-color:var(--hostile)}
+  .btn.nope{text-decoration:line-through}
+  .pairb{margin-left:8px;padding:2px 10px;border-color:var(--accent);color:var(--hi);text-transform:none;letter-spacing:0}
+  .foot{flex-wrap:wrap}
+  .btn.fireb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.55)}
+  .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
+  .msg.run{color:var(--accent)}
+  .thrub{padding:1px 8px;font-size:11px;margin-right:6px;text-transform:none;letter-spacing:0}
+  .thru{font-size:10px;letter-spacing:.06em;color:#fff;background:rgba(217,164,65,.35);border:1px solid var(--accent);padding:1px 6px;margin-right:6px}
+  tr.ghost td{color:#9aa6ad}
+  tr.ghost td.nm{font-style:italic}
+  .gt{font-style:normal;font-size:10px;color:var(--accent);border:1px solid rgba(217,164,65,.45);padding:0 4px;margin-left:4px}
+  .cmenu{position:fixed;z-index:50;min-width:190px;background:rgba(16,21,25,.98);border:1px solid var(--line2);
+    box-shadow:0 6px 24px rgba(0,0,0,.7);padding:3px 0;font-size:12px}
+  .cmenu .mh{padding:5px 10px 6px;color:var(--hi);border-bottom:1px solid var(--line2);margin-bottom:3px;white-space:nowrap}
+  .cmenu .mh span{display:block;color:var(--dim);font-size:10px;margin-top:1px}
+  .cmenu .mi{display:block;width:100%;text-align:left;background:none;border:none;color:var(--text);
+    padding:4px 12px;font:inherit;cursor:pointer}
+  .cmenu .mi:hover:not(:disabled){background:var(--sel);color:var(--hi)}
+  .cmenu .mi:disabled{color:#3d4850;cursor:default}
+  .cmenu .mrow{display:flex;align-items:center;padding:0 6px 0 12px}
+  .cmenu .mrow .ml{flex:1;color:var(--text);white-space:nowrap;padding-right:8px}
+  .cmenu .mrow .mi{display:inline-block;width:auto;padding:4px 6px;color:var(--dim);border:1px solid transparent}
+  .cmenu .mrow .mi:hover:not(:disabled){border-color:var(--accent)}
+  .cmenu .msep{height:1px;background:var(--line);margin:3px 0}
+  .msg{color:var(--dim);font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .msg.bad{color:#fff;background:rgba(224,68,58,.35);padding:2px 6px;border:1px solid var(--hostile)}.msg.good{color:#7c7}
+  tr.kos td{color:#ff6b61;font-weight:600}
+  .tk{color:var(--dim);font-weight:400;margin-right:5px;font-size:11px}
+  tr.own td.nm{color:#7fc7a8}
+  tr.own .tk{color:#5fa889}
+  tr.kos td.ic{box-shadow:inset 3px 0 0 var(--hostile)}
+  .kosbar{display:flex;align-items:center;gap:10px;padding:5px 10px;background:rgba(224,68,58,.28);border-bottom:1px solid var(--hostile);
+    color:#fff;font-size:12px;letter-spacing:.04em;animation:kosb 1s steps(2) infinite}
+  .kosbar b{letter-spacing:.1em}
+  .kosbar .who2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  @keyframes kosb{50%{background:rgba(224,68,58,.5)}}
+  .kosbar.ack{animation:none}
+  .kosbar[hidden],.kpanel[hidden]{display:none}
+  .kpanel{border-bottom:1px solid var(--line2);background:#0c1114;padding:6px 8px;display:flex;gap:8px;align-items:flex-start}
+  .kpanel .kcol{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0}
+  .kpanel .kcol .lbl b{color:var(--hi);font-weight:600}
+  .tk.q{color:#d9a441} .tk.x{color:#ff8a82}
+  .kcheck{flex-basis:100%;font-size:11px;color:var(--text)}
+  .kcheck .bad{color:#ff8a82} .kcheck .ok{color:#7c7} .kcheck .sg{color:var(--accent);cursor:pointer;text-decoration:underline dotted}
+  .kpanel{flex-wrap:wrap}
+  .ksnd{display:flex;gap:3px;align-items:center}
+  .ksnd .lbl{min-width:84px}
+  .ksnd .kown{font-style:normal;color:var(--accent);text-transform:none;letter-spacing:0}
+  .kw{font-style:normal;font-size:10px;font-weight:400;padding:0 4px;margin-left:5px;border:1px solid}
+  .kw.p{color:#ff8a82;border-color:rgba(224,68,58,.6)}
+  .kw.t{color:#ffb36b;border-color:rgba(255,159,90,.6)}
+  .kpanel textarea{flex:1;min-height:90px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);font:inherit;padding:4px 6px;resize:vertical}
+  .kpanel .kc{display:flex;flex-direction:column;gap:4px}
+  .kurl{flex-basis:100%;display:flex;align-items:center;gap:6px;font-size:11px}
+  .kurl input{flex:1;min-width:120px;background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;font:inherit}
+  .kurl .lbl b{color:var(--hi);font-weight:600} .kurl .ks{color:var(--dim)} .kurl .ks.bad{color:#ff8a82} .kurl .ks.ok{color:#7c7}
+  .kw.s{opacity:.85;font-style:italic}
+  .kpanel .note{color:var(--dim);font-size:10px;max-width:180px}
+  .banner{padding:30px;text-align:center;color:var(--dim)}
+  svg{display:block}
+  /* overlay window (overlay.py) */
+  body.ov{background:#0e1215}
+  body.ov .win{inset:0;border-color:#2f3b44}
+  body.ov .title{cursor:move;white-space:nowrap}
+  body.ov #gpl{display:none}
+  .seg.chars{margin-right:8px;flex-shrink:0} .seg.chars[hidden]{display:none} .seg.chars button.busy{color:#f0b35a} .seg.chars button{padding:2px 8px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #shipline{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  body.ov td{padding:1px 6px}
+  .ovonly{display:none}
+  body.ov .ovonly{display:flex}
+  .btn.updb{border-color:#3fa66a;color:#bff3cf;background:rgba(63,166,106,.25);margin-right:6px}
+  /* saved places */
+  .ptools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 6px;border-bottom:1px solid var(--line);background:#0c1114}
+  .ptools[hidden]{display:none}
+  .ptools input{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:3px 6px;font:inherit;min-width:90px;flex:1}
+  .ptools .brk{flex-basis:100%;height:0} .ptools .ks{color:var(--dim);font-size:11px} .ptools .ks.bad{color:#ff8a82} .ptools .ks.ok{color:#7c7}
+  .pb{background:none;border:1px solid var(--line2);color:var(--dim);font:inherit;font-size:11px;padding:0 6px;margin-right:3px;cursor:pointer}
+  .pb:hover:not(:disabled){color:var(--hi);border-color:var(--accent)} .pb:disabled{opacity:.35;cursor:default}
+  .pb.sure{color:#fff;border-color:var(--hostile);background:rgba(224,68,58,.35)}
+  tr.away td{color:var(--dim)} tr.ptribe td.nm{color:#7fc7a8}
+  .wbtn{background:none;border:none;color:var(--dim);font:13px/1 "Segoe UI";padding:2px 6px;cursor:pointer}
+  .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
+  .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
+    background:linear-gradient(135deg,transparent 50%,var(--line2) 50%,var(--line2) 60%,transparent 60%,transparent 72%,var(--line2) 72%,var(--line2) 82%,transparent 82%)}
+  @media (max-width:640px){ th:nth-child(5),td:nth-child(5),th:nth-child(8),td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
+  @media (max-width:480px){ th:nth-child(4),td:nth-child(4){display:none} .tools input{width:110px} }
+</style>
+<!-- FRONTIER//NEXUS look, the same as CRAFT//GHOST. Fonts load without holding up the page; offline the fallbacks do -->
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
+<style id="nexus">
+  /* cyan = frame, lines, active tab; amber = counts and what's running; red stays for hostiles and GTFO only */
+  :root{
+    --bg:#030506; --panel:#070b0c; --line:#5f7c7926; --line2:#5ad8d344; --field:#050809;
+    --text:#d2dcda; --dim:#7d8d8a; --silver:#a2afac; --hi:#eefdfb; --title:#dcf6f3; --accent:#f2b45c; --cyan:#5ad8d3; --amber-pale:#ffd9a0;
+    --sel:#5ad8d326;
+    --display:"Rajdhani","Bahnschrift","Segoe UI",sans-serif; --data:"IBM Plex Mono",Consolas,monospace; --term:"Share Tech Mono",Consolas,monospace;
+  }
+  *{scrollbar-width:thin;scrollbar-color:#5ad8d344 transparent}
+  html,body{font:11.5px/1.3 var(--data)}
+  body,body.ov{background:var(--bg)}
+  .win,body.ov .win{border-color:#5ad8d355;
+    background:radial-gradient(ellipse 60% 45% at 18% 0%,#0f2121 0%,transparent 70%),linear-gradient(180deg,#0a1011,#030506)}
+  .title{position:relative;overflow:hidden;background:none;border-bottom:1px solid var(--line2);text-transform:none;letter-spacing:0;padding:4px 8px}
+  .title::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;pointer-events:none;
+    background:linear-gradient(90deg,transparent,#5ad8d388 14%,#e2fbf9 32%,#5ad8d388 56%,#5ad8d322 86%,transparent)}
+  .title>*{position:relative;z-index:1}
+  .title b{font:600 18px/1 var(--display);letter-spacing:.13em;color:var(--title);text-shadow:0 0 14px #5ad8d355;white-space:nowrap;flex:none}
+  .caret{display:inline-block;width:.45em;height:.08em;vertical-align:-.1em;margin-left:.05em;background:var(--cyan);box-shadow:0 0 6px var(--cyan)}
+  .stat{color:var(--silver);font-family:var(--term)} .stat em{color:var(--amber-pale)}
+  .dot{flex:none;border-radius:0;transform:rotate(45deg);background:#8fe0b8;box-shadow:0 0 6px #8fe0b8}
+  .tabs{gap:4px;padding:5px 6px;background:none;border-bottom:1px solid #5ad8d333}
+  .tab{padding:4px 8px;border:1px solid var(--line2);background:radial-gradient(ellipse 140% 170% at 30% 0%,#5ad8d31c,transparent 72%),var(--panel);
+    color:var(--silver);font:600 12px/1.1 var(--display);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;
+    clip-path:polygon(5px 0,100% 0,100% calc(100% - 5px),calc(100% - 5px) 100%,0 100%,0 5px)}
+  .tab:hover{color:var(--title);border-color:#5ad8d3cc}
+  .tab.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 12px #5ad8d333 inset}
+  .tab .n{font:10px/1 var(--data);letter-spacing:0;color:#f2b45c99;margin-left:4px} .tab.on .n{color:var(--accent)}
+  .lbl{font:600 11px/1.1 var(--display);letter-spacing:.1em;color:var(--dim)}
+  .tools input,.ptools input,.kpanel textarea,.kurl input,.foot .num{background:var(--field);border-color:#5f7c7955}
+  input::placeholder,textarea::placeholder{color:var(--dim)}
+  input:not([type=checkbox]):focus,textarea:focus{outline:1px solid var(--cyan)}
+  button:focus-visible{outline:1px solid var(--cyan);outline-offset:1px}
+  .btn,.seg button,.gtb{font:600 12px/1.2 var(--display);letter-spacing:.06em;text-transform:uppercase}
+  .btn{background:var(--panel);color:var(--title);border-color:#5ad8d355;padding:4px 8px}
+  .btn:hover{border-color:#5ad8d3aa;box-shadow:0 0 10px #5ad8d333}
+  .btn:disabled,.btn:disabled:hover{border-color:var(--line2);box-shadow:none}
+  .btn.warn{border-color:#f2b45c88;color:var(--amber-pale)} .btn.warn:hover{border-color:var(--accent)}
+  .thrub,.pairb{font-size:11px;padding:2px 7px;letter-spacing:.05em;text-transform:uppercase}
+  .pairb{border-color:var(--accent);color:var(--amber-pale)}
+  .seg{border-color:var(--line2)} .seg button{background:var(--panel);color:var(--silver);border-right-color:#5ad8d333;font-size:11px;padding:3px 7px}
+  .seg button:hover{color:var(--hi)}
+  .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 8px #5ad8d333,inset 0 -2px 0 var(--cyan)}
+  .btn.stopb.live{border-color:var(--accent);color:var(--amber-pale);background:#3a2a14}
+  .btn.fireb.live{border-color:var(--accent);color:var(--amber-pale);background:#4a3519}
+  .gtb{font-weight:700;padding:4px 12px;letter-spacing:.1em}
+  .gtl{font:600 11px/1 var(--display);letter-spacing:.05em}
+  thead th{background:#080d0e;color:var(--dim);font:600 11px/1.2 var(--display);letter-spacing:.12em;text-transform:uppercase;border-bottom-color:#5ad8d333;border-right:none}
+  thead th.s{color:var(--cyan)}
+  td{border-bottom-color:#5f7c791c}
+  tbody tr:hover{background:#5ad8d30d}
+  tbody tr.sel{background:var(--sel);box-shadow:inset 2px 0 0 var(--cyan)}
+  .foot,.kpanel,.ptools{background:#030506b0} .foot{border-top-color:#5ad8d333}
+  .ptools,.tools{border-bottom-color:var(--line)}
+  .cmenu{background:#060a0b;border-color:#5ad8d366} .cmenu .mh{font:600 13px/1.2 var(--display);letter-spacing:.06em;color:var(--title)}
+  .cmenu .mh span{font:10px/1.3 var(--data);letter-spacing:0} .cmenu .mi{font-size:11.5px}
+  .cmenu .mi:disabled{color:#4c5957}
+  .title,.tabs,.tools,.ptools,.kosbar,.foot{flex-shrink:0} .kpanel{flex:0 1 auto;min-height:0;overflow-y:auto} .grid{min-height:0}
+  .foot{gap:5px 6px} .foot .who{flex:1 1 150px;min-width:150px} .foot .btn{padding:4px 7px}
+  .kosbar b{font:700 14px/1 var(--display)}
+  .pb:hover:not(:disabled){border-color:var(--cyan)}
+  .btn,.seg button,.tools .stat{white-space:nowrap}
+  .tools input{flex:0 1 180px;min-width:70px}
+  .tabs{flex-wrap:wrap}
+  @media (max-width:820px){
+    .tabs{gap:3px;padding:4px 5px} .tab{padding:4px 5px;letter-spacing:0;font-size:11.5px} .tab .n{margin-left:3px}
+    .tools .lbl{display:none} .tools .seg button{padding:3px 5px;letter-spacing:0}
+    th,td{padding-left:4px;padding-right:4px} td{max-width:210px} td:nth-child(4),td:nth-child(5){max-width:128px}
+  }
+  @media (max-width:640px){ .title b{font-size:15px;letter-spacing:.06em} .tools #count{display:none} .tools{gap:4px} td{max-width:190px} }
+
+  /* overlay window: grab any edge or corner to resize */
+  .edge{position:absolute;z-index:20} .grip{z-index:21}
+  .edge.n,.edge.s{left:0;right:0;height:4px;cursor:ns-resize} .edge.w,.edge.e{top:0;bottom:0;width:4px;cursor:ew-resize}
+  .edge.n,.edge.nw,.edge.ne{top:0} .edge.s,.edge.sw{bottom:0} .edge.w,.edge.nw,.edge.sw{left:0} .edge.e,.edge.ne{right:0}
+  .edge.nw,.edge.ne,.edge.sw{width:9px;height:9px;z-index:21} .edge.nw{cursor:nwse-resize} .edge.ne,.edge.sw{cursor:nesw-resize}
+  .edge:hover{background:#5ad8d355}
+  /* calm pass: no box around every control; frames only where you type, on hover and on what's running */
+  .title{padding:3px 6px 3px 8px;gap:8px} .title b{font-size:16px;letter-spacing:.09em}
+  .title .seg{border:none} .title .thrub,.title .seg button{background:none;border-color:transparent;color:var(--silver);margin:0;padding:2px 5px}
+  .title .thrub:hover,.title .seg button:hover{color:var(--hi);box-shadow:none}
+  .title .seg.chars button.on{color:var(--hi);box-shadow:inset 0 -2px 0 var(--cyan)}
+  .tabs{gap:0 2px;padding:2px 4px 0}
+  .tab,.tab.on{background:none;border:none;box-shadow:none;clip-path:none}
+  .tab{padding:3px 6px 4px;font-size:12px;letter-spacing:.03em;border-bottom:2px solid transparent}
+  .tab.on{border-bottom:2px solid var(--cyan)} .tab .n.z{color:#4c5957}
+  .tools,.ptools{padding:3px 6px;gap:4px 6px}
+  .tools .seg,.foot .seg{border:none} .tools .seg button,.foot .seg button{background:none;border:none;padding:3px 5px;letter-spacing:.02em;text-transform:none}
+  .tools .seg button.on,.foot .seg button.on{background:none;box-shadow:inset 0 -2px 0 var(--cyan)}
+  .thrub{margin-right:0}
+  .btn{background:#5ad8d312;border-color:transparent;letter-spacing:.03em;text-transform:none;font-size:12.5px}
+  .btn:hover{background:#5ad8d322} .btn:disabled,.btn:disabled:hover{border-color:transparent;background:#5ad8d30a}
+  .btn.warn{border-color:transparent} .btn.updb{border-color:#3fa66a} .btn.pairb{border-color:var(--accent)}
+  td,body.ov td{border-bottom:none;padding:1px 6px} thead th{padding:2px 6px;letter-spacing:.06em;text-transform:none}
+  .objs th:nth-child(2),.objs th:nth-child(n+6){text-align:right}
+  .objs tr:not(.kos):not(.atk) td:nth-child(n+4){color:var(--dim)}
+  .foot{gap:4px 10px;padding:4px 6px 6px;min-height:0}
+  .foot .fline{flex:1 0 100%;display:flex;align-items:center;gap:10px;min-width:0;height:18px}
+  .foot .who{flex:1 1 0;min-width:0} .foot .msg{flex:0 1 auto;min-width:0;max-width:62%} .msg.bad{padding:0 6px}
+  .foot .fg{display:flex;align-items:center;gap:3px} .foot .fg.end{margin-left:auto;gap:6px}
+  .foot .btn{padding:3px 7px} .foot .num{width:38px;padding:2px 4px} .unit{color:var(--dim);font-size:11px}
+  .gtb{padding:3px 10px;letter-spacing:.06em}
+  @media (max-width:820px){ .objs th:nth-child(5),.objs td:nth-child(5){display:none} .tab{padding:3px 5px 4px} }
+  @media (max-width:640px){
+    .title b{font-size:14px;letter-spacing:.04em} .tabs{padding:1px 3px 0} .tab{padding:2px 4px;font-size:11.5px}
+    .tools input{flex:1 1 70px} #kosn,.gtl .wide{display:none}
+    .foot{gap:3px 6px} .foot .btn{padding:2px 6px;font-size:12px} .foot .fg.end{gap:4px}
+    .foot .fg{order:2} .foot .fline,.foot .fline+.fg,.foot .fg.end{order:1}   /* Stop and GTFO share the first button row */
+    .objs td.nm{max-width:240px} .gtb{padding:3px 7px}
+  }
+  /* damage lists under the buttons */
+  .dmg{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;height:132px;max-height:32vh;border-top:1px solid #5ad8d333;background:#030506b0}
+  .dmg.shut{height:auto}
+  .dmg>div{display:flex;flex-direction:column;min-width:0;min-height:0} .dmg>div+div{border-left:1px solid var(--line2)}
+  .dh{display:flex;align-items:center;gap:8px;min-height:22px;padding:1px 6px;font:600 12px/1.2 var(--display);letter-spacing:.03em;color:var(--silver);white-space:nowrap}
+  .dh b{font:600 12px/1 var(--data);letter-spacing:0} .dh .sp{flex:1} .dh .btn{padding:0 6px;font-size:11.5px}
+  .dout .dh b,.dout .dn{color:#5fe3ff} .din .dh b,.din .dn{color:#ff7a70}
+  .dl{flex:1;min-height:0;overflow-y:auto;padding:0 6px 7px} .dmg.shut .dl{display:none}
+  .dr{display:grid;grid-template-columns:auto 5ch minmax(0,1fr) auto;gap:8px;line-height:1.45;font-variant-numeric:tabular-nums}
+  .dr>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .dt,.dw{color:var(--dim)} .dn,.ds{text-align:right}
+  .dn{font-weight:600} .ds{color:var(--amber-pale)} .dn.weak{opacity:.6} .dn.hard{color:#fff!important;background:#e0443a80}
+  .de{color:var(--dim)}
+  @media (max-width:640px){ .dr{grid-template-columns:5ch minmax(0,1fr) auto;gap:6px} .dt{display:none} .dh{gap:5px} }
+  @media (max-height:420px){ .dmg{height:78px} } @media (max-height:290px){ .dmg{display:none} }   /* small window: the overview comes first */
+  @media (max-width:480px){ .title{gap:5px} .title b{font-size:13px;letter-spacing:.02em} .title .ovonly{margin-left:0!important} .title .thrub,.title .seg button{padding:2px 3px} }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="title">
+    <span class="dot off" id="dot"></span><b>&gt;_OVERVIEW//GHOST<span class="caret" aria-hidden="true"></span></b><span class="stat" id="gpl">Ghost Protocol</span>
+    <span class="sp"></span>
+    <div class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this overview follows"></div>
+    <span class="stat" id="shipline"></span>
+    <button class="btn pairb" id="pairb" hidden>Pair with game</button>
+    <span class="ovonly" style="gap:2px;align-items:center;margin-left:8px">
+      <button class="btn updb" id="updb" hidden title="A newer version is on GitHub: download it, check it and restart into it">Update</button>
+      <div class="seg" id="alpha"></div>
+      <button class="btn thrub" id="thrub" title="Let the mouse pass through this window to the game (Ctrl+Alt+O)">Pass-thru</button>
+      <span class="thru" id="thru" hidden>THROUGH · hover to end</span>
+      <button class="wbtn" id="wmin" title="Minimize">&#8211;</button>
+      <button class="wbtn x" id="wclose" title="Close">&#10005;</button>
+    </span>
+  </div>
+  <div class="kosbar" id="kosbar" hidden><b>HOSTILE ON GRID</b><span class="who2" id="koswho"></span>
+    <button class="btn" id="kosack" title="Stop the blinking and sound until someone new shows up">Ack</button></div>
+  <div class="kpanel" id="kpanel" hidden>
+    <div class="kcol"><span class="lbl"><b>Pilots</b> · one name per line</span>
+      <textarea id="kedit" spellcheck="false" placeholder="Raider Joe&#10;Some Pilot"></textarea></div>
+    <div class="kcol"><span class="lbl"><b>Tribes</b> · every member · name or ticker</span>
+      <textarea id="kedit2" spellcheck="false" placeholder="Bad Corp&#10;BADC"></textarea></div>
+    <div class="kurl"><span class="lbl"><b>Shared list URL</b></span>
+      <input id="kurl" spellcheck="false" placeholder="https://…/enemies.txt  (your tribe's Discord sync or any text file)">
+      <button class="btn thrub" id="kurlb" title="Use this list (read again every 5 minutes); empty it to stop">Use</button>
+      <span class="ks" id="kurls"></span></div>
+    <div class="kcheck" id="kcheck" hidden></div>
+    <div class="kc"><button class="btn" id="ksave">Save list</button><button class="btn" id="kclose">Close</button>
+      <span class="lbl">Alarm volume</span><div class="seg" id="kvol"></div>
+      <div class="ksnd" data-k="arrival"><span class="lbl">Arrival <i class="kown"></i></span><button class="btn thrub" id="ktest1" title="Play the sound for one hostile arriving">Test</button><button class="btn thrub kpick" title="Use your own sound file (.mp3 .m4a .wav .ogg)">Choose…</button><button class="btn thrub kdef" title="Back to the built-in sound">Default</button></div>
+      <div class="ksnd" data-k="swarm"><span class="lbl">2+ on grid <i class="kown"></i></span><button class="btn thrub" id="ktest2" title="Play the sound for 2 or more hostiles on grid">Test</button><button class="btn thrub kpick" title="Use your own sound file (.mp3 .m4a .wav .ogg)">Choose…</button><button class="btn thrub kdef" title="Back to the built-in sound">Default</button></div>
+      <input type="file" id="kfile" accept=".mp3,.m4a,.wav,.ogg,audio/*" hidden>
+      <span class="note" id="knote">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <div class="tools">
+    <input id="q" placeholder="Filter name / type / group" autocomplete="off">
+    <span class="lbl">Range</span>
+    <div class="seg" id="range"></div>
+    <span class="sp" style="flex:1"></span>
+    <button class="btn thrub" id="kosb" title="Edit the known-hostiles list">Hostile list <span id="kosn">0</span></button>
+    <button class="btn thrub" id="kossnd" title="Alarm sound on/off"></button>
+    <span class="stat" id="count"></span>
+  </div>
+  <div class="ptools" id="ptools" hidden>
+    <input id="pname" maxlength="60" placeholder="Name this spot" autocomplete="off">
+    <input id="pnote" maxlength="160" placeholder="Note (optional)" autocomplete="off">
+    <button class="btn thrub" id="psave" title="Save where your ship is right now">Save here</button>
+    <button class="btn thrub" id="pcancel" hidden>Cancel</button>
+    <span class="brk"></span>
+    <input id="pcode" placeholder="Paste place codes from a tribemate: [place] …" autocomplete="off">
+    <button class="btn thrub" id="padd">Add</button>
+    <button class="btn thrub" id="psyncb" title="Follow your tribe's shared list">Tribe list</button>
+    <span class="ks" id="psyncs"></span>
+    <span class="brk" id="psyncbrk" hidden></span>
+    <input id="purl" hidden spellcheck="false" placeholder="https://…/places.txt" autocomplete="off">
+    <input id="pkey" hidden type="password" placeholder="Tribe key" autocomplete="off">
+    <button class="btn thrub" id="puse" hidden title="Follow this list; empty the address to stop">Use</button>
+  </div>
+  <div class="ptools" id="rtools" hidden>
+    <button class="btn thrub" id="rpost" title="Post what your Material Analyzer found to your tribe's Discord: the selected rock, or the nearest one you analyzed. Press twice to send.">Post rock scan</button>
+    <button class="btn thrub" id="rsys" title="Whether the post says which system the rock is in"></button>
+    <button class="btn thrub" id="rset" title="The bot's address and the rock key">Bot setup</button>
+    <span class="ks" id="rline"></span>
+    <span class="brk" id="rbrk" hidden></span>
+    <input id="rurl" hidden spellcheck="false" placeholder="https://….workers.dev  (the bot's address)" autocomplete="off">
+    <input id="rkey" hidden type="password" placeholder="Rock key" autocomplete="off">
+    <button class="btn thrub" id="ruse" hidden title="Save; empty the address to turn posting off">Use</button>
+  </div>
+  <div class="grid"><table>
+    <thead><tr id="head"></tr></thead>
+    <tbody id="rows"></tbody>
+  </table><div class="banner" id="banner" hidden></div></div>
+  <div class="foot">
+    <div class="fline"><div class="who" id="who">Click a row to select</div><span class="msg" id="msg"></span></div>
+    <div class="fg">
+      <button class="btn" data-a="lock_target">Lock</button>
+      <button class="btn" data-a="unlock_target">Unlock</button>
+      <button class="btn" data-a="select_target">Make active</button>
+      <button class="btn fireb" data-a="fire" title="Keep every weapon firing at your active target, or at the selected row if you have none (no lock needed), until it dies or you press again">Fire</button>
+      <button class="btn" data-a="reload" title="Fill every Charge Rack from your cargo: the lens or ammo your guns are set to, plus propellant and Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
+    </div>
+    <div class="fg">
+      <button class="btn" data-a="approach">Approach</button>
+      <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
+      <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
+      <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
+      <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
+    </div>
+    <div class="fg">
+      <button class="btn" data-a="scoop" title="Fly to and take every loose pile (ore, salvage, cut debris) in this range. Cans and wrecks are left alone.">Scoop</button>
+      <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
+    </div>
+    <div class="fg end">
+      <button class="btn stopb" data-a="stop_travel">Stop</button>
+      <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
+      <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
+    </div>
+  </div>
+  <div class="dmg" id="dmg">
+    <div class="dout"><div class="dh">Damage out <b id="dosum">0</b></div><div class="dl" id="dol"></div></div>
+    <div class="din"><div class="dh">Damage in <b id="disum">0</b><span class="sp"></span>
+      <button class="btn" id="dclr" title="Empty both lists and start the totals from zero">Clear</button><button class="btn" id="dtog"></button></div><div class="dl" id="dil"></div></div>
+  </div>
+  <div class="ovonly"><i class="edge n" data-edge="n"></i><i class="edge s" data-edge="s"></i><i class="edge w" data-edge="w"></i><i class="edge e" data-edge="e"></i>
+    <i class="edge nw" data-edge="nw"></i><i class="edge ne" data-edge="ne"></i><i class="edge sw" data-edge="sw"></i></div>
+  <div class="grip ovonly" id="grip" data-edge="se"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+
+// ---------- classification ----------
+function kind(o){
+  if (o.ghost==='blob') return 'sig';
+  if (o.scenery) return 'struct';
+  const g = (o.group_name||'').toLowerCase(), t = (o.type_name||'').toLowerCase();
+  if (/drone/.test(g)) return 'drone';
+  if (/beacon/.test(g+' '+t)) return 'struct';
+  // deployed guns: Cycle 8's Field Sentry is in group Payload; older turrets are Defense / Mobile ... Sentry
+  if (/sentry|turret|payload|defen[cs]e|battery/.test(g) || /sentry|turret/.test(t)) return 'sentry';
+  // Cycle 8 player ships are Assemblies in group Modular (category Ship)
+  if (/ship|assembly|modular|hauler|frigate|cruiser|corvette/.test(g) || t==='assembly') return 'ship';
+  if (/asteroid|rock|regolith/.test(g)) return 'rock';
+  if (/rift|rupture|anomal/.test(g) || /rupture|rift/.test(t)) return 'rift';
+  if (/container|cache|wreck|can/.test(g)) return 'can';
+  if (/structure|gate|station|slingshot|static|megastructure|node|refuge|dock|beacon|ruin/.test(g)) return 'struct';
+  if (/planet|moon|sun|star|stellar/.test(g)) return 'celestial';
+  return 'other';
+}
+function ghostTag(o){
+  if (o.ghost==='sig') return ' <span class="gt">on sig</span>';
+  if (o.ghost==='lost') return ` <span class="gt">last seen ${o.seen_s<90 ? o.seen_s+'s' : Math.round(o.seen_s/60)+'m'} ago</span>`;
+  if (o.ghost==='blob') return o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '';
+  return '';
+}
+// Player ships: the pilot's name, not the hull's "Assembly #XX-XXXX"; an empty ship shows its owner
+function shown(o){
+  if (o.ghost==='blob') return o.name || 'Signature';
+  if (o.pilot_name) return o.pilot_name;
+  if (o.empty) return (o.owner_name ? o.owner_name+"'s " : '') + (o.type_name||'ship') + ' (empty)';
+  return o.name || o.type_name || '';
+}
+// Tribe ticker, or a marker saying why there is none: […] looking up, [?] no record on chain, [!] look-up failed
+function tribeMark(o){
+  if (o.tribe_ticker) return `<span class="tk">[${esc(o.tribe_ticker)}]</span>`;
+  if (o.tribe) return `<span class="tk">[${esc(o.tribe)}]</span>`;
+  if (!o.player || o.empty || !o.pilot_name) return '';
+  if (o.tribe_status==='none') return '<span class="tk q" title="No record of this pilot on the public chain, so their tribe is unknown (a very new pilot, or not written to the chain yet)">[?]</span>';
+  if (o.tribe_status==='error') return `<span class="tk x" title="Tribe look-up failed (chain or network not reachable). Trying again in ${Math.max(1,Math.round((o.tribe_retry||0)/60))} min">[!]</span>`;
+  return '<span class="tk" title="Looking up this pilot\'s tribe on the public chain…">[…]</span>';
+}
+function hostile(o){
+  const g = (o.group_name||'').toLowerCase();
+  return /conservator|feral|rogue|pirate|hostile|drifter|npc/.test(g) && kind(o)!=='can';
+}
+const COL = {sig:'#8a959c',sentry:'#ff9f5a',ship:'var(--ship)',drone:'var(--hostile)',rock:'var(--rock)',rift:'var(--rift)',
+  can:'var(--loot)',struct:'var(--struct)',celestial:'#d8d8a0',other:'#8a959c'};
+function icon(o){
+  const k = kind(o), h = hostile(o);
+  const c = h ? 'var(--hostile)' : o.scenery ? '#7d8a91' : COL[k];
+  const shapes = {
+    sig:'<circle cx="7" cy="7" r="5" fill="none" stroke-dasharray="1.5 1.5" stroke-width="1.3"/><circle cx="7" cy="7" r="1.2"/>',
+    sentry:'<circle cx="7" cy="9" r="3.2" fill="none" stroke-width="1.4"/><path d="M7 6 L7 1.5 M5 2 H9" stroke-width="1.4"/>',
+    ship:'<path d="M7 1 L13 13 L7 10 L1 13 Z" fill="none" stroke-width="1.4"/>',
+    drone:'<path d="M7 3 L11 11 L3 11 Z" stroke-width="1.4" fill-opacity=".35"/>',
+    rock:'<circle cx="7" cy="7" r="4.5" fill="none" stroke-dasharray="2 1.5" stroke-width="1.4"/>',
+    rift:'<path d="M7 1.5 L12.5 7 L7 12.5 L1.5 7 Z" fill="none" stroke-width="1.4"/><circle cx="7" cy="7" r="1.6"/>',
+    can:'<rect x="3" y="3" width="8" height="8" fill="none" stroke-width="1.4"/><path d="M3 6.5H11" stroke-width="1"/>',
+    struct:'<rect x="2.5" y="2.5" width="9" height="9" fill="none" stroke-width="1.4"/><rect x="5.5" y="5.5" width="3" height="3"/>',
+    celestial:'<circle cx="7" cy="7" r="5" fill="none" stroke-width="1.4"/><circle cx="7" cy="7" r="2"/>',
+    other:'<circle cx="7" cy="7" r="2.2"/>'
+  };
+  return `<svg width="14" height="14" viewBox="0 0 14 14" stroke="${c}" fill="${c}">${shapes[k]}</svg>`;
+}
+
+// ---------- tabs / presets ----------
+const TABS = [
+  ['Places', o => false],
+  ['General', o => true],
+  ['Combat',  o => ['ship','drone','sentry'].includes(kind(o)) || hostile(o) || o._tgt],
+  ['PvP',     o => !!o.player],
+  ['Hostiles', o => !!o.kos],
+  ['Sigs',    o => !!o.ghost],
+  ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
+  ['Loot',    o => o.lootable],
+  ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
+  ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
+];
+const isRock = o => o.group_name==='Asteroid' && !o.ghost;
+const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
+const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
+const RANGES = [['All',Infinity],['100',1e5],['1,000',1e6],['10,000 km',1e7]];
+const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
+const ORBITS = [['5',5e3],['10',1e4],['20',2e4],['50 km',5e4]];
+const COLS = [
+  ['', null, 'ic'],
+  ['Distance', o=>o.distance, 'r'],
+  ['Name', o=>shown(o).toLowerCase(), 'nm'],
+  ['Type', o=>(o.type_name||'').toLowerCase(), ''],
+  ['Group', o=>(o.group_name||'').toLowerCase(), ''],
+  ['Rate m/s', o=>o.rate ?? 1e18, 'r'],
+  ['Size', o=>o.radius ?? -1, 'r'],
+  ['Bearing', o=>o.azimuth ?? 999, 'r'],
+];
+
+const ui = JSON.parse(localStorage.getItem('gp-overview') || '{}');
+// The open tab is remembered by name, so moving tabs around doesn't switch it (older versions kept a number)
+const OLD_TABS = ['General','Combat','PvP','Hostiles','Sigs','Mining','Loot','Structures','Collidable','Places'];
+ui.tabName ??= OLD_TABS[ui.tab] || 'General';
+ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
+ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
+const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
+let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
+
+function seg(el, list, key, after){
+  el.innerHTML = list.map((x,i)=>`<button data-i="${i}" class="${ui[key]===i?'on':''}">${x[0]}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('button'); if(!b) return;
+    ui[key] = +b.dataset.i; save(); seg(el,list,key,after); after&&after(); };
+}
+seg($('range'), RANGES, 'range', render);
+seg($('warpd'), WARPS, 'warp');
+seg($('orbd'), ORBITS, 'orb');
+// Scoop range: any distance typed in km
+const scoopM = () => { const t = $('scoopkm').value.trim().replace(',', '.'), v = t==='' ? NaN : Number(t); return v>=0.1 && v<=100 ? v*1000 : null; };
+$('scoopkm').value = ui.scoop || '5';
+$('scoopkm').oninput = () => { const ok = scoopM()!=null; $('scoopkm').classList.toggle('bad', !ok); if (ok){ ui.scoop = $('scoopkm').value.trim(); save(); } };
+$('scoopkm').onkeydown = e => { if (e.key==='Enter') document.querySelector('.foot [data-a="scoop"]').click(); };
+$('q').oninput = render;
+$('head').onclick = e => { if (ui.tab===PLACE_TAB) return; const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
+  const i = +th.dataset.i; if (ui.sort===i) ui.up = !ui.up; else { ui.sort = i; ui.up = true; } save(); render(); };
+$('tabs').onclick = e => { const t = e.target.closest('.tab'); if(!t) return; ui.tab = +t.dataset.i; ui.tabName = TABS[ui.tab][0]; save(); render(); };
+$('rows').onclick = e => { const pb = e.target.closest('.pb'); if (pb) return placeBtn(pb);
+  const tr = e.target.closest('tr'); if(!tr || !tr.dataset.b) return; selected = tr.dataset.b; render(); };
+
+// ---------- formatting ----------
+const nf0 = new Intl.NumberFormat('en-US',{maximumFractionDigits:0});
+const nf1 = new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
+function dist(m){
+  if (m==null) return '—';
+  if (m < 10000) return nf0.format(m)+' m';
+  if (m < 1.496e10) return nf0.format(m/1000)+' km';
+  if (m < 9.461e14) return nf1.format(m/1.496e11)+' AU';
+  return nf1.format(m/9.461e15)+' ly';
+}
+function rate(v){
+  if (v==null) return '';
+  const a = Math.abs(v), s = a<10 ? '0' : (v<0?'−':'+')+nf0.format(a);
+  return a<10 ? '<span>0</span>' : `<span class="${v<0?'closing':'opening'}">${s}</span>`;
+}
+const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- render ----------
+function render(){
+  const objs = (data && data.objects) || [];
+  const T = data && data.targets || {};
+  const set = a => new Set((a||[]).map(String));
+  const locked = set(T.locked), locking = set(T.locking), tby = set(T.targeted_by), atk = set(T.attacking_me);
+  const active = T.active!=null ? String(T.active) : null;
+  for (const o of objs){ const b = String(o.ball_id); o._tgt = tby.has(b) || atk.has(b); }
+
+  const counts = TABS.map(t => objs.filter(t[1]).length);
+  const P = (data && data.places) || {own:[],tribe:[]};
+  counts[PLACE_TAB] = P.own.length + P.tribe.length;
+  const onPlaces = ui.tab===PLACE_TAB;
+  $('ptools').hidden = !onPlaces;
+  document.querySelector('.grid').classList.toggle('objs', !onPlaces);   // which columns drop out on narrow windows
+  $('rtools').hidden = TABS[ui.tab][0]!=='Mining'; drawRockTools();
+  $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n${counts[i]?'':' z'}">${counts[i]}</span></div>`).join('');
+  if (!onPlaces) $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
+
+  const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
+  let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
+    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
+  const key = COLS[ui.sort][1];
+  rows.sort((a,b)=>{ // threats always on top, then the chosen column
+    const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
+    if (ta!==tb) return tb-ta;
+    const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
+  });
+
+  let nPlaces = 0;
+  if (onPlaces) nPlaces = drawPlaces(P, q);
+  else $('rows').innerHTML = rows.map(o=>{
+    const b = String(o.ball_id);
+    const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
+      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
+    const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
+    return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
+  }).join('');
+
+  const ban = $('banner');
+  const pr = (data && data.pairing) || {};
+  const needPair = !!(data && (data.need_pair || Object.keys(data.denied||{}).length));
+  $('pairb').hidden = !needPair && !pr.running;
+  $('pairb').disabled = !!pr.running;
+  $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
+  if (onPlaces && data && nPlaces){ ban.hidden = true; }
+  else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
+  else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
+    if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
+  else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
+      ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
+      : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
+      : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
+  else ban.hidden = true;
+
+  $('count').textContent = onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
+  const s = data && data.ship;
+  $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
+// most important first: the end is cut off on a narrow window
+  $('shipline').innerHTML = s && s.in_space ? [
+    tby.size && `<span style="color:var(--warn)">${tby.size} targeting you</span>`,
+    `<em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em>`,
+    `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s`,
+    (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
+    esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
+
+  kosAlarm(data && data.ok ? data.kos || [] : null, (data && data.hostiles) || []);
+  drawDamage();
+  if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
+  if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
+  drawChars();
+  const sel = objs.find(o=>String(o.ball_id)===selected);
+  const denied = (data && data.denied) || {};
+  const job = (data && data.job) || {}, jobOn = !!job.running;
+  document.querySelector('.stopb').classList.toggle('live', jobOn);
+  if (((data && data.gtfo) || {}).running) lastJob = job.status;      // GTFO's countdown has the message line
+  else if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
+  const gt = (data && data.gtfo) || {};
+  $('gtfo').classList.toggle('live', !!gt.running);
+  $('gtfo').textContent = gt.running ? 'Cancel GTFO' : 'GTFO';
+  if (gt.running) msg(gt.status, 'bad');
+  if (document.activeElement!==$('gtfoa') || !gtBusy) $('gtfoa').checked = !!gt.auto;
+  $('gtfol').classList.toggle('on', !!gt.auto);
+  if (gt.status && !gt.running && lastGt !== gt.status) msg(gt.status, / out: /.test(gt.status) ? 'good' : 'bad');
+  if (!gt.running) lastGt = gt.status || '';
+  const fr = (data && data.fire) || {}, fireOn = !!fr.on;
+  const fb = document.querySelector('.fireb'); fb.classList.toggle('live', fireOn); fb.textContent = fireOn ? 'Cease fire' : 'Fire';
+  if (fr.status && !gt.running && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
+  const rl = (data && data.reload) || {};
+  if (rl.status && !gt.running && (rl.on || (lastReload !== null && lastReload !== rl.status))) { msg(rl.status, rl.on ? 'run' : /^(reloaded|guns already)/.test(rl.status) ? 'good' : 'bad'); $('msg').title = rl.status; }
+  if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
+  if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
+  $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
+  const cu = (data && data.cut) || {};
+  if (cu.status && !fireOn && !gt.running && (cu.on || lastCut !== cu.status)) { msg(cu.status, cu.on ? 'run' : ''); lastCut = cu.status; }
+  ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
+  $('castb').hidden = !isGate(sel);
+  if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
+  $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
+  document.querySelectorAll('.foot .btn').forEach(bt=>{
+    const a = bt.dataset.a;
+    bt.dataset.t ??= bt.title;      // the tooltip written in the page
+    bt.title = denied[a] ? 'Not allowed yet: press Pair with game and click Allow in the game' : bt.dataset.t;
+    bt.classList.toggle('nope', !!denied[a]);
+    bt.disabled = !canDo(a, selected);
+  });
+}
+
+// what the salvage lasers can be sent to: cuttable debris, or the wreck it lies beside
+const isWreck = o => !o.ghost && (/^(wreck|cuttable container debris)$/i.test(o.group_name||'') || /wreck/i.test(o.name||''));
+const canShoot = o => !!o && !o.ghost && !o.own_tribe;
+const isGate = o => !!o && !o.ghost && o.group_name==='Stargate';
+const cutOn = () => !!((data && data.cut) || {}).on;
+let lastCut = '';
+let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
+function canDo(a, b){
+  if (busy) return false;
+  if (a==='stop_travel') return true;
+  if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
+  if (a==='shade' && !b) return !ctx.jobOn;
+  if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
+  if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
+  if (a==='salvage' && cutOn()) return true;
+  const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || ctx.denied[a]) return false;
+  if (a==='dscan') return !!o.ghost && o.scan_id!=null;
+  if (a==='point_at') return true;
+  if (o.ghost) return false;
+  const isL = ctx.locked.has(b);
+  switch(a){
+    case 'lock_target': return !isL && !ctx.locking.has(b);
+    case 'unlock_target': return isL;
+    case 'select_target': return isL && ctx.active!==b;
+    case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
+    case 'orbit': return !ctx.jobOn;
+    case 'cast_gate': return !ctx.jobOn && isGate(o) && o.distance>=1e6;
+    case 'dock': return !ctx.jobOn;
+    case 'salvage': return !ctx.fireOn;
+    case 'fire_at': return canShoot(o);
+    case 'shade': return !ctx.jobOn;
+    default: return true;
+  }
+}
+
+// ---------- cast to a stargate: the first press shows the game's quote, the second goes ----------
+let castAsk = null;       // {b, text, risks, until}
+async function castGate(b){
+  if (castAsk && castAsk.b===b && Date.now()<castAsk.until){
+    const risks = castAsk.risks; castAsk = null;
+    const r = await placeCmd('gate_cast', {ball_id:b, risks}); if (!r.code) msg('casting…','run'); render(); return; }
+  selected = b; castAsk = null; render(); msg('asking the game for a cast quote…','');
+  const r = await placeCmd('gate_quote', {ball_id:b}); if (r.code) return;
+  const q = r.quote;
+  if (!q.ok && !(q.settle_s>0)){ msg("can't cast: "+q.why, 'bad'); return; }
+  castAsk = {b, risks:q.risks.length, until:Date.now()+(q.risks.length ? 12000 : 8000), text:q.risks.length ? 'Cast anyway?' : 'Confirm cast'};
+  const cost = [q.settle_s>0 && `${nf0.format(q.settle_s)} s until the Emitters are ready`, q.charge_s!=null && `${nf0.format(q.charge_s)} s charge`,
+    q.fuel_kg!=null && `${nf0.format(q.fuel_kg)}${q.fuel_held_kg!=null ? ' of '+nf0.format(q.fuel_held_kg) : ''} kg fuel`].filter(Boolean).join(', ');
+  render();
+  msg(q.risks.length ? `careful: ${q.risks.join('; ')} · ${cost}` : `${cost}: press again to cast`, q.risks.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent;
+}
+
+// ---------- actions (inline confirm for warp) ----------
+let armed = null;
+document.querySelector('.foot').addEventListener('click', async e=>{
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop'].includes(bt.dataset.a))) return;
+  const a = bt.dataset.a;
+  if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
+  if (a==='cast_gate'){ castGate(selected); return; }
+  if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
+  armed = null; if (a==='leap_to') bt.textContent='Leap to';
+  doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
+});
+async function doAct(a, b, distance){
+  const body = {cmd:a, ball_id:b, for:data && data.client};
+  if (a==='shade'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || !o.collide || o.player) body.ball_id = null; }
+  if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
+  if (distance!=null) body.distance = distance;
+  busy = true; render(); msg(a.replace('_',' ')+'…','');
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
+    if (r.code) msg(r.message || r.code,'bad');
+    else if (a==='fire' || a==='fire_at') msg(r.note || 'opening fire','bad');
+    else if (a==='salvage') { lastCut = ''; msg(r.note || 'salvage lasers on','run'); }
+    else if (a==='reload') { lastReload = ''; msg('reloading guns…','run'); }
+    else if (a==='point_at') msg('pointing at it: follow the orange line','good');
+    else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
+    else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');
+    $('msg').title = r.code ? r.code+': '+(r.message||'') : '';
+  }catch(err){ msg('server not reachable','bad'); }
+  busy = false; render();
+}
+
+// ---------- GTFO ----------
+$('gtfo').onclick = () => placeCmd('gtfo');
+$('gtfoa').onchange = async e => { gtBusy = true; await placeCmd('gtfo_auto', {on:e.target.checked}); gtBusy = false; };
+
+// ---------- right-click menu ----------
+const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidden = true; document.body.appendChild(menu);
+function closeMenu(){ menu.hidden = true; }
+$('rows').addEventListener('contextmenu', e=>{
+  const tr = e.target.closest('tr'); if(!tr) return;
+  e.preventDefault(); if (!tr.dataset.b) return; selected = tr.dataset.b; render();
+  const b = selected, o = ctx.objs.find(x=>String(x.ball_id)===b); if(!o) return;
+  const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
+  const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
+  menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
+    it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+(canShoot(o) ? it('fire_at','Fire at this (no lock needed)') : '')+
+    it('point_at','Point at (line in space)')+
+    (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
+    (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
+    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
+      (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
+    (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
+    '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(e.clientX, innerWidth - r.width - 4)+'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - r.height - 4)+'px';
+  menu.dataset.b = b;
+});
+menu.addEventListener('click', e=>{
+  const m = e.target.closest('.mi'); if(!m || m.disabled) return;
+  if (m.dataset.k==='rock'){ const b = menu.dataset.b; closeMenu(); ui.tab = TABS.findIndex(t=>t[0]==='Mining'); ui.tabName = 'Mining'; save(); render(); rockPost(b); return; }
+  if (m.dataset.k==='spot'){ closeMenu(); placeCmd('place_save', {ball_id:menu.dataset.b}); return; }
+  if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
+    const k = m.dataset.k;
+    if (o && (k==='add'||k==='del') && o.pilot_name) kosCmd(k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name});
+    if (o && k==='tadd' && o.tribe) kosCmd('hostile_add', {name:'tribe: '+o.tribe});
+    if (o && k==='tdel' && o.tribe){ (async()=>{ for (const n of [o.tribe, o.tribe_ticker].filter(Boolean)) await kosCmd('hostile_remove', {name:'tribe: '+n}); })(); }
+    return; }
+  if (m.dataset.a==='cast_gate'){ closeMenu(); castGate(menu.dataset.b); return; }
+  closeMenu(); doAct(m.dataset.a, menu.dataset.b, m.dataset.d!=null ? +m.dataset.d : undefined);
+});
+document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeMenu(); });
+document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); });
+document.querySelector('.grid').addEventListener('scroll', closeMenu);
+$('pairb').addEventListener('mousedown', e=>e.stopPropagation());
+$('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
+// ---------- saved places ----------
+let pEdit = null, pSure = null, pSureText = '', pRisks = 0, pSyncOpen = false;
+function placeDist(p){
+  const s = data && data.ship; if (!s || !s.position || s.solar_system_id!==p.sys) return null;
+  return Math.hypot(...p.pos.map((v,i)=>v-s.position[i]));
+}
+function drawPlaces(P, q){
+  $('head').innerHTML = ['','Distance','Name','System','Note',''].map(t=>`<th>${t}</th>`).join('');
+  const jobOn = !!(data.job && data.job.running);
+  const list = P.own.concat(P.tribe).filter(p=>!q || [p.name,p.note,p.sys_name].join(' ').toLowerCase().includes(q))
+    .map(p=>({p, d:placeDist(p)}));
+  list.sort((a,b)=> (a.d??Infinity)-(b.d??Infinity) || (a.p.sys_name||'').localeCompare(b.p.sys_name||'') || a.p.name.localeCompare(b.p.name));
+  const btn = (p,a,label,title,off) => { const k = a+'|'+p.id;
+    return `<button class="pb ${pSure===k?'sure':''}" data-a="${a}" data-id="${esc(p.id)}" title="${title}" ${off?'disabled':''}>${pSure===k?esc(pSureText||'Sure?'):label}</button>`; };
+  const html = list.map(({p,d})=>{
+    const here = d!=null;
+    return `<tr class="${here?'':'away'}${p.tribe?' ptribe':''}"><td class="ic" title="${p.tribe?'from the tribe list':'yours'}">${p.tribe?'◆':'◇'}</td><td class="r pd"></td>`+
+      `<td class="nm">${esc(p.name)}</td><td>${esc(p.sys_name||p.sys)}</td><td title="${esc(p.note)}">${esc(p.note)}</td><td style="max-width:none">`+
+      (here ? btn(p,'goto','Go to',d>1e6?'Cast there, then fly the last bit':d>2e4?'Leap there, then fly the last bit':'Fly there',jobOn)+btn(p,'point','Point at','Draw a line toward it')
+            : btn(p,'toward','Cast toward','Cast as far as your ship can along the straight line to its system. Shows the distance and cost first; press again to go',jobOn)+btn(p,'route','Add to route','Add its system to the end of your route'))+
+      btn(p,'code','Copy','Copy its code to paste to a tribemate')+
+      (p.tribe ? '' : btn(p,'edit','Edit','Change the name or note')+btn(p,'remove','Delete','Delete this place'))+'</td></tr>';
+  }).join('');
+  if ($('rows')._p !== html || !$('rows').querySelector('.pb')){ $('rows').innerHTML = html; $('rows')._p = html; }   // no redraw under the cursor
+  $('rows').querySelectorAll('.pd').forEach((c,i)=>{ c.textContent = list[i].d!=null ? dist(list[i].d) : '—'; });
+  const sy = P.sync || {}, bad = sy.url && sy.status && sy.status!=='ok';
+  $('psyncs').className = 'ks ' + (bad ? 'bad' : sy.status==='ok' ? 'ok' : '');
+  $('psyncs').textContent = !sy.url ? '' : bad ? sy.status + (sy.count ? ` (keeping the last ${sy.count})` : '') : !sy.status ? 'reading…'
+    : `${sy.count} shared · ${sy.age_s<90 ? 'read just now' : `read ${Math.round(sy.age_s/60)} min ago`}`;
+  return list.length;
+}
+async function placeCmd(cmd, extra){
+  let r;
+  try{ r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd, for:data && data.client}, extra))})).json(); }
+  catch(e){ msg('server not reachable','bad'); return {code:'offline'}; }
+  if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good');
+  tick(); return r;
+}
+// ---------- rock scans to Discord ----------
+let rId = null, rTimer = 0, rOpen = false;
+function drawRockTools(){
+  const r = (data && data.rocks) || {};
+  $('rpost').disabled = busy || !(data && data.ok);
+  $('rpost').textContent = rId ? 'Send it' : 'Post rock scan';
+  $('rsys').textContent = r.system===false ? 'System name off' : 'System name on';
+  if (!rId) $('rline').textContent = data && !r.url ? 'Not set up yet: press Bot setup' : '';
+}
+function rockReset(){ clearTimeout(rTimer); rId = null; $('rline').className = 'ks'; drawRockTools(); }
+async function rockPost(ball){
+  rockReset();
+  const r = await placeCmd('rock_preview', {ball_id: ball || null}); if (r.code) return;
+  rId = r.id; $('rline').textContent = r.line; $('rline').className = 'ks ok'; drawRockTools(); msg('press Send it to post this scan','run');
+  rTimer = setTimeout(()=>{ rockReset(); msg('not sent',''); }, 15000);
+}
+$('rpost').onclick = async () => {
+  if (rId){ const id = rId; rockReset(); msg('posting…',''); await placeCmd('rock_post', {id}); return; }
+  const o = ctx.objs.find(x=>String(x.ball_id)===selected); rockPost(o && isRock(o) ? selected : null);
+};
+$('rsys').onclick = async () => { rockReset(); await placeCmd('rock_system', {on: ((data&&data.rocks)||{}).system===false}); };
+$('rset').onclick = () => { rOpen = !rOpen; for (const i of ['rbrk','rurl','rkey','ruse']) $(i).hidden = !rOpen;
+  if (rOpen){ const r = (data&&data.rocks)||{}, h = ((data&&data.shared)||{}).url || '';     // the enemy list comes from the same bot
+    $('rurl').value = r.url || (/^https:\/\/[^/]+\.workers\.dev\//.test(h) ? new URL(h).origin : '');
+    $('rkey').value = ''; $('rkey').placeholder = r.has_key ? 'Rock key (saved)' : 'Rock key'; } };
+$('ruse').onclick = async () => { rockReset(); const r = await placeCmd('rock_setup', {url:$('rurl').value, key:$('rkey').value});
+  $('rkey').value = ''; if (!r.code) $('rset').onclick(); };
+async function copyText(t){
+  const a = document.createElement('textarea'); a.value = t; a.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(a); a.select();
+  let ok = false; try{ ok = document.execCommand('copy'); }catch(e){} a.remove();
+  if (!ok) try{ await navigator.clipboard.writeText(t); ok = true; }catch(e){}
+  return ok;
+}
+async function placeBtn(b){
+  const a = b.dataset.a, id = b.dataset.id, k = a+'|'+id;
+  if ((a==='goto' || a==='remove' || a==='toward') && pSure!==k){
+    let text = 'Sure?', ms = 3000;
+    const p = a==='goto' && data.places.own.concat(data.places.tribe).find(x=>x.id===id), d = p ? placeDist(p) : 0;
+    if (d>1e6){                                  // a cast burns fuel: show the game's quote before going
+      msg('asking the game for a cast quote…','');
+      const r = await placeCmd('place_quote', {id}); if (r.code) return;
+      const q = r.quote; ms = 6000;
+      if (q.ok || q.settle_s>0){ text = `Cast? ${q.charge_s!=null ? nf0.format(q.charge_s)+' s charge' : ''}${q.fuel_kg!=null ? ', '+nf0.format(q.fuel_kg)+' kg fuel' : ''}`;
+        msg(q.arrival!=null && q.arrival<.995 ? `only ${nf0.format(q.arrival*100)}% to arrive whole: press again to cast` : 'press again to cast', q.arrival!=null && q.arrival<.995 ? 'bad' : 'good'); }
+      else if (d<=2e6){ text = 'Leap instead?'; msg("can't cast: "+q.why, 'bad'); }
+      else { msg("can't cast: "+q.why, 'bad'); return; }
+    }
+    if (a==='toward'){
+      msg('working out the farthest cast…','');
+      const r = await placeCmd('place_toward_quote', {id}); if (r.code) return;
+      const q = r.plan; if (!q.ok){ msg("can't cast: "+q.why, 'bad'); return; }
+      ms = q.risks.length ? 15000 : 10000; pRisks = q.risks.length;
+      text = q.risks.length ? 'Cast anyway?' : `Cast ${nf0.format(q.ly)} LY?`;
+      const n1 = new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
+      const bits = [q.into ? `${n1.format(q.ly)} LY, all the way into the system (it goes on your route)` : `${n1.format(q.ly)} of ${n1.format(q.total)} LY, landing in open space, about ${q.casts} more cast${q.casts===1?'':'s'} after`,
+        q.kit ? `${q.kit} Torches (${q.torches} left)` : `${nf0.format(q.fuel_kg||0)} kg fuel`];
+      if (q.charge_need>q.charge_held) bits.push(`waits for the Capacitors: ${nf0.format(q.charge_held)} of ${nf0.format(q.charge_need)} MJ`);
+      msg((q.risks.length ? `careful: ${q.risks.join('; ')} · ` : '')+bits.join(' · '), q.risks.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent;
+    }
+    pSureText = text; pSure = k; render(); setTimeout(()=>{ if (pSure===k){ pSure = null; render(); } }, ms); return; }
+  pSure = null;
+  if (a==='edit'){ const p = data.places.own.find(x=>x.id===id); if (!p) return;
+    pEdit = id; $('pname').value = p.name; $('pnote').value = p.note; drawPEdit(); $('pname').focus(); return; }
+  const r = await placeCmd('place_'+a, a==='toward' ? {id, risks:pRisks} : {id});
+  if (a==='code' && r.code_line) msg(await copyText(r.code_line) ? 'copied: paste it to a tribemate' : 'could not reach the clipboard', 'good');
+}
+function drawPEdit(){ $('psave').textContent = pEdit ? 'Save changes' : 'Save here'; $('pcancel').hidden = !pEdit;
+  $('psave').title = pEdit ? 'Save the new name and note' : 'Save where your ship is right now'; }
+function endPEdit(){ pEdit = null; $('pname').value = $('pnote').value = ''; drawPEdit(); }
+$('pcancel').onclick = endPEdit;
+$('psave').onclick = async () => {
+  const x = {name:$('pname').value, note:$('pnote').value};
+  const r = await placeCmd(pEdit ? 'place_edit' : 'place_save', pEdit ? Object.assign({id:pEdit}, x) : x);
+  if (!r.code) endPEdit();
+};
+$('padd').onclick = async () => { const r = await placeCmd('place_import', {text:$('pcode').value}); if (!r.code) $('pcode').value = ''; };
+// a one-line box would glue several pasted lines together, so take them straight from the clipboard
+$('pcode').addEventListener('paste', async e=>{ const t = e.clipboardData.getData('text'); if (!/\n/.test(t.trim())) return;
+  e.preventDefault(); const r = await placeCmd('place_import', {text:t}); if (!r.code) $('pcode').value = ''; });
+$('psyncb').onclick = () => { pSyncOpen = !pSyncOpen;
+  for (const i of ['psyncbrk','purl','pkey','puse']) $(i).hidden = !pSyncOpen;
+  const sy = (data && data.places && data.places.sync) || {};
+  $('purl').value = sy.url || ''; $('pkey').value = ''; $('pkey').placeholder = sy.has_key ? 'Tribe key (saved)' : 'Tribe key'; };
+$('puse').onclick = async () => {
+  const r = await placeCmd('place_sync', {url:$('purl').value, key:$('pkey').value});
+  if (r.tribe){ const t = r.tribe; msg(!t.url ? 'tribe list off' : t.status==='ok' ? `tribe list: ${t.count} place${t.count===1?'':'s'}` : t.status, !t.url||t.status==='ok' ? 'good' : 'bad');
+    if (!t.url || t.status==='ok') $('psyncb').onclick(); } };
+for (const [i,b] of [['pname','psave'],['pnote','psave'],['pcode','padd'],['purl','puse'],['pkey','puse']])
+  $(i).addEventListener('keydown', e=>{ if (e.key==='Enter') $(b).click(); });
+
+// ---------- known hostiles: alarm bar, sound, list editor ----------
+ui.kosSound ??= true;
+let kosNow = new Set(), kosCount = 0, playing = null;
+const kosBy = {};         // character -> this grid visit: who the alarm already sounded for, who is acknowledged, when each was last seen
+const kosVisit = () => { const [id, n] = (data && data.visit) || ['', 0];
+  if (!kosBy[id] || kosBy[id].n !== n) kosBy[id] = {n, rung:new Set(), acked:new Set(), last:{}};
+  return kosBy[id]; };
+const KOS_LEFT_MS = 10000;   // gone this long = left the grid: back again, they show without blinking
+const SWARM = 2;   // this many hostiles on grid at once (2 or more) plays the swarm sound instead
+// Your own sound files (alarm-arrival.*, alarm-swarm.* next to the hostile list); a beep when there are none
+function alarm(kind){
+  const url = data && data.sounds && data.sounds[kind];
+  if (!url){ beep(kind==='swarm' ? 6 : 3); return; }
+  try{ if (playing) playing.pause(); playing = new Audio(url); playing.volume = ui.kosVol; playing.play().catch(()=>beep(3)); }catch(e){ beep(3); }
+}
+ui.kosVol ??= 1;
+const VOLS = [['25%',.25],['50%',.5],['75%',.75],['100%',1]];
+function drawVol(){ $('kvol').innerHTML = VOLS.map(v=>`<button data-v="${v[1]}" class="${Math.abs(ui.kosVol-v[1])<.01?'on':''}">${v[0]}</button>`).join(''); }
+drawVol();
+$('kvol').onclick = e => { const b = e.target.closest('button'); if(!b) return; ui.kosVol = +b.dataset.v; save(); drawVol(); alarm('arrival'); };
+$('ktest1').onclick = () => alarm('arrival');
+function drawOwn(){ const own = (data && data.sounds && data.sounds.own) || [];
+  document.querySelectorAll('.ksnd').forEach(r=>{ const mine = own.includes(r.dataset.k);
+    r.querySelector('.kown').textContent = mine ? '· yours' : '· built-in'; r.querySelector('.kdef').disabled = !mine; }); }
+let pickKind = null;
+document.querySelectorAll('.ksnd .kpick').forEach(b=>b.onclick = e => { pickKind = e.target.closest('.ksnd').dataset.k; $('kfile').value = ''; $('kfile').click(); });
+document.querySelectorAll('.ksnd .kdef').forEach(b=>b.onclick = async e => { const k = e.target.closest('.ksnd').dataset.k;
+  await soundSet({cmd:'sound_set', kind:k, name:'', b64:null}); alarm(k); });
+$('kfile').onchange = async () => { const f = $('kfile').files[0]; if (!f || !pickKind) return;
+  if (f.size > 5*1024*1024){ msg('sound files up to 5 MB','bad'); return; }
+  const b64 = await new Promise(res=>{ const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
+  const k = pickKind; if (await soundSet({cmd:'sound_set', kind:k, name:f.name, b64})) alarm(k); };
+async function soundSet(body){
+  try{ const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(body)})).json();
+    if (r.sounds){ if (data) data.sounds = r.sounds; drawOwn(); msg(body.b64 ? 'sound saved: '+body.name : 'back to the built-in sound','good'); return true; }
+    msg(r.message || r.code || 'not saved','bad');
+  }catch(e){ msg('server not reachable','bad'); }
+  return false; }
+$('ktest2').onclick = () => alarm('swarm');
+function drawSnd(){ $('kossnd').textContent = ui.kosSound ? 'Sound on' : 'Sound off'; }
+drawSnd();
+$('kossnd').onclick = () => { ui.kosSound = !ui.kosSound; save(); drawSnd(); if (ui.kosSound) alarm('arrival'); else if (playing) playing.pause(); };
+let actx = null;
+function beep(n){
+  try{
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    for (let i=0;i<n;i++){
+      const t = actx.currentTime + i*0.28, o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'square'; o.frequency.setValueAtTime(880, t); o.frequency.setValueAtTime(660, t+0.12);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.001, 0.18*ui.kosVol), t+0.01); g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t+0.25);
+    }
+  }catch(e){}
+}
+function kosAlarm(list, names){
+  const nt = names.filter(n=>/^tribe:/i.test(n)).length;
+  $('kosn').textContent = nt ? `${names.length-nt} · ${nt} tribe${nt===1?'':'s'}` : names.length;
+  const bar = $('kosbar');
+  if (!list){ bar.hidden = true; return; }      // docked or a failed read: nobody left because of that
+  // one alarm per pilot until you come back to a grid yourself: leaving and returning doesn't set it off again
+  const v = kosVisit(), t = Date.now(), now = new Set(list.map(k=>k.name.toLowerCase()));
+  const fresh = [...now].filter(n=>!v.rung.has(n));
+  for (const n of now){ if (v.last[n] && t - v.last[n] > KOS_LEFT_MS) v.acked.add(n); v.last[n] = t; v.rung.add(n); }
+  if (fresh.length && ui.kosSound) alarm(now.size >= SWARM && kosCount < SWARM ? 'swarm' : 'arrival');
+  kosNow = now; kosCount = now.size;
+  bar.hidden = !list.length;
+  bar.classList.toggle('ack', list.length>0 && [...now].every(n=>v.acked.has(n)));
+  $('koswho').textContent = list.slice().sort((a,b)=>(a.distance??1e18)-(b.distance??1e18))
+    .map(k=>`${k.ticker?'['+k.ticker+'] ':''}${k.name} (${k.why==='tribe'?'tribe '+(k.ticker||'')+', ':''}${dist(k.distance)})`).join(' · ');
+}
+// ---------- damage lists, from the game's combat log ----------
+ui.dmg ??= true;
+let dmgKey = '';
+const WEAK = /^(grazes|glances off)$/i, HARD = /^(smashes|wrecks)$/i;
+function drawDamage(){
+  const d = (data && data.damage) || {}, key = d.id + '|' + d.log + '|' + ui.dmg;
+  if (key === dmgKey) return;          // unchanged: leave the lists alone, so scrolling and selecting work
+  dmgKey = key;
+  $('dmg').classList.toggle('shut', !ui.dmg);
+  $('dtog').textContent = ui.dmg ? 'Hide' : 'Show';
+  for (const [k, box, sum, none] of [['out','dol','dosum','No hits yet.'],['in','dil','disum','Not hit yet.']]){
+    $(sum).textContent = nf0.format((d.sum||{})[k]||0);
+    $(box).innerHTML = (d[k]||[]).map(h=>{ const q = h.how[h.how.length-1]||'', what = h.how.filter(x=>x.toLowerCase()!=='hits').join(', ');
+      return `<div class="dr" title="${esc(h.t)} · ${nf0.format(h.n)} ${k==='out'?'to':'from'} ${esc(h.name)} · ${esc(h.how.join(', '))} · ${nf0.format(h.sum)} in total"><span class="dt">${esc(h.t)}</span>`+
+        `<span class="dn${k==='in'&&WEAK.test(q)?' weak':k==='in'&&HARD.test(q)?' hard':''}">${nf0.format(h.n)}</span>`+
+        `<span>${h.tag?`<span class="tk">[${esc(h.tag)}]</span>`:''}${esc(h.name)} <span class="dw">${esc(what)}</span></span><span class="ds">${nf0.format(h.sum)}</span></div>`; }).join('')
+      || `<div class="de">${d.log ? none : 'No combat log found for this character.'}</div>`;
+  }
+}
+$('dtog').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
+$('dclr').onclick = async () => { await placeCmd('damage_clear', {}); tick(); };
+// ---------- several game clients: a button per logged-in character ----------
+let charsKey = '';
+function drawChars(){
+  const cl = (data && data.clients) || [], cur = data && data.client;
+  // characters you're not viewing keep their Leap / Fire / Point at running: mark them and say what they're doing
+  const busyBy = Object.fromEntries(((data && data.others) || []).map(o => [o.pid, o.text]));
+  const fol = !!(data && data.follow), key = JSON.stringify([cl, cur, busyBy, fol]);
+  if (key === charsKey) return;
+  charsKey = key;
+  $('chars').hidden = cl.length < 2;
+  $('chars').innerHTML = cl.map(c => { const b = busyBy[c.pid];
+    return `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}${b?' busy':''}" title="${esc(c.name)}${b ? ': ' + esc(b) : ''} (game pid ${c.pid})">${b?'● ':''}${esc(c.name)}</button>`; }).join('') +
+    `<button data-follow="1" class="${fol?'on':''}" title="${fol?'On: the overview shows whichever game window is in front. Click to stay on the character you pick.':'Off: the overview stays on the character you pick. Click to show whichever game window is in front.'}">Follow window</button>`;
+}
+$('chars').addEventListener('mousedown', e=>e.stopPropagation());
+$('chars').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.follow){ await placeCmd('follow', {on: !b.classList.contains('on')}); return; }
+  if (b.classList.contains('on')) return;
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'client', pid:+b.dataset.pid})})).json();
+    if (r.code) msg(r.message || r.code, 'bad');
+    else { msg('now following ' + b.textContent, 'good'); selected = null; }
+  }catch(err){ msg('server not reachable','bad'); }
+  tick();
+};
+$('kosack').onclick = () => { const v = kosVisit(); kosNow.forEach(n=>v.acked.add(n)); render(); };
+$('kosb').onclick = () => { const p = $('kpanel'); p.hidden = !p.hidden; $('kcheck').hidden = true; drawOwn();
+  if (!p.hidden){ const all = (data && data.hostiles) || [], isT = n => /^tribe:/i.test(n);
+    $('kedit').value = all.filter(n=>!isT(n)).join('\n');
+    $('kedit2').value = all.filter(isT).map(n=>n.replace(/^tribe:\s*/i,'')).join('\n');
+    $('kurl').value = (data && data.shared && data.shared.url) || ''; drawShared(); } };
+$('kclose').onclick = () => { $('kpanel').hidden = true; };
+function sharedText(sh){
+  if (!sh || !sh.url) return ['', ''];
+  if (sh.status && sh.status!=='ok') return [sh.status + (sh.pilots+sh.tribes ? ` (keeping the last ${sh.pilots+sh.tribes})` : ''), 'bad'];
+  if (!sh.status) return ['reading…', ''];
+  const ago = sh.age_s==null ? '' : sh.age_s<90 ? ' · read just now' : ` · read ${Math.round(sh.age_s/60)} min ago`;
+  return [`${sh.pilots} pilot${sh.pilots===1?'':'s'}, ${sh.tribes} tribe${sh.tribes===1?'':'s'}${ago}`, 'ok'];
+}
+function drawShared(){ const sh = data && data.shared, [t, c] = sharedText(sh);
+  $('kurls').textContent = t; $('kurls').className = 'ks ' + c; }
+$('kurlb').onclick = async () => {
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'hostile_url', url:$('kurl').value})})).json();
+    if (r.shared){ if (data) data.shared = r.shared; drawShared();
+      msg(r.shared.url ? 'shared list: '+sharedText(r.shared)[0] : 'shared list off', r.shared.status==='ok'||!r.shared.url ? 'good' : 'bad'); }
+    else msg(r.message || r.code || 'not saved','bad');
+  }catch(e){ msg('server not reachable','bad'); }
+};
+$('kurl').addEventListener('keydown', e=>{ if (e.key==='Enter') $('kurlb').click(); });
+$('ksave').onclick = async () => {
+  const lines = id => $(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const names = lines('kedit').map(n=>n.replace(/^tribe:\s*/i,'')).concat(lines('kedit2').map(n=>'tribe: '+n.replace(/^tribe:\s*/i,'')));
+  const r = await kosCmd('hostile_set', {names});
+  const chk = (r && r.tribe_check) || [], bad = chk.filter(c=>c.ok!==true);
+  if (!bad.length){ $('kcheck').hidden = true; $('kpanel').hidden = true; return; }
+  // keep the editor open and say which tribe lines match no tribe; a suggestion click swaps it in
+  $('kcheck').hidden = false;
+  $('kcheck').innerHTML = 'Saved, but check these tribes: ' + bad.map(c => c.ok===null
+      ? `<span class="bad">${esc(c.entry)}</span> (${esc(c.note)})`
+      : `<span class="bad">${esc(c.entry)}</span>: no tribe by that name or ticker` +
+        (c.suggest && c.suggest.length ? ' · did you mean ' + c.suggest.map(sg=>`<span class="sg" data-from="${esc(c.entry)}" data-to="${esc(sg.replace(/ \[.*\]$/,''))}">${esc(sg)}</span>`).join(', ') : '')
+    ).join(' &nbsp;|&nbsp; ');
+};
+$('kcheck').addEventListener('click', e=>{ const g = e.target.closest('.sg'); if(!g) return;
+  $('kedit2').value = $('kedit2').value.split(/\r?\n/).map(l => l.trim().toLowerCase()===g.dataset.from.toLowerCase() ? g.dataset.to : l).join('\n');
+  $('ksave').click(); });
+async function kosCmd(cmd, extra){
+  try{
+    const r = await (await fetch('/act',{method:'POST',body:JSON.stringify(Object.assign({cmd}, extra))})).json();
+    if (r.hostiles){ if (data) data.hostiles = r.hostiles;
+      const nt = r.hostiles.filter(n=>/^tribe:/i.test(n)).length;
+      msg(`hostiles list: ${r.hostiles.length-nt} pilot${r.hostiles.length-nt===1?'':'s'}, ${nt} tribe${nt===1?'':'s'}`,'good'); }
+    else msg(r.message || r.code || 'not saved','bad');
+    tick(); return r;
+  }catch(e){ msg('server not reachable','bad'); }
+  tick();
+}
+document.querySelectorAll('.ksnd button').forEach(b=>b.addEventListener('mousedown', e=>e.stopPropagation()));
+for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kvol','ktest1','ktest2']) $(id).addEventListener('mousedown', e=>e.stopPropagation());
+
+function msg(t,c){ const m=$('msg'); m.textContent=t; m.className='msg '+c; }
+
+async function tick(){
+  try{ data = await (await fetch('/state')).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
+  render();
+}
+tick(); setInterval(tick, 1000);
+
+// ---------- overlay window (overlay.py / pywebview) ----------
+if (new URLSearchParams(location.search).has('overlay')){
+  document.body.classList.add('ov');
+  const title = document.querySelector('.title');
+  title.classList.add('pywebview-drag-region');
+  const api = () => window.pywebview && window.pywebview.api;
+  const ALPHA = [['100',1],['90',.9],['75',.75],['60',.6]];
+  const drawAlpha = cur => { const i = Math.max(0, ALPHA.findIndex(a=>Math.abs(a[1]-cur)<.01)), nx = ALPHA[(i+1)%ALPHA.length];
+    $('alpha').innerHTML = `<button data-a="${nx[1]}" title="Window opacity: click for ${nx[0]}%">${ALPHA[i][0]}%</button>`; };
+  $('alpha').onclick = async e => { const b=e.target.closest('button'); if(!b||!api()) return; drawAlpha(await api().opacity(+b.dataset.a)); };
+  $('wmin').onclick = () => api() && api().minimize();
+  $('wclose').onclick = () => api() && api().close();
+  for (const el of [$('alpha'),$('wmin'),$('wclose')]) el.addEventListener('mousedown', e=>e.stopPropagation());
+  window.setThrough = on => {
+    $('thru').hidden = !on; $('thrub').hidden = on;
+    if (on && api()) { const b = $('thru').getBoundingClientRect(), k = devicePixelRatio || 1;   // hotkey path: share the badge box too
+      api().unlock_rect([b.left*k, b.top*k, b.width*k, b.height*k]); }
+  };
+  $('thrub').addEventListener('mousedown', e=>e.stopPropagation());
+  // self-update: the app finds a newer GitHub release every few hours and offers it here (it never restarts on its own mid-flight)
+  window.updateReady = tag => { $('updb').hidden = false; $('updb').textContent = 'Update to ' + tag; };
+  $('updb').addEventListener('mousedown', e=>e.stopPropagation());
+  $('updb').onclick = async () => {
+    if (!api()) return;
+    $('updb').disabled = true; $('updb').textContent = 'Updating…';
+    const err = await api().update();
+    if (err){ $('updb').disabled = false; $('updb').textContent = 'Update (retry)'; msg(err, 'bad'); }
+  };
+  $('thrub').onclick = async () => {
+    if (!api()) return;
+    $('thru').hidden = false; $('thrub').hidden = true;          // lay out the badge, then hand its box over
+    const b = $('thru').getBoundingClientRect(), k = devicePixelRatio || 1;
+    await api().click_through(true, [b.left*k, b.top*k, b.width*k, b.height*k]);
+  };
+  window.addEventListener('pywebviewready', async () => drawAlpha(await api().get_opacity()));
+  // resize from any edge or corner: the window follows the cursor until the button is let go
+  document.querySelectorAll('[data-edge]').forEach(g => g.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation(); closeMenu(); if (api()) api().resize_edge(g.dataset.edge); }));
+}
+</script>
+</body>
+</html>
