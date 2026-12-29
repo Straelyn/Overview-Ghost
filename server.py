@@ -4,10 +4,11 @@ One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled ev
 list_overview + list_targets + get_ship_state = 3 light reads per pass.
 Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
-import json, math, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
+import json, math, re, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
 import places as pl
+import stars
 import rocks as rk
 import damage as dm
 
@@ -1086,7 +1087,8 @@ LEAP_MIN_M = 20000        # Leap only for targets farther than this; nearer ones
 BRAKE_M = 8000            # let go this far before the stop point, plus LEAD_S of travel (mine.py: brake eats ~13 km)
 LEAD_S = 4.0
 LOG = os.path.join(DATA, "overview-leap.log")
-job = Slot(running=False, status="", stop=False)
+# why: who set stop. tells: this job writes its own last line (Scoop). end: Scoop's last result, kept for the page
+job = Slot(running=False, status="", stop=False, why="", tells=False, end=None)
 
 
 def jlog(msg, keep=True):
@@ -1714,6 +1716,22 @@ def cast_quote(p, me):
             "charge_s": q.get("charge_s"), "transit_s": q.get("transit_s"), "fuel_kg": q.get("fuel_kg"), "fuel_held_kg": q.get("fuel_held_kg"), "arrival": q.get("arrival")}
 
 
+def cast_turn(name):
+    """Wait while the ship turns onto the plot. Returns "" once aligned, or why it won't be."""
+    jlog(f"cast: turning onto {name}")
+    t_end = time.time() + ALIGN_S
+    while not job["stop"]:
+        st = gp.call("get_cast_status")
+        if (st.get("plot") or {}).get("aligned"):
+            return ""
+        if "plotted" in st and not st["plotted"]:
+            return "the plot was dropped"
+        if time.time() > t_end:
+            return "the ship couldn't turn onto it in time"
+        time.sleep(1)
+    return "stopped"
+
+
 def cast_to(p):
     """Cast to just short of the place. Returns "" once landed, or why it didn't happen."""
     me = gp.call("get_ship_state").get("position")
@@ -1737,19 +1755,9 @@ def cast_to(p):
         r = gp.call("cast_plot", **cast_aim(p, me))
         if r.get("code"):
             return plain_error(r).get("message") or str(r["code"])
-        jlog(f"cast: turning onto {p['name']}")
-        t_end, st = time.time() + ALIGN_S, {}
-        while not job["stop"]:
-            st = gp.call("get_cast_status")
-            if (st.get("plot") or {}).get("aligned"):
-                break
-            if "plotted" in st and not st["plotted"]:
-                return "the plot was dropped"
-            if time.time() > t_end:
-                return "the ship couldn't turn onto it in time"
-            time.sleep(1)
-        if job["stop"]:
-            return "stopped"
+        why = cast_turn(p["name"])
+        if why:
+            return why
         committed = True                     # from here a failed answer may still be a cast: abort on the way out
         r = gp.call("cast_commit")
         if r.get("code") and r["code"] not in ("timeout", "pipe_error"):
@@ -1818,6 +1826,14 @@ def sun_gap(me, to, sun):
     return near, 0 < k < 1 and near < 0.9 * min(math.dist(sun, me), math.dist(sun, to))
 
 
+def hull_risk():
+    """[text] when a big hull stands too close to cast from here."""
+    hull = next((o for o in sorted(state.get("objects") or [], key=lambda o: o.get("distance") or 0)
+                 if not o.get("ghost") and not o.get("player") and (o.get("collide") or o.get("group_name") == "Stargate")
+                 and (o.get("radius") or 1000) >= 100 and (o.get("distance") or 1e18) < HULL_CLEAR_M), None)
+    return [f"{hull.get('name') or hull.get('type_name') or 'a hull'} is only {hull['distance'] / 1000:.1f} km away: get 5 km clear"] if hull else []
+
+
 def gate_check(p, me):
     """The quote plus what could go wrong on this line: {.., risks: [text]}; not ok when it must not be flown."""
     q = dict(cast_quote(p, me), risks=[])
@@ -1830,11 +1846,7 @@ def gate_check(p, me):
             q["risks"].append(f"passes {near / LIGHT_S:,.0f} light-seconds from the sun")
     if q.get("arrival") is not None and q["arrival"] < 0.995:
         q["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
-    hull = next((o for o in sorted(state.get("objects") or [], key=lambda o: o.get("distance") or 0)
-                 if not o.get("ghost") and not o.get("player") and (o.get("collide") or o.get("group_name") == "Stargate")
-                 and (o.get("radius") or 1000) >= 100 and (o.get("distance") or 1e18) < HULL_CLEAR_M), None)
-    if hull:
-        q["risks"].append(f"{hull.get('name') or hull.get('type_name') or 'a hull'} is only {hull['distance'] / 1000:.1f} km away: get 5 km clear")
+    q["risks"] += hull_risk()
     return q
 
 
@@ -1855,6 +1867,276 @@ def cast_gate(ball, accepted):
         d = gp.call("get_direction", ball_id=p["ball"]).get("distance")
         jlog(f"landed {d / 1000:,.0f} km from {p['name']}" + (": Leap to takes you in" if d < GOTO_MAX_M else ", well short of it: check the game")
              if d is not None else f"landed: check where {p['name']} is")
+    except Exception as e:
+        jlog(f"cast stopped: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
+# ---------- cast toward a place in another system ----------
+# One cast per press: as far as the ship can go along the straight line to the place's star, landing in open space
+# between the stars, or into the system itself once it's in range. Laid Torches (a Torch Ejector and Torches in the
+# hold) and fitted ones are both quoted, and whichever reaches farther is used.
+CHARGE_USE = 0.98         # plan on this much of a full Capacitor: the need drifts a little between quote and cast
+FUEL_USE = 0.70           # fitted Torches burn fuel for every light-year: keep 30% of what's in the tank
+TOWARD_MAX_LY = 500       # nothing casts farther than this, so don't ask
+RECHARGE_S = 900          # wait this long at most for the Capacitors to fill
+
+
+def torches_held():
+    r = gp.call("list_cargo")
+    return sum(int(i.get("quantity") or 0) for i in r.get("items") or [] if i.get("type_name") == "Cast Torch")
+
+
+def kit_count():
+    """How many Torches a laid cast takes here, 0 when the ship can't lay any."""
+    q = gp.call("get_cast_quote", target_id=0, distance=stars.LY, lanterns=3)
+    if q.get("code") == "not_the_kit":                 # "...quotes that many: pass lanterns 4"
+        m = re.search(r"lanterns (\d+)", str(q.get("message") or ""))
+        return int(m[1]) if m else 0
+    return 0 if q.get("code") else 3
+
+
+def galaxy_at(sysid):
+    """Where the ship is on the star map (light-years), or None."""
+    return stars.star(sysid) or stars.locate(gp.call("list_known_systems", limit=25).get("systems"))
+
+
+def toward_fits(q, cap):
+    """Why this quote can't be cast even with full Capacitors, or "". The charge held right now doesn't count."""
+    if q.get("code"):
+        return str(q.get("message") or q["code"])
+    if q.get("walled"):
+        return f"it needs {q.get('wall_mw') or 0:.0f} MW of spare generator power, you have {q.get('spare_mw') or 0:.1f}"
+    if q.get("no_generator"):
+        return "no generator is running to burn the fuel"
+    if q.get("over_capacity"):
+        return "the ship is heavier than its Torches can carry"
+    if (q.get("temperature_k") or 0) + (q.get("heat_k") or 0) > (q.get("heat_limit_k") or 1e9):
+        return "the ship is too hot"
+    rating = (q.get("reaches") or {}).get("lantern_rating")
+    if rating and (q.get("distance") or 0) > rating:
+        return "it's past the Torches' rating"
+    if q.get("fuel_short") or (q.get("fuel_kg") or 0) > (q.get("fuel_held_kg") or 0) * FUEL_USE:
+        return f"it burns {q.get('fuel_kg') or 0:,.0f} kg of fuel, you have {q.get('fuel_held_kg') or 0:,.0f}"
+    if (q.get("charge_need") or 0) > cap * CHARGE_USE:
+        return f"it needs {q['charge_need']:,.0f} MJ, your Capacitors hold {cap:,.0f}"
+    return ""
+
+
+def toward_reach(kit, want, cap):
+    """(the farthest hop up to want light-years with full Capacitors, why no farther)."""
+    def ask(ly):
+        q = gp.call("get_cast_quote", target_id=0, distance=ly * stars.LY, **({"lanterns": kit} if kit else {}))
+        return toward_fits(q, cap), q
+    hi = min(want, TOWARD_MAX_LY)
+    limit, q = ask(hi)
+    if not limit:
+        return hi, ""
+    if q.get("code"):
+        return 0, limit
+    lo, guess = 0, hi * min(1, cap * CHARGE_USE / (q.get("charge_need") or 1e9)) * 0.995   # the need grows evenly with distance
+    for _ in range(8):
+        why, q = ask(guess)
+        if why:
+            hi, limit = guess, why
+        else:
+            lo = guess
+            if hi - lo < 0.5 or (q.get("charge_need") or 0) > cap * CHARGE_USE * 0.97:
+                break
+        guess = (lo + hi) / 2
+        if guess < 1:
+            break
+    return lo, limit
+
+
+def toward_plan(p):
+    """The next cast toward the place's system: {ok, why, ly, total, left, into, kit, torches, casts, .., risks}."""
+    def no(why):
+        return {"ok": False, "why": why, "risks": []}
+    sh = gp.call("get_ship_state")
+    me, here = sh.get("position"), sh.get("solar_system_id")
+    if not me or not here:
+        return no("no ship position")
+    if docked():
+        return no("you're docked: undock first")
+    to = stars.star(p["sys"])
+    if not to:
+        return no(f"{p['sys_name'] or 'that spot'} isn't on the star map")
+    at = galaxy_at(here)
+    if not at:
+        return no("can't work out where you are on the star map")
+    total = math.dist(at, to)
+    if total < 0.01:
+        return no("you're already there")
+    u = [(to[i] - at[i]) / total for i in range(3)]
+    kit = kit_count()
+    # the game's own distance to that system has to agree, or the line would point the wrong way
+    into = gp.call("get_cast_quote", target_id=p["sys"], **({"lanterns": kit} if kit else {}))
+    if into.get("distance") and abs(into["distance"] / stars.LY - total) > 1:
+        return no(f"the game says {into['distance'] / stars.LY:,.1f} LY to {p['sys_name']}, the star map says {total:,.1f}")
+    cap = gp.call("get_vitals").get("capacitor_capacity") or 0
+    if not cap:
+        return no("can't read your Capacitors")
+    reach, limit, laid = 0, "", 0
+    for k in ([kit] if kit else []) + [0]:
+        if reach and toward_fits(gp.call("get_cast_quote", target_id=0, distance=(reach + 1) * stars.LY), cap):
+            break                                   # the fitted ones don't get past the laid ones: no need to search
+        r, why = toward_reach(k, total, cap)
+        if r > reach:
+            reach, limit, laid = r, why, k
+        limit = limit or why
+        if reach >= total:
+            break
+    if reach < 1:
+        return no(limit or "the ship can't cast between the stars")
+    lan = {"lanterns": laid} if laid else {}
+    plan = {"ok": True, "why": "", "risks": [], "total": total, "kit": laid, "into": False, "at": at, "u": u}
+    if reach >= total:
+        q = into if laid == kit else gp.call("get_cast_quote", target_id=p["sys"], **lan)
+        why = toward_fits(q, cap)
+        if why:
+            return no(f"{p['sys_name']} is in range, but the game won't cast into it: {why}")
+        plan.update(into=True, ly=total, left=0, casts=0)
+        if q.get("arrival") is not None and q["arrival"] < 0.995:
+            plan["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
+    else:
+        plan.update(ly=reach, left=total - reach, casts=math.ceil((total - reach) / reach))
+        q = gp.call("get_cast_quote", target_id=0, distance=reach * stars.LY, **lan)
+    plan.update({k: q.get(k) for k in ("charge_need", "charge_held", "charge_s", "transit_s", "fuel_kg", "settle_left_s")})
+    if laid:
+        plan["torches"] = max(0, torches_held() - laid)
+        if plan["torches"] < plan["casts"] * laid:
+            plan["risks"].append(f"{plan['torches']} Torches left after this, about {plan['casts'] * laid} needed to get there: you could be stranded")
+    elif plan["casts"] and (q.get("fuel_kg") or 0) * (plan["casts"] + 1) > (q.get("fuel_held_kg") or 0):
+        plan["risks"].append("not enough fuel for the casts after this one: you could be stranded")
+    sun = sun_pos(here)
+    if sun:
+        near, passing = sun_gap(me, [me[i] + u[i] * 1e15 for i in range(3)], sun)
+        if passing and near < SUN_NEVER_M:
+            return no(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
+        if passing and near < SUN_NEVER_M * 10:
+            plan["risks"].append(f"passes {near / LIGHT_S:,.0f} light-seconds from the sun")
+    plan["risks"] += hull_risk()
+    return plan
+
+
+def toward_aim(p, plan):
+    if plan["into"]:
+        return {"target_id": p["sys"]}
+    me = gp.call("get_ship_state").get("position")
+    if not me:
+        raise RuntimeError("no ship position")
+    return dict(zip("xyz", (me[i] + plan["u"][i] * 1e13 for i in range(3))), target_id=0, distance=plan["ly"] * stars.LY)
+
+
+def toward_ready(p, plan):
+    """Wait for the Emitters and the Capacitors. Returns "" when the game would cast now, or why it won't."""
+    lan = {"lanterns": plan["kit"]} if plan["kit"] else {}
+    t_end = time.time() + RECHARGE_S
+    while not job["stop"]:
+        q = gp.call("get_cast_quote", **toward_aim(p, plan), **lan)
+        if q.get("castable"):
+            return ""
+        need, held, settle = q.get("charge_need") or 0, q.get("charge_held") or 0, q.get("settle_left_s") or 0
+        if q.get("code") or not (settle or need > held):
+            return str(q.get("message") or q.get("why_not") or "the game won't cast there")
+        if time.time() > t_end:
+            return f"the Capacitors never filled ({held:,.0f} of {need:,.0f} MJ)"
+        jlog(f"cast: Emitters settling, {settle:.0f} s left" if settle else f"cast: Capacitors filling, {held:,.0f} of {need:,.0f} MJ", keep=False)
+        time.sleep(4)
+    return "stopped"
+
+
+def toward_fly(p, plan):
+    """Make the cast. Returns "" once the ship is in another system or in open space, or why it isn't."""
+    start = gp.call("get_ship_state").get("solar_system_id")
+    if plan["into"]:                                # the game casts only into the last system of your route
+        r = gp.call("add_waypoint", system=str(p["sys"]))
+        listed = lambda: any(str(t.get("target_id")) == str(p["sys"]) for t in gp.call("list_cast_targets").get("targets") or [])
+        for _ in range(5):
+            if listed():
+                break
+            time.sleep(1)
+        else:
+            return "it wouldn't go on your route" + (f": {r.get('message')}" if r.get("message") else "")
+    done = False
+    try:
+        if plan["kit"]:
+            r = gp.call("deploy_cast", **toward_aim(p, plan))
+        else:
+            gp.call("stop")
+            r = gp.call("cast_plot", **toward_aim(p, plan))
+            if not r.get("code"):
+                why = cast_turn(p["sys_name"] or p["name"])
+                if why:
+                    return why
+                r = gp.call("cast_commit")
+        if r.get("code") and r["code"] not in ("timeout", "pipe_error", "offline"):    # those may still be a cast
+            return plain_error(r).get("message") or str(r["code"])
+        charging = asked = False
+        t_end = time.time() + (plan.get("charge_s") or 20) + (plan.get("transit_s") or 0) + 120
+        while time.time() < t_end:
+            sh = gp.call("get_ship_state")
+            if sh.get("solar_system_id") not in (None, start):
+                done = True
+                return ""
+            if job["stop"] and not asked:
+                asked = True
+                if not gp.call("cast_abort").get("code"):
+                    done = True
+                    return "stopped"
+                jlog("cast: too late to stop, it's on its way")
+            st = gp.call("get_cast_status")
+            ph = st.get("phase") or {}
+            if st.get("charging"):
+                charging = True
+                if not asked:
+                    jlog("cast: charging" + (f", {ph['left_s']:.0f} s left" if ph.get("name") == "charge" and ph.get("left_s") else ""), keep=False)
+            elif charging and ph.get("name") == "stopped":
+                done = True
+                return "the game stopped the charge"
+            elif charging and not asked:
+                jlog("cast: on its way", keep=False)
+            time.sleep(1)
+        return "no landing seen: check the game"
+    finally:
+        if not done:
+            gp.call("cast_abort")
+
+
+def cast_toward(p, accepted):
+    """One cast toward the place's system. accepted: how many risks the button showed when you pressed it again."""
+    name = p["sys_name"] or p["name"]
+    try:
+        jlog(f"cast toward {name}: checking")
+        plan = toward_plan(p)
+        if job["stop"]:
+            return
+        if not plan["ok"]:
+            return jlog(f"can't cast toward {name}: {plan['why']}")
+        if len(plan["risks"]) > accepted:
+            return jlog(f"not casting toward {name}, something changed: {'; '.join(plan['risks'])}")
+        why = toward_ready(p, plan) or toward_fly(p, plan)
+        if why:
+            return None if job["stop"] else jlog(f"can't cast toward {name}: {why}")
+        jlog("cast: landing")
+        t_end, sh = time.time() + 60, {}
+        while time.time() < t_end:                  # the new system takes a few seconds to load
+            sh = gp.call("get_ship_state")
+            if sh.get("position"):
+                break
+            time.sleep(2)
+        if sh.get("solar_system_id") == p["sys"]:
+            jlog(f"landed in {name}: Go to takes you to {p['name']}")
+        else:
+            at = galaxy_at(sh.get("solar_system_id"))
+            left = math.dist(at, stars.star(p["sys"])) if at else None
+            held = f", {torches_held()} Torches left" if plan["kit"] else ""
+            jlog((f"landed: {left:,.1f} LY to {name}" if left is not None else f"landed short of {name}") + held + ". Press Cast toward again to go on")
+        job["stop"] = False                         # a Stop pressed too late has nothing left to stop
     except Exception as e:
         jlog(f"cast stopped: {e}")
     finally:
@@ -2007,6 +2289,7 @@ def gtfo_run(why):
         if d or (d is None and why):
             return gtfo_log("you're docked, so it stays put" if d else "can't tell whether you're docked, so press the button yourself")
         if job["running"]:                    # a flight, Leap, Orbit or Scoop has the helm: take it back
+            job["why"] = "GTFO took over"
             job["stop"] = True
             leap = leap_module()
             if leap:
@@ -2152,6 +2435,14 @@ def place_cmd(cmd, req):
     if cmd == "place_route":
         r = gp.call("add_waypoint", system=str(p["sys"]))
         return plain_error(r) if r.get("code") else {"note": f"{p['sys_name'] or p['sys']} added to your route"}
+    if cmd == "place_toward_quote":
+        return {"plan": toward_plan(p)}
+    if cmd == "place_toward":
+        if job["running"]:
+            return {"code": "busy", "message": "already travelling: Stop first"}
+        job.update(running=True, stop=False, status="cast: checking")
+        threading.Thread(target=on_own_client(cast_toward), args=(p, int(req.get("risks") or 0)), daemon=True).start()
+        return {"started": True}
     if (state.get("ship") or {}).get("solar_system_id") != p["sys"]:
         return {"code": "other_system", "message": f"{p['name']} is in another system"}
     if cmd == "place_point":
@@ -2803,6 +3094,7 @@ REEL_S = 5.0              # a pile that hasn't come closer for this long after a
 REEL_MAX_S = 30.0         # and one still on its way gets this long in all
 SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
 SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
+SCOOP_EMPTY = 3           # done only after this many reads in a row with nothing left: a single read can come back short
 
 
 def is_pile(o):
@@ -2882,8 +3174,8 @@ def fly_to_pile(ball, name):
 
 def scoop(rng):
     """Take every loose pile within rng of where the ship is now, nearest first."""
-    job.update(running=True, stop=False)
-    n, skipped, tries, sent, misses = 0, {}, {}, {}, 0
+    job.update(running=True, stop=False, why="", tells=True)
+    n, skipped, tries, sent, misses, empty = 0, {}, {}, {}, 0, 0
     fails = {}                                     # pile -> flights or takes that failed: one more try each
     end = ""
 
@@ -2896,11 +3188,18 @@ def scoop(rng):
             time.sleep(1.5)
     try:
         jlog(f"scoop: looking within {rng/1000:g} km")
-        start = gp.call("get_ship_state").get("position")
+        for _ in range(SCOOP_READS):
+            start = me = gp.call("get_ship_state").get("position")
+            if start or job["stop"]:
+                break
+            time.sleep(2)
+        if not start and not job["stop"]:
+            end = "the game doesn't say where your ship is"; return
         first = None
         while not job["stop"]:
-            me = gp.call("get_ship_state").get("position")
-            moved = math.dist(me, start) if me and start else 0
+            # a missed read keeps the last known place: taking it for "not moved" shrinks the circle and drops piles
+            me = gp.call("get_ship_state").get("position") or me
+            moved = math.dist(me, start)
             now = time.time()
             piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved)}
             if first is None:
@@ -2921,17 +3220,21 @@ def scoop(rng):
                     if tries[b] >= 2:
                         skipped[b] = "didn't come aboard"; misses += 1
             if misses >= SCOOP_MISSES:
-                end = "piles aren't coming aboard (hold full?)"; break
+                end = f"{misses} piles in a row didn't come aboard (hold full?)"; break
             # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
             todo = [o for b, o in piles.items() if b not in skipped and b not in sent
                     and (b in first or o["distance"] + moved <= rng)]
             if not todo:
                 if sent:
                     jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
+                    empty = 0; time.sleep(1.5); continue
+                empty += 1
+                if empty < SCOOP_EMPTY:
                     time.sleep(1.5); continue
                 break
+            empty = 0
             room = gp.call("list_cargo").get("containers")
-            if room is not None and sum(max(0, c.get("free") or 0) for c in room) < 1:
+            if room and sum(max(0, c.get("free") or 0) for c in room) < 1:
                 end = "hold full"; break
             p = min(todo, key=lambda o: o["distance"])
             b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
@@ -2961,18 +3264,24 @@ def scoop(rng):
             sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
             time.sleep(1.5)
     except Exception as e:
-        end = f"error: {e}"
+        end = f"error, {e}"
     finally:
-        what = f"scooped {n} pile{'' if n == 1 else 's'}"
-        if job["stop"]:
-            what = "stopped: " + what
-        elif not n and not skipped and not end:
-            what = f"nothing loose within {rng/1000:g} km"
+        # the reason comes first: the page's line is short and cuts off the end
+        why = (job["why"] or end or "told to stop") if job["stop"] else end
+        counts = f"{n} pile{'' if n == 1 else 's'} aboard"
         if sent:
-            what += f", {len(sent)} more on the way in"
+            counts += f", {len(sent)} more on the way in"
         if skipped:
-            what += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
-        jlog(what + (f" · {end}" if end else ""))
+            counts += f", {len(skipped)} left ({next(reversed(skipped.values()))})"
+        if why:
+            text = f"Scoop stopped: {why} · {counts}"
+        elif not n and not skipped:
+            text = f"Scoop: nothing loose within {rng/1000:g} km"
+        else:
+            text = f"Scoop done: nothing more to take within {rng/1000:g} km · {counts}"
+        jlog(text)
+        job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": bool(why)}
+        job["tells"] = False
         job["running"] = False
 
 
@@ -3153,13 +3462,16 @@ def dock_at(ball, name, refuge):
 
 
 def stop_travel():
+    tells = job["tells"]                  # Scoop says itself why it stopped: don't write over that
+    job["why"] = "you pressed Stop"
     job["stop"] = True
     gtfo["stop"] = True
     leap = leap_module()
     if leap:
         gp.call("deactivate_module", module_id=leap)
     r = gp.call("stop")
-    jlog("stopped")
+    if not tells:
+        jlog("stopped")
     return r
 
 
@@ -3178,7 +3490,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/state"):
             load_hostiles()
-            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"]},
+            return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
                                                    cut={"on": cut["on"], "status": cut["status"]},
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
