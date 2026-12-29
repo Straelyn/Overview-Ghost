@@ -765,10 +765,9 @@ $('rows').addEventListener('contextmenu', e=>{
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+(canShoot(o) ? it('fire_at','Fire at this (no lock needed)') : '')+
-    it('point_at','Point at (line in space)')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
     (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
-    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+it('point_at','Point at (line in space)')+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
