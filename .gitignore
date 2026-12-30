@@ -12,3 +12,7 @@ discord-sync/wrangler.local.toml
 places.json*
 places-sync.json
 rock-post.json
+
+# remembered signatures and torch spots (when run from source with its data here)
+signatures.json*
+torches-before.json

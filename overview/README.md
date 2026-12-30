@@ -7,7 +7,7 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 ## What it shows
 
 - Everything your HUD labels around you, nearest first: distance, name (for player ships, the pilot's name; an empty ship shows its owner), type, group, how fast it's closing or opening, and its bearing.
-- Tabs: **Places** (your saved spots), **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures and remembered ships), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
+- Tabs: **Places** (your saved spots), **General**, **Combat**, **PvP** (player ships only), **Sigs** (signatures, remembered ships and [remembered signatures](#remembered-signatures)), **Mining**, **Loot**, **Structures**, and **Collidable**. Collidable lists every hull within 20 km you could fly into, including ruins and set dressing the game never labels, with their size.
 - **Find shade** takes you to the far side of the nearest big rock or structure within 150 km (Leaping there when it's more than 20 km away, preferring big asteroids over small or drifting things), on the side away from the sun, to cool off. With a collidable row selected it hides behind that one instead (also in the right-click menu). On arrival it compares the outside temperature before and after.
 - Leap braking fits each ship's own drift: while the Leap speeds up it measures how sluggish the ship is (heavier ships and full holds drift further), lets go in time, then remembers per ship how far it really coasted and corrects the next trip.
 - Closes itself when the game closes, and never keeps Ghost Protocol running while no game is up (it runs from the game's folder, which can get in the way of the launcher).
@@ -31,6 +31,7 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Orbit 5 / 10 / 20 / 50 km | Circles the object (Ghost Protocol has no orbit command, so the app steers the ship itself). Keeps circling if you hold Leap |
 | Leap to, stop 2 / 10 / 30 km short | For anything 20 km or more away (Cycle 8 has no warp): lines up, holds Leap, lets go in time to brake, then flies the rest |
 | Cast to gate | Select a stargate 1,000 km or more away (or right-click it). The first press shows the game's charge time and fuel, the second one casts. You land beside the gate, and **Leap to** takes you the rest of the way. It warns you when the way there runs past the sun or a big hull is right next to you, and refuses a path within 17 light-seconds of the sun. **Stop** cancels it while it's still charging |
+| Set torches | Moves three Cast Torches (fitted ones first, then any in your hold) to the spots where a cast burns the least fuel with the whole ship inside the bubble. The first press works it out and shows where they'd go and the fuel, the second one moves them, one at a time, in about a minute. A fourth Torch goes to your hold, because it can spoil the aim. New spots work with every Torch set to **into the hull**, which is how a new Torch starts. A Torch you have flipped stays flipped when it moves; if the bubble comes out different, it tells you to check. Do it again after adding, removing or rolling a Section. It doesn't work while you're docked or casting. Finish any change you have open in the fitting view first. **Stop** ends it between two Torches |
 | Dock (right-click menu) | Docks at a ship or structure with your **Docking Clamp**, or in your own Refuge. It never uses Section ports, so it can't connect Assemblies. Leaps first when it's 20 km or more away, flies to about 50 m in your own view, then lets the game's docking take over (that part always switches to the game's Docking Cam). **Stop** cancels it |
 | Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
 | Fire salvage lasers (right-click menu) | On a wreck or its Salvageable Debris: holds your Cutting Lasers on the debris until it's cut up, no lock needed. Your other guns stay quiet. Then Scoop picks up the pieces. Pick it again to stop |
@@ -60,6 +61,21 @@ Places in your current system show their live distance, with **Go to** and **Poi
 **Sharing a tribe list:** pin codes in a Discord channel and type `/sync-places`. Everyone who has set the list's address and the **tribe key** under **Tribe list** gets those places, marked ◆, and the list is read again every 5 minutes. To set it up, see [discord-sync](../discord-sync/README.md#tribe-places).
 
 Your places are kept in `places.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`. The tribe key is kept there too, in `places-sync.json`, as plain text. The tribe's places are never written to disk.
+
+### Remembered signatures
+
+The app remembers every scan signature it sees, per solar system: its title, how many objects it holds, its bars, where it is and when it was last seen. When a signature turns into a real object, the entry says what it became, for example **C03VK = Deep Spar**. The name comes back with the signature when the scan wears off, so you don't have to scan it again.
+
+They are in the **Sigs** tab, under the live signatures: the ones in your system with the distance from where you are now, then your other systems. **resolved now** means the object is on your overview at the moment; otherwise the tag says how long ago the signature was last seen. **Point at** draws a line toward the spot. **Forget** removes one entry, and **Clear system** or **Clear** removes a whole system's; both ask for a second press. Right-click an entry and pick **Save its spot to Places** to keep it as a place, named after what it turned out to be; that works for other systems too. To drop a wrong name from a live signature, right-click it and pick **Forget what it is**.
+
+The game doesn't say which object a signature became, so the app works it out from what appears at its spot as it goes away. The wording says how sure it is:
+
+- **= Deep Spar**: it appeared at that exact spot while the app was watching.
+- **likely Deep Spar**: it appeared close by, or the signature now has another title than when it was identified.
+- **one of: …**: more than one thing appeared there.
+- **includes …**: a group, of which only some objects are known.
+
+A group gets a new title when objects join or leave it. Entries aren't removed when a rock is mined out or a site goes away, so check how old they are. They're kept in `signatures.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`, only on your PC, up to 3,000 of them.
 
 ### Rock scans to Discord
 

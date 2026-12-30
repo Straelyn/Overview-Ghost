@@ -278,6 +278,13 @@
     .foot .fg{order:2} .foot .fline,.foot .fline+.fg,.foot .fg.end{order:1}   /* Stop and GTFO share the first button row */
     .objs td.nm{max-width:240px} .gtb{padding:3px 7px}
   }
+  /* remembered signatures, under the live ones on the Sigs tab */
+  .gk{color:var(--amber-pale)} .gk.q{color:var(--silver)}
+  #mrows td{color:var(--dim)} #mrows td.nm b{font-weight:600;color:var(--silver)}
+  #mrows tr.mhd td{max-width:none;padding:7px 6px 2px;font:600 12px/1.3 var(--display);letter-spacing:.04em;color:var(--cyan);border-top:1px solid #5ad8d322}
+  #mrows tr.mhd td .pb{margin-left:8px} #mrows tr.mhd i{font:11px/1 var(--data);letter-spacing:0;color:var(--dim)} #mrows td.mb{max-width:none;text-align:right;white-space:nowrap}
+  #mrows tr.msys td{max-width:none} #mrows tr.msys b{font-weight:600;color:var(--silver)}
+  @media (max-width:480px){ #mrows td{padding-left:3px;padding-right:3px} #mrows td.nm{max-width:215px} #mrows .pb{padding:0 4px;margin-right:1px} }
   /* damage lists under the buttons */
   .dmg{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;height:132px;max-height:32vh;border-top:1px solid #5ad8d333;background:#030506b0}
   .dmg.shut{height:auto}
@@ -369,6 +376,7 @@
   <div class="grid"><table>
     <thead><tr id="head"></tr></thead>
     <tbody id="rows"></tbody>
+    <tbody id="mrows"></tbody>
   </table><div class="banner" id="banner" hidden></div></div>
   <div class="foot">
     <div class="fline"><div class="who" id="who">Click a row to select</div><span class="msg" id="msg"></span></div>
@@ -384,6 +392,7 @@
       <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
       <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
       <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
+      <button class="btn warn" data-a="torches" id="torchb" title="Move three Cast Torches to the spots where a cast burns the least fuel with the whole ship inside. The first press shows the plan, the second one moves them (about a minute). Finish any fitting you have open first. Stop ends it between two Torches.">Set torches</button>
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
@@ -426,10 +435,13 @@ function kind(o){
   if (/planet|moon|sun|star|stellar/.test(g)) return 'celestial';
   return 'other';
 }
+// what a signature turned out to be: "= Deep Spar" when it was watched, "likely" / "one of" / "includes" when less sure
+const knownTag = t => t ? ` <span class="gk${t[0]==='='?'':' q'}">${esc(t)}</span>` : '';
+const sigFacts = o => [o.count>1 && o.count+' objects', ...Object.entries(o.bars||{}).map(([k,v])=>`${k} ${(+v).toFixed(2)}`)].filter(Boolean).join(' · ');
 function ghostTag(o){
   if (o.ghost==='sig') return ' <span class="gt">on sig</span>';
   if (o.ghost==='lost') return ` <span class="gt">last seen ${o.seen_s<90 ? o.seen_s+'s' : Math.round(o.seen_s/60)+'m'} ago</span>`;
-  if (o.ghost==='blob') return o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '';
+  if (o.ghost==='blob') return knownTag(o.known) + (o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '');
   return '';
 }
 // Player ships: the pilot's name, not the hull's "Assembly #XX-XXXX"; an empty ship shows its owner
@@ -569,7 +581,7 @@ function render(){
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
   let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
-    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name].join(' ').toLowerCase().includes(q));
+    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name,o.known].join(' ').toLowerCase().includes(q));
   const key = COLS[ui.sort][1];
   rows.sort((a,b)=>{ // threats always on top, then the chosen column
     const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
@@ -577,6 +589,7 @@ function render(){
     const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
   });
 
+  const onSigs = TABS[ui.tab][0]==='Sigs', nMem = drawSigMemory(onSigs, q, maxd);
   let nPlaces = 0;
   if (onPlaces) nPlaces = drawPlaces(P, q);
   else $('rows').innerHTML = rows.map(o=>{
@@ -585,7 +598,7 @@ function render(){
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -595,12 +608,13 @@ function render(){
   $('pairb').hidden = !needPair && !pr.running;
   $('pairb').disabled = !!pr.running;
   $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
-  if (onPlaces && data && nPlaces){ ban.hidden = true; }
+  if ((onPlaces && data && nPlaces) || (onSigs && nMem)){ ban.hidden = true; }
   else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
   else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
+      : onSigs ? 'No signatures around you, and none remembered yet.'
       : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
       : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
@@ -655,6 +669,8 @@ function render(){
   $('castb').hidden = !isGate(sel);
   if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
   $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
+  if (torchAsk && (torchAsk.client!==(data && data.client) || Date.now()>torchAsk.until || jobOn)) torchAsk = null;
+  $('torchb').textContent = torchBusy ? 'Working…' : torchAsk ? 'Move torches' : 'Set torches';
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
     bt.dataset.t ??= bt.title;      // the tooltip written in the page
@@ -679,6 +695,7 @@ function canDo(a, b){
   if (busy) return false;
   if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
   if (a==='shade' && !b) return !ctx.jobOn;
+  if (a==='torches') return !torchBusy && !ctx.jobOn && !!(data && data.ok) && !(data.gtfo || {}).running;
   if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
   if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
   if (a==='salvage' && cutOn()) return true;
@@ -719,6 +736,22 @@ async function castGate(b){
   msg(q.risks.length ? `careful: ${q.risks.join('; ')} · ${cost}` : `${cost}: press again to cast`, q.risks.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent;
 }
 
+// ---------- set torches: the first press shows where they would go, the second moves them ----------
+let torchAsk = null, torchBusy = false;       // {until, client}
+async function setTorches(){
+  if (torchAsk && torchAsk.client===data.client && Date.now()<torchAsk.until){
+    torchAsk = null; const r = await placeCmd('torch_set'); if (!r.code) msg('moving the torches…','run'); render(); return; }
+  torchAsk = null; torchBusy = true; render(); msg('working out the best torch spots, this takes a few seconds…','run');
+  const c = data.client, r = await placeCmd('torch_plan'); torchBusy = false;
+  if (r.code){ render(); return; }
+  const p = r.plan;
+  if (!p.ok) msg("can't set the torches: "+p.why, 'bad');
+  else if (p.best) msg(`your torches are fine where they are: about ${nf0.format(p.now_kg)} kg to open a cast`, 'good');
+  else { torchAsk = {client:c, until:Date.now()+20000};
+    msg(`${p.where}: ${nf0.format(p.fuel_kg)} kg to open a cast${p.now_kg ? p.now_ok ? `, now ${nf0.format(p.now_kg)} kg` : ", can't cast now" : ''}${p.stow ? ` · ${p.stow} spare to your hold` : ''}: press again to move them`, 'good'); }
+  $('msg').title = $('msg').textContent; render();
+}
+
 // ---------- actions (inline confirm for warp) ----------
 let armed = null;
 // Stop and Cease fire: sent on the press itself, whatever else is under way, and never as a toggle
@@ -735,12 +768,13 @@ document.querySelector('.foot').addEventListener('pointerdown', e=>{
   if (w){ if (w==='cease') ceasedAt = Date.now(); halt(w); }
 });
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a, w = wayOut(a);
   if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
   if (a==='fire' && Date.now()-ceasedAt < 1500){ ceasedAt = Date.now(); return; }      // clicking Cease fire over and over must not open fire again
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
+  if (a==='torches'){ setTorches(); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
   doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
@@ -781,24 +815,41 @@ $('rows').addEventListener('contextmenu', e=>{
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
   menu.innerHTML = `<div class="mh">${esc(shown(o))}<span>${esc(o.group_name)} · ${dist(o.distance)}</span></div>`+
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+(canShoot(o) ? it('fire_at','Fire at this (no lock needed)') : '')+
-    (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+
+    (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+(o.mem ? `<button class="mi" data-k="sforget" data-id="${esc(o.mem)}">Forget what it is</button>` : '')+
     (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
     '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+it('point_at','Point at (line in space)')+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
     '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
+  menu.dataset.b = b;
+  showMenu(e);
+});
+function showMenu(e){
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.min(e.clientX, innerWidth - r.width - 4)+'px';
   menu.style.top = Math.min(e.clientY, innerHeight - r.height - 4)+'px';
-  menu.dataset.b = b;
+}
+// a remembered signature: save its spot, point at it (this system only), forget it
+$('mrows').addEventListener('contextmenu', e=>{
+  const tr = e.target.closest('tr[data-e]'); if (!tr) return;
+  e.preventDefault();
+  const id = tr.dataset.e, mi = (k,label) => `<button class="mi" data-k="${k}" data-id="${esc(id)}">${label}</button>`;
+  delete menu.dataset.b;
+  menu.innerHTML = `<div class="mh">${esc(tr.querySelector('.nm b').textContent)}<span>${esc(tr.dataset.w || 'not identified')}</span></div>`+
+    mi('mspot','Save its spot to Places')+(tr.dataset.here ? mi('mpoint','Point at (line in space)') : '')+'<div class="msep"></div>'+mi('sforget','Forget this signature');
+  showMenu(e);
 });
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
   const w = m.dataset.a && wayOut(m.dataset.a); if (w){ closeMenu(); halt(w); return; }
   if (m.dataset.k==='rock'){ const b = menu.dataset.b; closeMenu(); ui.tab = TABS.findIndex(t=>t[0]==='Mining'); ui.tabName = 'Mining'; save(); render(); rockPost(b); return; }
-  if (m.dataset.k==='spot'){ closeMenu(); placeCmd('place_save', {ball_id:menu.dataset.b}); return; }
+  if (m.dataset.k==='sforget'){ closeMenu(); const id = m.dataset.id; for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id); placeCmd('sig_forget', {id}); return; }
+  if (m.dataset.k==='spot'){ closeMenu(); const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b);
+    placeCmd('place_save', o && o.mem ? {sig:o.mem} : {ball_id:menu.dataset.b}); return; }
+  if (m.dataset.k==='mspot'){ closeMenu(); placeCmd('place_save', {sig:m.dataset.id}); return; }
+  if (m.dataset.k==='mpoint'){ closeMenu(); placeCmd('sig_point', {id:m.dataset.id}); return; }
   if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
     const k = m.dataset.k;
     if (o && (k==='add'||k==='del') && o.pilot_name) kosCmd(k==='add' ? 'hostile_add' : 'hostile_remove', {name:o.pilot_name});
@@ -814,6 +865,52 @@ document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.p
 document.querySelector('.grid').addEventListener('scroll', closeMenu);
 $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
+// ---------- remembered signatures ----------
+let mSure = null, mOpen = {};              // mOpen: other systems folded open, system id -> its entries
+const ago = t => { const s = Math.max(0, Date.now()/1000 - t); return s<90 ? 'just now' : s<5400 ? Math.round(s/60)+' min ago' : s<129600 ? Math.round(s/3600)+' h ago' : Math.round(s/86400)+' days ago'; };
+function drawSigMemory(on, q, maxd){
+  const el = $('mrows'), M = (data && data.sigmem) || {here:[],systems:[]};
+  if (!on){ if (el._h){ el.innerHTML = el._h = ''; } return 0; }
+  const s = (data && data.ship) || {};
+  const hit = e => !q || [e.title,...e.aka,e.label,e.type,e.sys_name].join(' ').toLowerCase().includes(q);
+  const btn = (k,label,title) => `<button class="pb ${mSure===k?'sure':''}" data-m="${esc(k)}" title="${title}">${mSure===k?'Sure?':label}</button>`;
+  const line = (e,d) => `<tr data-e="${esc(e.id)}" data-w="${esc(e.label)}"${d!=null?' data-here="1"':''}><td class="ic">${icon({ghost:'blob'})}</td><td class="r md"></td>`+
+    `<td class="nm" title="${esc([e.title, e.label, e.aka.length && 'also listed as '+e.aka.join(', '), 'last seen as a signature '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.title)}</b>${knownTag(e.label)} <span class="gt">${e.status==='resolved'?'resolved now':ago(e.seen)}</span></td>`+
+    `<td>${esc(e.type)}</td><td>${esc(sigFacts(e))}</td><td class="mb" colspan="3">${d!=null?btn('point|'+e.id,'Point at','Draw a line toward where it was'):''}${btn('forget|'+e.id,'Forget','Forget this signature')}</td></tr>`;
+  const here = M.here.filter(e=>e.status!=='live').map(e=>({e, d:placeDist(e)})).filter(x=>hit(x.e) && (x.d==null || x.d<=maxd));
+  here.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity) || b.e.seen-a.e.seen);
+  const ds = here.map(x=>x.d);
+  let html = '';
+  if (M.here.length){
+    const live = M.here.length - M.here.filter(e=>e.status!=='live').length;
+    html += `<tr class="mhd"><td colspan="8">Remembered in ${esc(s.solar_system_name||s.solar_system_id)} <i>${here.length}${live?` · ${live} more live above`:''}</i>${btn('clear|'+s.solar_system_id,'Clear system','Forget every signature in this system')}</td></tr>`;
+    html += here.map(x=>line(x.e,x.d)).join('');
+  }
+  const sys = M.systems.filter(y=>!q || y.name.toLowerCase().includes(q) || (mOpen[y.sys]||[]).some(hit));
+  if (sys.length) html += '<tr class="mhd"><td colspan="8">Other systems</td></tr>';
+  for (const y of sys){
+    const open = mOpen[y.sys];
+    html += `<tr class="msys"><td class="ic">${open?'▾':'▸'}</td><td class="r"></td><td colspan="3"><b>${esc(y.name||y.sys)}</b> · ${y.n} remembered, ${y.named} identified · ${ago(y.seen)}</td><td class="mb" colspan="3">`+
+      btn('open|'+y.sys, open?'Hide':'Show', 'Its remembered signatures')+btn('clear|'+y.sys,'Clear','Forget every signature in this system')+'</td></tr>';
+    if (open){ const l = open.filter(e=>hit(e) || y.name.toLowerCase().includes(q)); html += l.map(e=>line(e,null)).join(''); for (const _ of l) ds.push(null); }
+  }
+  if (M.error) html += `<tr class="mhd"><td colspan="8"><i>${esc(M.error)}</i></td></tr>`;
+  if (el._h !== html){ el.innerHTML = html; el._h = html; }         // no redraw under the cursor
+  el.querySelectorAll('.md').forEach((c,i)=>{ c.textContent = ds[i]!=null ? dist(ds[i]) : '—'; });
+  return html ? 1 : 0;
+}
+$('mrows').onclick = async e => {
+  const b = e.target.closest('.pb'); if (!b) return;
+  const k = b.dataset.m, [a,id] = k.split('|');
+  if (a==='open'){
+    if (mOpen[id]) delete mOpen[id]; else { const r = await placeCmd('sig_list', {sys:+id}); if (r.entries) mOpen[id] = r.entries.sort((x,y)=>y.seen-x.seen); }
+    render(); return; }
+  if (a!=='point' && mSure!==k){ mSure = k; render(); setTimeout(()=>{ if (mSure===k){ mSure = null; render(); } }, 3000); return; }
+  mSure = null;
+  await placeCmd('sig_'+a, a==='clear' ? {sys:+id} : {id});
+  if (a==='clear') delete mOpen[id];
+  if (a==='forget') for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id);
+};
 // ---------- saved places ----------
 let pEdit = null, pSure = null, pSureText = '', pRisks = 0, pSyncOpen = false;
 function placeDist(p){

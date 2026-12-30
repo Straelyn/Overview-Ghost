@@ -273,6 +273,7 @@ def switch_client(pid, save=True):
     gp.restart()
     try:
         work.update(loaded=False, plan=None, shopping=None)
+        E.snap = None; can_drop()
         view.update(cargo=None, jobs=[], t=0, error=None, system=None, warn=None)
     except NameError:
         pass                          # first pick, before the engine exists
@@ -457,6 +458,7 @@ def run(kind, fn):
     with wlock:
         if work["running"]: return {"code": "busy", "message": f"{work['running']} is running: Stop it first"}
         work["running"] = kind; E.stop.clear()
+        can_drop(keep=kind in ("plan", "max"))      # those take nothing from the hold
 
     def go():
         work["last"] = None
@@ -472,6 +474,7 @@ def run(kind, fn):
             log(f"{kind} failed: {e}")
             work["last"] = {"text": f"{kind} failed: {e}"[:140], "cls": "bad"}
         finally:
+            if kind not in ("plan", "max"): E.snap = None; view["t"] = 0     # what it used is off the hold: count from a new read
             work["running"] = None; work["item"] = None
     threading.Thread(target=go, daemon=True).start()
     return {"started": kind}
@@ -504,6 +507,59 @@ def do_max(i, name):
     q[i]["qty"] = min(9_999_999, kg); save_settings(); work["plan"] = None
     return {"text": f"max {name}: {q[i]['qty']:,} kg from what you carry"
             + (f" ({extra}: type that amount for it)" if more else ""), "cls": "good"}
+
+
+# ---------- how many of each queue item the hold is good for ----------
+CAN_EVERY = 25            # while the hold keeps changing (mining), count again at most this often, in seconds
+can = {"key": None, "queue": None, "rows": None, "t": 0, "engine": None}
+
+
+def can_queue():
+    """What the counts depend on in the queue."""
+    return json.dumps([[q["name"], q.get("qty"), q.get("goals") or {}, bool(q.get("open"))] for q in settings["queue"]], sort_keys=True)
+
+
+def can_drop(keep=False):
+    """A task starts, or another ship: end a count that is going on, and unless keep, what was counted."""
+    c = can["engine"]
+    if c: c.stop.set()
+    if not keep: can.update(key=None, queue=None, rows=None)
+
+
+def can_step():
+    """Count again when the queue, its stats or the hold changed. Goes by the app's own regular reads; the game is only asked
+    what it hasn't said yet about a stack."""
+    snap = E.snap
+    if work["running"] or not work["loaded"] or not snap or not settings["queue"]: return
+    J = {m.get("module_id"): m.get("job") for m in view["jobs"]}
+    makes = sorted((x["type_name"], round(x["quantity"])) for j in J.values() for x in ((j or {}).get("makes") or []))
+    q = can_queue(); key = (q, E.rev, str(makes), tuple(sorted((n, round(v)) for n, v in snap[1].items())))
+    if key == can["key"] or (q == can["queue"] and time.time() - can["t"] < CAN_EVERY): return
+    c = E.counter()
+    if not c: return
+    can["engine"] = c
+    if work["running"]: can["engine"] = None; return      # started just now
+    try:
+        names = {t["name"] for t in E.targets()}
+        if any(x["name"] not in names for x in settings["queue"]): rows = None      # this ship can't make one of them: no telling what is left for the rest
+        else: rows = c.counts(queue_rids(), queue_goals(), queue_opens(), J)
+    except eng.Stopped: return
+    except Exception as e:
+        log(f"could not count what the hold is good for: {e}"); rows = None
+    finally: can["engine"] = None
+    if E.snap is snap or (E.snap and not work["running"]): can.update(key=key, queue=q, rows=rows, t=time.time())
+
+
+def can_loop():
+    while True:
+        try: can_step()
+        except Exception as e: log(f"counting ended early: {e}"); time.sleep(30)
+        time.sleep(0.7)
+
+
+def can_view():
+    """The counts, only while they are about the queue as it is now."""
+    return can["rows"] if can["rows"] is not None and can["queue"] == can_queue() else None
 
 
 def still_to_make(queue, q, running):
@@ -607,7 +663,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/state":
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
-                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
+                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
@@ -693,6 +749,7 @@ class H(BaseHTTPRequestHandler):
 
 def start():
     threading.Thread(target=idle_poll, daemon=True).start()
+    threading.Thread(target=can_loop, daemon=True).start()
     threading.Thread(target=updater.watch, daemon=True, args=(DATA, lambda info: log(f"update {info['tag']} is on GitHub: click Update"))).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

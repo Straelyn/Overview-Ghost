@@ -137,6 +137,8 @@ class Engine:
         self._no_jet = 0                        # when the game last refused to jettison
         self._collect_msg = {}                  # facility -> the last collect refusal said, so it is said once
         self.last_have = {}
+        self.snap = None                        # the last cargo read as it was: (stacks, usable amounts, when), for the counts
+        self.settled_ore = False                # go by an ore preview already read even when the stack has grown since
         self.capped, self.plan_have = set(), {}
         self.waiting = None   # "waiting for materials" while a build is stuck but still watching the hold
         self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
@@ -389,6 +391,7 @@ class Engine:
         self.capped = {n for n, q in qs.items() if len(q) >= STACK_CAP}
         self.cap_min = {n: sorted(qs[n], reverse=True)[STACK_CAP - 1] for n in self.capped}   # the smallest stack that counts
         self.plan_have = dict(have, **{n: sum(sorted(qs[n], reverse=True)[:STACK_CAP - 1]) for n in self.capped})
+        self.snap = ([dict(i) for i in items], dict(have), time.time())
         cs = c.get("containers", [])
         self.room = (sum(x.get("free", 0) for x in cs), sum(x.get("capacity", 0) for x in cs))
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
@@ -486,7 +489,7 @@ class Engine:
         None when the game gives no preview. Asked once per set of stacks, again only if one of them grew."""
         key = (rid, frozenset(ids)); q = {i["item_id"]: i["quantity"] for i in self.items if i["item_id"] in key[1]}
         c = self._ore.get(key)
-        if c and all(q.get(k, 0) <= v + 1e-6 for k, v in c["q"].items()) and (c["out"] is not None or time.time() - c["t"] < 300):
+        if c and (self.settled_ore or all(q.get(k, 0) <= v + 1e-6 for k, v in c["q"].items())) and (c["out"] is not None or time.time() - c["t"] < 300):
             return c["out"]
         mods = [m for ft in self.REC[rid]["facs"] for m in self.FAC.get(ft, [])]
         out = None
@@ -558,6 +561,7 @@ class Engine:
         steps, missing = [], []
         self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
         self.want_ore, self.want_type, self.better = {}, {}, []
+        self.choices = []      # every material choice that changes a wanted stat: (input, material, {material: how good})
         item, goals = self.out_name(t_rid), self.goal[1]
         picks = {}      # the materials chosen so far, for the stat formulas
 
@@ -622,7 +626,7 @@ class Engine:
                 Q = self.statbook.rank(item, goals, rid, slot, [n for n in quals if have_t[n] > 1e-6 or n in sid and self.statbook.usual(sid[n], slot)], picks)
             def chose(T):
                 if not Q: return
-                self.want_type.setdefault((rid, inp["name"]), T)
+                self.want_type.setdefault((rid, inp["name"]), T); self.choices.append(((rid, inp["name"]), T, Q))
                 if T in sid: picks.setdefault(f"{rid}:{slot['i']}", sid[T])
             top = max(Q.values(), default=0)
             fine = lambda n: not Q or Q.get(n, -9) >= top - 0.005      # within half a percent of the best is as good
@@ -962,6 +966,75 @@ class Engine:
         now, top = most(True), most(False)
         if top <= now: return math.floor(now * per), 0, []
         return math.floor(now * per), math.floor(top * per), [s for s in self.merge_steps(self.plan(have, {}, rid, top * per, lots)[0]) if s[1] != rid]
+
+    # ---------- how many the hold is good for ----------
+    MOST = 9999            # runs; by the kg 9,999,999
+
+    def counter(self):
+        """A copy to count with, on the last cargo read, so nothing a build or plan goes by is touched. None before the first read."""
+        if not self.snap or not self.REC: return None
+        c = copy.copy(self)
+        c.items, c.hold = [dict(i) for i in self.snap[0]], dict(self.snap[1])
+        c.stop, c.settled_ore, c.log, c._pend_lost = threading.Event(), True, lambda *a: None, []
+        told = {}
+        def ask(cmd, **args):      # each question goes to the game once per count, answered or not: a count plans dozens of times
+            k = cmd + json.dumps(args, sort_keys=True)
+            if k not in told: told[k] = Engine.ask(c, cmd, **args)
+            return told[k]
+        c.ask = ask
+        return c
+
+    def counts(self, queue, goals=None, opens=(), J=None):
+        """Per queue item, how many the hold covers after what the items before it take: refining and printing parts included,
+        and what running jobs will make. None for open-ended items, else see count_one."""
+        lots, out = self.make_lots(self.hold, self.pending_of(J or {}, ready=True)), []
+        for n, (rid, qty) in enumerate(queue):
+            if n in opens: out.append(None); continue
+            g = goals[n] if goals else {}
+            out.append(self.count_one(rid, g, lots))
+            if n < len(queue) - 1:
+                self.goal = (self.out_name(rid), g); lots = self.plan(self.hold, {}, rid, qty, lots)[2]
+        return out
+
+    def count_one(self, rid, goals, lots):
+        """{n: how many at the picked stats, any: with whatever material will do, lacks: what the next one is short of,
+        worse: the next one would need a worse material}. The quality is that of the best single run this hold allows (with a
+        must-have stat: of the best material there is to mine), and each stat-changing input has to stay as good as that."""
+        name, r = self.out_name(rid), self.REC[rid]; per = r["outputs_per_run"][0]["per_run"]; kg = self.by_kg(rid)
+        def short(missing):      # "Structural Metal Density (as Nickel-iron, one type per job)" -> "Nickel-iron"
+            got = [(re.search(r"\(as ([^,]+), one type per job\)$", m[0]), m[0]) for m in missing]
+            return list(dict.fromkeys(a.group(1) if a else w for a, w in got))[:3]
+        if r["kind"] == "refine":
+            n = math.floor(sum(b["runs"] * b["out"].get(name, (0,))[0] for b in self.ore_batches(rid, lots)))
+            return {"n": n, "any": n, "lacks": [r["inputs_per_run"][0]["name"]], "worse": [], "picked": False}
+
+        def run(k, g):
+            self.check(); self.goal = (name, g)
+            return self.plan(self.hold, {}, rid, k * per, lots)[1], self.choices
+
+        def most(ok):
+            lo, hi, top = 0, 1, (9_999_999 // per if kg else self.MOST)
+            while hi <= top and ok(hi): lo, hi = hi, hi * 2
+            hi = min(hi, top + 1)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if ok(mid) else (lo, mid)
+            return lo
+        amount = lambda k: math.floor(k * per + 1e-6) if kg else round(k * per, 3)
+        total = most(lambda k: not run(k, {})[0])
+        if not goals: return {"n": amount(total), "any": amount(total), "lacks": short(run(total + 1, {})[0]), "worse": [], "picked": False, "top": not kg and total >= self.MOST}
+        missing, first = run(1, goals); best = {}
+        for key, T, Q in first:
+            if key not in best or Q.get(T, -9) < Q.get(best[key], -9): best[key] = T
+        def worse(choices):      # inputs that would get a material worse than the single run's
+            return [f"{T} instead of {best[key]}" for key, T, Q in choices if key in best and Q.get(T, -9) < Q.get(best[key], -9) - 0.005]
+        def same(k):
+            m, ch = run(k, goals)
+            return not m and not worse(ch)
+        n = 0 if missing else most(same)
+        m, ch = run(n + 1, goals)
+        return {"n": amount(n), "any": amount(max(n, total)), "lacks": short(m), "worse": [] if m else list(dict.fromkeys(worse(ch)))[:3], "picked": True,
+                "use": list(dict.fromkeys(best.values())), "top": not kg and n >= self.MOST}
 
     # ---------- building ----------
     MAX_PREVIEWS = 10      # per input: each is one light read, only when a job starts

@@ -8,7 +8,9 @@ import json, math, re, subprocess, threading, time, os, sys, glob, hashlib, urll
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
 import places as pl
+import sigmem
 import stars
+import torchfit
 import rocks as rk
 import damage as dm
 import guard as gd
@@ -194,6 +196,7 @@ def switch_client(pid, save=True):
     pilots.update(t=0, balls=frozenset(), ships=[])
     crew.__init__()
     sigs.update(t=0, list=[])
+    sig_memory.reset()
     perm["t"] = 0
     global prev
     prev = {}
@@ -1013,9 +1016,10 @@ def _sig_fields(sg):
     return d, sg.get("distance") or 0, blur, sid
 
 
-def remember_and_match(objs, ship, sigs, now):
+def remember_and_match(objs, ship, sigs, now, known=None):
     """Remember where each player ship was while resolved; when it drops back to a blob, keep its row on the
-    matching signature (or as last seen) instead of letting it vanish. Unmatched blobs get rows of their own."""
+    matching signature (or as last seen) instead of letting it vanish. Unmatched blobs get rows of their own.
+    known: scan_id -> what the signature memory has on it."""
     me = ship.get("position") or [0, 0, 0]
     sysid = ship.get("solar_system_id")
     here = {str(o.get("ball_id")) for o in objs}
@@ -1055,10 +1059,11 @@ def remember_and_match(objs, ship, sigs, now):
     for bl in blobs:
         if bl["used"]:
             continue
-        sg = bl["sg"]
+        sg, k = bl["sg"], (known or {}).get(str(bl["sid"]))
         objs.append({"ball_id": f"sig:{bl['sid']}", "type_name": "Signature", "group_name": "Signature",
                      "name": sg.get("title") or "Signature", "distance": bl["dist"], "ghost": "blob",
-                     "scan_id": bl["sid"], "blur": bl["blur"], "count": sg.get("count"),
+                     "scan_id": bl["sid"], "blur": bl["blur"], "count": sg.get("count"), "bars": sg.get("bars"),
+                     "mem": k["id"] if k else None, "known": sigmem.label(k) if k else "",
                      "azimuth": round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
                      "elevation": round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1)})
     objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
@@ -1066,6 +1071,49 @@ def remember_and_match(objs, ship, sigs, now):
 
 SIG_S = 6                 # signatures change slowly: read them every 6 s, not every pass
 sigs = {"t": 0, "list": []}
+sig_memory = sigmem.Memory(os.path.join(DATA, "signatures.json"))     # every signature seen, per system; stays on this PC
+sig_known = {}            # scan_id -> remembered entry, for the signatures live right now
+
+
+def note_signatures(pid, ship, ship_t, seen, whole, now):
+    """Read the signatures when it's time, and let the memory work out what appeared and what went away.
+    seen: the overview's own rows, before hulls and remembered ships are added to them."""
+    global sig_known
+    if client["pid"] != pid:              # you picked another character while the grid was being read
+        return
+    fresh, dt = None, 0.0
+    if now - sigs["t"] >= SIG_S:
+        r, t0 = gp.call("list_signatures"), time.time()
+        if client["pid"] != pid:          # another character by now: its signatures don't belong to this ship's spot
+            return
+        fresh = r.get("signatures")
+        sigs.update(t=now, list=fresh or [])
+        dt = t0 - ship_t
+    try:
+        sig_known = sig_memory.observe(ship, seen, fresh, now, dt, whole, ship.get("solar_system_name"))
+    except Exception as e:                # never worth losing the overview over
+        sig_known = {}
+        sig_memory.error = f"signature memory: {type(e).__name__}: {e}"
+
+
+def sig_cmd(cmd, req):
+    eid = str(req.get("id") or "")
+    if cmd == "sig_list":
+        return {"entries": sig_memory.of_system(int(req.get("sys") or 0))}
+    if cmd == "sig_clear":
+        n = sig_memory.clear(int(req.get("sys") or 0))
+        return {"note": f"forgot {n} signature{'' if n == 1 else 's'}"}
+    e = sig_memory.get(eid)
+    if not e:
+        return {"code": "gone", "message": "that signature isn't remembered any more"}
+    if cmd == "sig_forget":
+        sig_memory.forget(eid)
+        return {"note": "forgot " + e["title"]}
+    if cmd == "sig_point":
+        if (state.get("ship") or {}).get("solar_system_id") != e["sys"]:
+            return {"code": "other_system", "message": f"{e['title']} is in another system"}
+        return point_at(None, e["pos"])
+    return {"code": "not_allowed"}
 
 
 def poll():
@@ -1090,6 +1138,7 @@ def poll():
         check_perms()
         urgent.warm()
         ship = gp.call("get_ship_state")
+        ship_t = time.time()
         if ship.get("solar_system_id"):
             ship["solar_system_name"] = system_name(ship["solar_system_id"])
         visit = grid_visit(ship)
@@ -1100,11 +1149,14 @@ def poll():
             if client["pid"] != now_on:          # you picked another character during this read: don't mix the two
                 continue
             merge_pilots(objs)
+            seen = list(objs)
             merge_collidables(objs, ship)
             now = time.time()
-            if now - sigs["t"] >= SIG_S:
-                sigs.update(t=now, list=gp.call("list_signatures").get("signatures") or [])
-            remember_and_match(objs, ship, sigs["list"], now)
+            if "objects" in ov:
+                note_signatures(now_on, ship, ship_t, seen, not ov.get("truncated"), now)
+                if client["pid"] != now_on:
+                    continue
+            remember_and_match(objs, ship, sigs["list"], now, sig_known)
             kos = flag_hostiles(objs)
             if client["pid"] != now_on:
                 continue
@@ -1128,6 +1180,7 @@ def poll():
             state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
                          objects=objs, kos=kos, visit=[now_on, visit], total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
         else:
+            sig_memory.reset()
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
                          error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
@@ -1725,7 +1778,9 @@ def places_info():
 
 
 def place_save(req):
-    """Save where the ship is, or where an object is (its centre)."""
+    """Save where the ship is, where an object is (its centre), or where a remembered signature is."""
+    if req.get("sig"):
+        return sig_save(str(req["sig"]))
     sh = gp.call("get_ship_state")
     me, sysid = sh.get("position"), sh.get("solar_system_id")
     if not me or not sysid:
@@ -1749,6 +1804,19 @@ def place_save(req):
     if not own_places.add([p]):
         return {"code": "not_saved", "message": f"not saved: already there, or the list is full ({pl.KEEP_MAX})"}
     return {"note": "saved " + p["name"]}
+
+
+def sig_save(eid):
+    """A signature's spot, named after what it turned out to be. Works from any system: the entry holds its own."""
+    e = sig_memory.get(eid)
+    if not e:
+        return {"code": "gone", "message": "that signature isn't remembered any more"}
+    what = e["label"].removeprefix("= ")
+    p = pl.make(f"{what[:50]} ({e['title']})" if what else f"Signature {e['title']}",
+                "" if e["label"].startswith("= ") and e["count"] == 1 else "rough spot (from a signature)", e["sys"], e["sys_name"], e["pos"])
+    if not own_places.add([p]):
+        return {"code": "not_saved", "message": f"not saved: already there, or the list is full ({pl.KEEP_MAX})"}
+    return {"note": "saved to Places: " + p["name"]}
 
 
 def cast_aim(p, me):
@@ -2195,6 +2263,243 @@ def cast_toward(p, accepted):
         job["running"] = False
         if job["stop"]:
             jlog("stopped")
+
+
+# ---------- Set torches: move three Cast Torches to their best spots ----------
+TORCH_FILE = os.path.join(DATA, "torches-before.json")      # where they were before the last move
+torch_plans = {}                                            # client pid -> the plan last shown
+
+
+def torches_fitted(mods=None):
+    if mods is None:
+        for n in range(4):
+            r = gp.call("list_modules")
+            if not r.get("code"):
+                break
+            time.sleep(1)
+        if r.get("code"):
+            raise RuntimeError(plain_error(r).get("message") or r["code"])      # no answer must not pass for "none fitted"
+        mods = r.get("modules") or []
+    return {m["module_id"]: m for m in mods if m.get("type_name") == "Cast Torch"}
+
+
+def torches_loose():
+    for n in range(4):
+        r = gp.call("list_cargo")
+        if not r.get("code"):
+            break
+        time.sleep(1)
+    if r.get("code"):
+        raise RuntimeError(plain_error(r).get("message") or r["code"])
+    return [int(i["item_id"]) for i in r.get("items") or [] if i.get("type_name") == "Cast Torch"]
+
+
+def torch_quote():
+    """A short hop's quote, for the bubble the fitted Torches make now. {} without one."""
+    q = gp.call("get_cast_quote", target_id=0, distance=GTFO_KM[0] * 1000)
+    return {} if q.get("code") else q
+
+
+def torch_spots(item, sec, want=None):
+    """{(x, y, level, facing): [quarter turns]} free on a Section, as the game lists them. want: stop once these are seen."""
+    out, off = {}, 0
+    while True:
+        r = gp.call("list_exterior_spots", item_id=item, section_id=sec, offset=off)
+        if r.get("code"):
+            raise RuntimeError(plain_error(r).get("message") or r["code"])
+        rows = r.get("spots") or []
+        for s in rows:
+            out.setdefault((s["x"], s["y"], s["level"], s["facing"]), []).append(s["quarter_turns"])
+        off += 60
+        if not rows or off >= (r.get("count") or 0) or (want and all(w in out for w in want)):
+            return out
+        time.sleep(0.1)
+
+
+def torch_where(plan):
+    words = {"up": "top", "down": "underside", "x+": "side", "x-": "side", "y+": "front", "y-": "back"}
+    n = {}
+    for k, _ in plan["picks"]:
+        w = words.get(k[3], k[3]); n[w] = n.get(w, 0) + 1
+    return f"{plan['section']} ({', '.join(f'{c} {w}' for w, c in n.items())})"
+
+
+def torch_busy():
+    """Why the Torches must stay where they are right now, or ""."""
+    d = docked()
+    if d or d is None:
+        return "undock first" if d else "can't tell whether you're docked"
+    st = gp.call("get_cast_status")
+    if st.get("charging") or ((st.get("phase") or {}).get("left_s") or 0) > 0:
+        return "a cast is under way"
+    return ""
+
+
+def torch_plan():
+    """Work out the best spots. {ok, why | note, moves, ...}; the plan itself is kept for the second press. Changes nothing."""
+    pid = client["pid"]
+    torch_plans.pop(pid, None)
+    no = lambda why: {"ok": False, "why": why}
+    why = torch_busy()
+    if why:
+        return no(why)
+    secs, r = gp.call("list_sections"), gp.call("list_modules")
+    if secs.get("code") or r.get("code"):
+        return no(plain_error(secs if secs.get("code") else r).get("message"))
+    mods = r.get("modules") or []
+    fitted, loose = torches_fitted(mods), torches_loose()
+    if len(fitted) + len(loose) < 3:
+        return no(f"three Cast Torches are needed to aim a cast, you have {len(fitted) + len(loose)}")
+    full = (secs.get("exterior_modules") or 0) >= (secs.get("exterior_limit") or 15)
+    if (secs.get("exterior_limit") or 15) - (secs.get("exterior_modules") or 0) + len(fitted) < 3:
+        return no("no room outside: take off another exterior module first")
+    rows = [x for s in gp.call("get_ship_stats").get("sections") or [] for x in s.get("stats") or []]
+    mass = next((x.get("value") for x in rows if x.get("label") == "Mass"), None)
+    if not mass:
+        return no("the game doesn't say how heavy the ship is")
+    mass /= 1000
+    now = torch_quote() if fitted else {}
+    try:
+        ship = torchfit.Ship(secs["sections"], mods)
+        near = lambda s, k: any((m.get("placement") or {}).get("section_id") == s and
+                                math.dist(ship.anchor(s, k)[0], (ship.anchor(s, torch_key(m)) or ((9e9,) * 3,))[0]) < 6 for m in fitted.values())
+        only, best = {}, None
+        for turn in range(3):
+            best = torchfit.best(ship, mass, False, budget=9 if turn == 0 else 6, only=only, seed=turn + 1)
+            if not best or full or not loose or best["section_id"] in only:
+                break
+            s, want = best["section_id"], [k for k, _ in best["picks"]]
+            ask = [k for k in want if not near(s, k)]          # a spot beside a fitted Torch opens up once that one is off
+            free = torch_spots(loose[0], s, ask) if ask else {}
+            if all(k in free for k in ask):
+                break
+            only[s] = set(free) | {k for k in ship.anchors[s] if near(s, k)}
+            best = None
+    except ValueError as e:
+        return no(str(e))
+    if not best:
+        return no("found no spot for three Torches that keeps the whole ship inside the bubble")
+    fuel, cap = torchfit.fuel_kg(best["cap"]), (now.get("capacity_kg") or 0) / 1000
+    card = next(s for s in secs["sections"] if s["section_id"] == best["section_id"])
+    plan = {"ship": gp.call("get_ship_state").get("ship_item_id"), "section_id": best["section_id"], "section": card["name"], "picks": best["picks"],
+            "cap": best["cap"], "mass": mass, "fitted": sorted(fitted), "ship_obj": ship}
+    out = {"ok": True, "where": torch_where(plan), "fuel_kg": round(fuel), "cap_t": round(best["cap"]), "mass_t": round(mass),
+           "off": len(fitted), "stow": max(0, len(fitted) - 3), "now_kg": round(torchfit.fuel_kg(cap, len(fitted))) if cap else None,
+           "now_ok": bool(now.get("castable"))}
+    if now.get("castable") and mass * torchfit.SPARE <= cap * 1.02 and cap <= best["cap"] * 1.06 and len(fitted) == 3:
+        return dict(out, best=True)
+    torch_plans[pid] = plan
+    return out
+
+
+def torch_key(m):
+    p = m.get("placement") or {}
+    return p.get("x"), p.get("y"), p.get("level"), p.get("facing")
+
+
+def torch_off(mid):
+    """Take one Torch off, into the hold. "" when it's there."""
+    r = gp.call("uninstall_module", module_id=mid)
+    for _ in range(8):
+        time.sleep(1.2)
+        if mid not in torches_fitted():
+            return ""
+    return plain_error(r).get("message") or "it is still fitted"
+
+
+def torch_on(item, sec, key, turns):
+    """Fit one Torch and switch it on. "" when it's done."""
+    was, why = set(torches_fitted()), "the game didn't fit it"
+    for qt in turns:
+        r = gp.call("install_exterior_module", item_id=item, section_id=sec, x=key[0], y=key[1], level=key[2], facing=key[3], quarter_turns=qt)
+        refused = r.get("code") in ("game_error", "error", "refused", "no_fit")
+        for _ in range(2 if refused else 8):            # a late answer may still have fitted it
+            time.sleep(1.2)
+            new = [m for k, m in torches_fitted().items() if k not in was]
+            if new:
+                if not new[0].get("online"):
+                    r = gp.call("set_module_online", module_id=new[0]["module_id"], online=True)
+                    if r.get("code"):
+                        return "it is fitted but won't come online: " + str(plain_error(r).get("message"))
+                return ""
+        why = plain_error(r).get("message") or why
+        if not refused:
+            break
+    return why
+
+
+def set_torches():
+    """The second press: move the Torches as shown, one at a time. Stop ends it between two Torches."""
+    plan, done = torch_plans.pop(client["pid"] if getattr(_tls, "pid", None) is None else _tls.pid, None), 0
+    try:
+        if not plan:
+            return jlog("torches: press Set torches again for a new plan")
+        why = torch_busy()
+        old = torches_fitted()
+        if not why and (gp.call("get_ship_state").get("ship_item_id") != plan["ship"] or sorted(old) != plan["fitted"]):
+            why = "the ship or its Torches changed since the plan was made: press Set torches again"
+        if why:
+            return jlog(f"torches not moved: {why}")
+        with open(TORCH_FILE, "w", encoding="utf-8") as f:
+            json.dump([{"module_id": k, "placement": m.get("placement")} for k, m in old.items()], f, indent=1)
+        ship, sec, keys = plan["ship_obj"], plan["section_id"], [k for k, _ in plan["picks"]]
+        spot = lambda k: ship.anchor(sec, k)[0]
+
+        def gap(m, k):          # how far a fitted Torch is from a wanted spot
+            a = ship.anchor(sec, torch_key(m)) if (m.get("placement") or {}).get("section_id") == sec else None
+            return math.dist(a[0], spot(k)) if a else 1e9
+
+        def put_back(mid, item):
+            p = old[mid].get("placement") or {}
+            if not p.get("facing"):
+                return "it is in your hold"
+            w = torch_on(item, p["section_id"], (p["x"], p["y"], p["level"], p["facing"]), [p["quarter_turns"]])
+            return "put back where it was" if not w else "it is in your hold"
+        for n, k in enumerate(keys):
+            if job["stop"]:
+                return jlog(f"torches: stopped with {done} of 3 moved" + (". Don't cast like this: press Set torches again" if done else ""))
+            jlog(f"torches: moving {n + 1} of 3")
+            in_way = sorted(old, key=lambda m: gap(old[m], k))
+            off = [m for m in in_way if gap(old[m], k) < torchfit.FOOT] or in_way[:1]
+            last = None
+            for mid in off:
+                w = torch_off(mid)
+                if w:
+                    return jlog(f"torches: stopped with {done} of 3 moved, one won't come off: {w}")
+                last = mid, old.pop(mid)
+            hold = torches_loose()
+            if not hold:
+                return jlog(f"torches: stopped with {done} of 3 moved, no Torch in the hold")
+            item = last[0] if last and last[0] in hold else hold[0]
+            free = torch_spots(item, sec, [k])
+            w = torch_on(item, sec, k, sorted(free[k])) if k in free else "the game doesn't offer that spot"
+            if w:
+                tail = ""
+                if last:
+                    old[last[0]] = last[1]; tail = ", " + put_back(last[0], item)
+                return jlog(f"torches: stopped with {done} of 3 moved: {w}{tail}. Don't cast like this: press Set torches again")
+            done += 1
+        for mid in list(old):
+            w = torch_off(mid)
+            if w:
+                return jlog(f"torches: 3 are set, but a spare one won't come off: {w}")
+        time.sleep(2)
+        q = torch_quote(); cap = (q.get("capacity_kg") or 0) / 1000
+        if not cap:
+            return jlog("torches set, but the game gives no cast quote yet: check that they and the Torchlighter are online")
+        if abs(cap / plan["cap"] - 1) < 0.03 and not q.get("over_capacity"):
+            note = "" if q.get("castable") else f", can't cast right now: {q.get('why_not') or 'see the cast card'}"
+            return jlog(f"torches set: {cap:,.0f} t bubble for {plan['mass']:,.0f} t of ship, about {torchfit.fuel_kg(cap):.0f} kg to open a cast{note}")
+        seen = torchfit.lobes_seen(ship, sec, keys, cap)
+        flip = [n for n, o in enumerate(seen) if o] if seen else []
+        jlog(f"torches set, but the bubble is {cap:,.0f} t instead of {plan['cap']:,.0f}: " +
+             (f"{len(flip)} of them grow{'s' if len(flip) == 1 else ''} out of the hull. Set every Torch to into the hull (R in the fitting view)" if flip
+              else "check that all three are set to into the hull (R in the fitting view)"))
+    except Exception as e:
+        jlog(f"torches: stopped with {done} of 3 moved: {e}")
+    finally:
+        job["running"] = False
+        job["stop"] = False
 
 
 # ---------- GTFO: an emergency cast to open space ----------
@@ -3644,7 +3949,7 @@ class H(BaseHTTPRequestHandler):
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds(), damage=damage.view(client["name"]))))
+                                                   places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks=rock_poster.info(), sounds=sounds(), damage=damage.view(client["name"]))))
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -3684,6 +3989,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(place_cmd(cmd, req)))
             except (OSError, ValueError) as e:
                 return self._send(200, json.dumps({"code": "failed", "message": f"didn't work: {e}"}))
+        if str(cmd).startswith("sig_"):
+            try:
+                return self._send(200, json.dumps(sig_cmd(cmd, req)))
+            except (TypeError, ValueError):
+                return self._send(400, json.dumps({"code": "bad_request"}))
         if str(cmd).startswith("rock_"):
             try:
                 return self._send(200, json.dumps(rock_cmd(cmd, req)))
@@ -3802,6 +4112,19 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "gone", "message": "it isn't on the overview any more"}))
             refuge = "refuge" in f"{o.get('group_name')} {o.get('type_name')}".lower()
             threading.Thread(target=on_own_client(dock_at), args=(ball, o.get("name") or o.get("type_name") or "it", refuge), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "torch_plan":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
+            try:
+                return self._send(200, json.dumps({"plan": torch_plan()}))
+            except Exception as e:
+                return self._send(200, json.dumps({"code": "no_plan", "message": f"can't work out the torches: {e}"}))
+        if cmd == "torch_set":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
+            job.update(running=True, stop=False, status="torches: checking")
+            threading.Thread(target=on_own_client(set_torches), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "gate_quote":
             try:

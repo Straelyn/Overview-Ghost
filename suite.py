@@ -239,6 +239,7 @@ ov.H = OverviewPage
 
 def start_craft():
     threading.Thread(target=cr.idle_poll, daemon=True).start()
+    threading.Thread(target=cr.can_loop, daemon=True).start()          # "on board: enough for N" in the queue
     srv = cr.ThreadingHTTPServer(("127.0.0.1", CR_PORT), cr.H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=tidy_loop, daemon=True).start()
