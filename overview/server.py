@@ -1266,8 +1266,9 @@ LOG = os.path.join(DATA, "overview-leap.log")
 job = Slot(running=False, status="", stop=False, why="", tells=False, end=None, docking=False)
 
 
-def jlog(msg, keep=True):
-    job["status"] = msg
+def jlog(msg, keep=True, show=True):
+    if show:                      # else for the file only: the page has its own words for it
+        job["status"] = msg
     if not keep:                  # shown on the page only
         return
     try:
@@ -2558,7 +2559,7 @@ def set_torches():
         for n, k in enumerate(keys):
             if job["stop"]:
                 return jlog(f"torches: stopped with {done} of 3 moved" + (". Don't cast like this: press Set torches again" if done else ""))
-            jlog(f"torches: moving {n + 1} of 3")
+            jlog(f"torches: {'moving' if plan['fitted'] else 'fitting'} {n + 1} of 3")
             in_way = sorted(old, key=lambda m: gap(old[m], k))
             off = [m for m in in_way if gap(old[m], k) < torchfit.FOOT] or in_way[:1]
             last = None
@@ -4542,7 +4543,9 @@ class H(BaseHTTPRequestHandler):
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
             try:
-                return self._send(200, json.dumps({"plan": torch_plan()}))
+                p = torch_plan()
+                jlog("torches: " + ("can't: " + str(p.get("why")) if not p["ok"] else "fine where they are" if p.get("best") else f"plan ready, {p['where']}, waiting for the second press"), show=False)
+                return self._send(200, json.dumps({"plan": p}))
             except Exception as e:
                 return self._send(200, json.dumps({"code": "no_plan", "message": f"can't work out the torches: {e}"}))
         if cmd == "torch_set":

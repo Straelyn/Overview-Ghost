@@ -561,6 +561,7 @@ class Engine:
         steps, missing = [], []
         self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
         self.want_ore, self.want_type, self.better = {}, {}, []
+        self.mixed = []      # where the best material on board covers only some of the runs, for the Plan tab
         self.choices = []      # every material choice that changes a wanted stat: (input, material, {material: how good})
         item, goals = self.out_name(t_rid), self.goal[1]
         picks = {}      # the materials chosen so far, for the stat formulas
@@ -607,12 +608,13 @@ class Engine:
             add(name, runs * per - short)      # extra output beyond what we needed is available to others
             need_inputs(rid, runs, d + 1)
 
-        def need_material(inp, q, d, rid):
+        def need_material(inp, q, d, rid, runs):
             """An 'any item carrying' input takes ONE material type per job (the game refuses a mix), so pick the
             type that gets there: one already in the hold, or the one refining/printing can bring up the most.
-            Only what carries the asked traits counts: stacks the recipe lists, and refines that keep them."""
+            Only what carries the asked traits counts: stacks the recipe lists, and refines that keep them.
+            A better one on board that covers only some of the runs gets those, the rest goes to the next. Returns the type."""
             quals = [t["type_name"] for t in inp.get("qualifying_types", [])]
-            if not quals: missing.append((inp["name"], q, "no material qualifies", None)); return
+            if not quals: missing.append((inp["name"], q, "no material qualifies", None)); return None
             traits, ids = set(inp.get("traits") or []), self.eligible_ids(rid, inp)
             fits = lambda l: l["id"] in ids if l["id"] is not None else not (l["lost"] & traits)
             good = {n: [l for l in lots.get(n, []) if fits(l)] for n in quals}
@@ -631,7 +633,7 @@ class Engine:
             top = max(Q.values(), default=0)
             fine = lambda n: not Q or Q.get(n, -9) >= top - 0.005      # within half a percent of the best is as good
             held = [n for n in quals if have_t[n] >= qn(n) - 1e-6 and fine(n)]
-            if held: T = max(held, key=lambda n: have_t[n]); chose(T); draw(good[T], qn(T)); return
+            if held: T = max(held, key=lambda n: have_t[n]); chose(T); draw(good[T], qn(T)); return T
             ref, batches = {}, {}      # type -> refines listing it (best expected yield first); refine -> ore in the hold
             for r_id, r in REC.items():
                 ore = r["inputs_per_run"][0]
@@ -672,6 +674,16 @@ class Engine:
             elif ready: T = min(ready, key=lambda n: (level(n),) + order(n))      # what you carry covers it: the best of those
             elif goals and Q and can_get: T = min(can_get, key=lambda n: (level(n),) + order(n))    # to mine anyway: what the picked stats want
             else: T = min(quals, key=order)
+            part = self.out_name(rid)
+            if Q and not (d > 1 and part in self.capped):      # (past the stack cap a part has to come out of one job)
+                worth = lambda k: k >= 1 and (d == 1 or k * 4 >= runs or k * (REC[rid].get("run_seconds") or 0) >= MIN_JOB_S)
+                some = {n: math.floor((qn(n) - trials[n][0]) / qn(n) * runs + 1e-6) for n in Q if level(n) < level(T) and qn(n) > 0}
+                some = {n: k for n, k in some.items() if worth(k) and k < runs}
+                if some:
+                    B = min(some, key=lambda n: (level(n), -some[n])); k = some[B]
+                    a = need_material(inp, q * k / runs, d, rid, k); b = need_material(inp, q * (runs - k) / runs, d, rid, runs - k)
+                    if a != b: self.mixed.append({"part": part, "use": a, "runs": k, "of": runs, "rest": b})
+                    return a
             chose(T)
             refs = lambda n: Ref((y, r_id, ore, n, "") for y, r_id, ore in ref.get(n, []))
             change = lambda n: self.statbook.compare(item, rid, slot, T, n, picks) if Q and n in sid and T in sid else []
@@ -690,8 +702,8 @@ class Engine:
                     made = k * y
                     if n == T: t = min(left, made); left -= t; made -= t
                     add(n, made, lost)
-            if short <= 1e-6: return
-            if T in printed: need_item(T, short, d, take=False); return
+            if short <= 1e-6: return T
+            if T in printed: need_item(T, short, d, take=False); return T
             ores = list(dict.fromkeys(ore for _, _, ore in ref.get(T, [])[:4]))
             hint = "mine/refine: " + ", ".join(ores) if ores else "no refine gives it"
             rift = [RIFT_FOR[t] for t in inp.get("traits") or [] if t in RIFT_FOR] if CRUDE in ores else []
@@ -702,6 +714,7 @@ class Engine:
             full.others = [(n, trials[n][0], refs(n), change(n)) for n in sorted((n for n in quals if n != T and ref.get(n)), key=lambda n: (level(n),) + order(n))]
             missing.append((re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]) + f" (as {T}, one type per job)", short, hint,
                             full))
+            return T
 
         def need_inputs(rid, runs, d):
             # the pickiest inputs choose first, so a looser one doesn't use up the only stack that fits them
@@ -709,7 +722,7 @@ class Engine:
                 if inp.get("guess"): self.eligible_ids(rid, inp)      # swaps the estimate for the game's kg once something fits
                 q = inp["per_run"] * runs
                 if inp.get("type_id"): need_item(inp["name"], q, d)
-                else: need_material(inp, q, d, rid)
+                else: need_material(inp, q, d, rid, runs)
 
         if REC[t_rid]["kind"] == "refine":      # so many kg of a refined thing: the ore that gives the most of it first
             ore, T, short = REC[t_rid]["inputs_per_run"][0], self.out_name(t_rid), qty
@@ -930,7 +943,7 @@ class Engine:
         for n, (rid, qty) in enumerate(queue):
             if n in opens:      # open-ended: made from whatever is left, so there is nothing to plan or shop for
                 out.append({"rid": rid, "qty": 0, "per": 1, "unit": "", "name": self.label(rid), "recipe": self.label(rid), "open": True,
-                            "steps": [], "missing": [], "goals": {}, "better": [], "judged": False, "have": []}); continue
+                            "steps": [], "missing": [], "goals": {}, "better": [], "judged": False, "mixed": [], "made": [], "have": []}); continue
             self.goal = (self.out_name(rid), goals[n] if goals else {})
             steps, missing, avail = self.plan(have, self.pending_of(J, ready=True), rid, qty, avail)
             out.append({"rid": rid, "qty": qty, "per": self.REC[rid]["outputs_per_run"][0]["per_run"], "unit": "kg" if self.by_kg(rid) else "", "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
@@ -938,6 +951,7 @@ class Engine:
                                    "facs": list(self.REC[r]["facs"])} for d, r, n in self.merge_steps(steps)],
                         "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],
                         "goals": dict(self.goal[1]), "better": self.better_view(), "judged": bool(self.want_type),
+                        "mixed": self.mixed, "made": sorted(n for n in self.plan_used if any(self.REC[r]["kind"] != "refine" for r, _ in self.MAKES.get(n, []))),
                         "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
@@ -1038,6 +1052,7 @@ class Engine:
 
     # ---------- building ----------
     MAX_PREVIEWS = 10      # per input: each is one light read, only when a job starts
+    MAX_PICKY = 24      # with stats picked: more stacks are worth the wait
 
     def preview_stats(self, mod, rid, runs, ids):
         """{(output, stat): (amount, better)} for these stacks, or None if they don't cover the job."""
@@ -1200,22 +1215,31 @@ class Engine:
             name = re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"])
             def look(grp, n):      # the stats these stacks give, for n runs
                 self.check()
-                key = (rid, inp["name"], grp[0]["item_id"], tuple(pick + rest), *auto) if len(grp) == 1 else None
+                key = (rid, inp["name"], tuple(x["item_id"] for x in grp), tuple(pick + rest), *auto) if len(grp) == 1 or n == 1 else None
                 if key in self._seen: return self._seen[key]      # checked before: no new preview
                 st = self.preview_stats(mod, rid, n, pick + [str(x["item_id"]) for x in grp] + rest)
                 if key and st is not None: self._seen[key] = st
                 return st
-            # every stack that covers one run is judged on its own, then the job is filled from the best one down
+            # every stack that covers one run is judged on its own (smaller ones of a type together, as many as make a run),
+            # then the job is filled from the best down
+            units, small = [], {}
+            for s in stacks:
+                if s["quantity"] >= inp["per_run"] - 1e-9: units.append([s]); continue
+                g = small.setdefault(s.get("type_name"), []); g.append(s)
+                if sum(x["quantity"] for x in g) >= inp["per_run"] - 1e-9 or len(g) >= STACK_CAP: units.append(small.pop(s.get("type_name")))
+            units = [g for g in units if sum(x["quantity"] for x in g) >= inp["per_run"] - 1e-9]
+            most = self.MAX_PICKY if self.goal[1] else self.MAX_PREVIEWS
+            if len(units) > most: self.say(f"   {name}: comparing {most} of {len(units)} stacks, the biggest first")
             solo = []
-            for s in [s for s in stacks if s["quantity"] >= inp["per_run"] - 1e-9][:self.MAX_PREVIEWS]:
-                st = look([s], 1)
-                if st is not None: solo.append((s, st))
+            for g in units[:most]:
+                st = look(g, 1)
+                if st is not None: solo.append((g, st))
             sets, tried = [], len(solo)
             if solo:
-                cs = [([s], [str(s["item_id"])], st) for s, st in solo]
-                if all(c[2] == cs[0][2] for c in cs): order = [s for s, _ in solo]
+                cs = [(g, [str(x["item_id"]) for x in g], st) for g, st in solo]
+                if all(c[2] == cs[0][2] for c in cs): order = [s for g, _ in solo for s in g]
                 else:
-                    _, score = self.rank(cs, self.judge(rid, cs)); order = [c[0][0] for c in sorted(cs, key=lambda c: -score(c[2]))]
+                    _, score = self.rank(cs, self.judge(rid, cs)); order = [s for c in sorted(cs, key=lambda c: -score(c[2])) for s in c[0]]
                 for T in list(dict.fromkeys(s.get("type_name") for s in order))[:3]:      # one type per input
                     grp, have = [], 0
                     for f in [s for s in order if s.get("type_name") == T] + [s for s in stacks if s.get("type_name") == T and s not in order]:

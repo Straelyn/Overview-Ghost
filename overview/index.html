@@ -211,6 +211,7 @@
   .seg{border-color:var(--line2)} .seg button{background:var(--panel);color:var(--silver);border-right-color:#5ad8d333;font-size:11px;padding:3px 7px}
   .seg button:hover{color:var(--hi)}
   .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 8px #5ad8d333,inset 0 -2px 0 var(--cyan)}
+  #torchb.live{border-color:var(--accent);color:var(--amber-pale);background:#5a3a10}
   .btn.stopb.live{border-color:var(--accent);color:var(--amber-pale);background:#3a2a14}
   .btn.fireb.live{border-color:var(--accent);color:var(--amber-pale);background:#4a3519}
   .gtb{font-weight:700;padding:4px 12px;letter-spacing:.1em}
@@ -392,7 +393,7 @@
       <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
       <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
       <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
-      <button class="btn warn" data-a="torches" id="torchb" title="Move three Cast Torches to the spots where a cast burns the least fuel with the whole ship inside. The first press shows the plan, the second one moves them (about a minute). Finish any fitting you have open first. Stop ends it between two Torches.">Set torches</button>
+      <button class="btn warn" data-a="torches" id="torchb" title="Move three Cast Torches to the spots where a cast burns the least fuel with the whole ship inside. The first press works out the plan (about 12 seconds) and changes nothing. Then press the lit Move torches or Fit torches within 2 minutes to do it (about a minute). Finish any fitting you have open first. Stop ends it between two Torches.">Set torches</button>
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
@@ -675,7 +676,8 @@ function render(){
   if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
   $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
   if (torchAsk && (torchAsk.client!==(data && data.client) || Date.now()>torchAsk.until || jobOn)) torchAsk = null;
-  $('torchb').textContent = torchBusy ? 'Working…' : torchAsk ? 'Move torches' : 'Set torches';
+  $('torchb').textContent = torchBusy ? 'Working…' : torchAsk ? (torchAsk.fit ? 'Fit torches' : 'Move torches') : 'Set torches';
+  $('torchb').classList.toggle('live', !!torchAsk);
   document.querySelectorAll('.foot .btn').forEach(bt=>{
     const a = bt.dataset.a;
     bt.dataset.t ??= bt.title;      // the tooltip written in the page
@@ -753,8 +755,8 @@ async function setTorches(){
   const p = r.plan;
   if (!p.ok) msg("can't set the torches: "+p.why, 'bad');
   else if (p.best) msg(`your torches are fine where they are: about ${nf0.format(p.now_kg)} kg to open a cast`, 'good');
-  else { torchAsk = {client:c, until:Date.now()+20000};
-    msg(`${p.where}: ${nf0.format(p.fuel_kg)} kg to open a cast${p.now_kg ? p.now_ok ? `, now ${nf0.format(p.now_kg)} kg` : ", can't cast now" : ''}${p.stow ? ` · ${p.stow} spare to your hold` : ''}: press again to move them`, 'good'); }
+  else { torchAsk = {client:c, until:Date.now()+120000, fit:!p.off};
+    msg(`${p.where}: ${nf0.format(p.fuel_kg)} kg to open a cast${p.now_kg ? p.now_ok ? `, now ${nf0.format(p.now_kg)} kg` : ", can't cast now" : ''}${p.stow ? ` · ${p.stow} spare to your hold` : ''}: NOT ${p.off ? 'moved' : 'fitted'} yet, press ${p.off ? 'Move' : 'Fit'} torches`, 'good'); }
   $('msg').title = $('msg').textContent; render();
 }
 

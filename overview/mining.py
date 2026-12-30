@@ -38,6 +38,7 @@ SITES = 6                  # new sites without a rock before giving up
 MAP_HOLD_S = 4.0           # the analyzer needs 3 s on a spot to lock on
 MAP_MORE_S = 2.0           # and gets more while it is still finding new rock there
 DRY_M3 = 20                # cutting for one ore: at least this much rock without any before giving up
+STUCK_S = 75               # no pile aboard for this long, with orders out: it isn't working
 POOR = 0.05                # Craft: a rock with less than this of the wanted ore is left once half of it, or all of the side we see, is analyzed
 MAP_MOST = 150             # patches on one rock
 WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated", "MiningLaserTooWeak": "lens too weak for this rock"}
@@ -78,6 +79,7 @@ class Miner:
         self.takes = {}                                   # pile -> takes that didn't bring it aboard
         self.cutting = False                              # has it cut anything yet: before that, NPCs near you are your business
         self.eye, self.rocks_asked = None, bool(plan.get("ball") or plan.get("mem"))      # rocks_asked: you picked this rock yourself
+        self.came = 0.0                                   # when a pile we asked for last came aboard
         self.healed, self.group, self.kin = 0, [], set()  # group: where the asteroid being mined has its pieces; kin: their balls
         self.shade, self.travelled, self.been, self.dry_sites = False, False, set(), 0
         self.hull0, self.sent, self.rocks, self.used = None, {}, 0, 0.0
@@ -543,32 +545,48 @@ class Miner:
 
     # ---------- the rock's shape ----------
     def look(self, ball, d, now, missed=False):
-        """The pieces facing us, read again when it's time. None when the game gives no shape: then the aim is a guess.
-        Reading everything around stalls the game for seconds at a site with much scenery, reading one object takes 0.1 s: so
-        all of it once, then only the rock's own objects. A piece gets a new id when a beam has cut it."""
+        """The pieces facing us, read again bit by bit. None when the game gives no shape: then the aim is a guess.
+        Reading everything around stalls the game for seconds at a site with much scenery, reading one object takes 0.1 s, and the
+        game allows one read per 2 s: so all of it once, then one of the rock's own objects at a time, each every SHAPE_S.
+        A piece gets a new id when a beam has cut it."""
         s = self.shape
-        if now - s["t"] < (MISS_LOOK_S if missed else SHAPE_S):
+        objs = s.setdefault("objs", {})                   # id -> (its points from the rock's middle, when they were read)
+        if s.get("ball") != ball:
+            s.update(ball=ball, t=-1e9, front=None); objs.clear()
+        if now - s["t"] < max(2.5, (MISS_LOOK_S if missed else SHAPE_S) / max(1, len(objs))):
             return s["front"]
         cd = d.get("centre_distance") or d["distance"]
-        centre, rows, lost = [c * cd for c in d["direction"]], [], not s.get("ids")
-        for b in s.get("ids") or []:
-            r = self.x.call("get_collision_shapes", ball_id=b, reach=20000, max_triangles=100)
-            got = r.get("objects") or []
-            rows += got
-            lost |= not got
-            self.x.sleep(0.6)
-        q = {"objects": rows}
-        if lost and now - s.get("full", -1e9) >= SHAPE_S:
-            q = self.x.call("get_collision_shapes", reach=min(20000, d["distance"] + 1500), max_triangles=100)      # blocks always come; the scenery's triangles aren't needed
+        centre = [c * cd for c in d["direction"]]
+        rel = lambda ps: [[p[i] - centre[i] for i in range(3)] for p in ps]
+        full, reply = False, {}
+        if objs and not s.get("lost"):
+            b = min(objs, key=lambda k: objs[k][1])
+            reply = self.x.call("get_collision_shapes", ball_id=b, reach=20000, max_triangles=100)
+            if reply.get("code") == "too_soon":
+                return s["front"]                         # next round: what we know still stands
+            mine = rs.rock_objects(reply, centre)
+            if mine:
+                objs[b] = (rel([p for ps in mine.values() for p in ps]), now)
+            else:                                         # cut: it goes by a new id now
+                objs.pop(b); s["lost"] = True
+        if (not objs or s.get("lost")) and now - s.get("full", -1e9) >= SHAPE_S:
+            if reply:
+                self.x.sleep(2.2)
+            full, reply = True, self.x.call("get_collision_shapes", reach=min(20000, d["distance"] + 1500), max_triangles=100)      # blocks always come; the scenery's triangles aren't needed
+            if reply.get("code") == "too_soon":
+                return s["front"]
             s["full"] = now
-        mine = rs.rock_objects(q, centre)                 # every piece of the asteroid: a hit on any of them counts
-        pts = [[p[i] - centre[i] for i in range(3)] for ps in mine.values() for p in ps]
-        s.update(t=now, front=rs.front(pts, d["direction"]) if pts else None, ids=[str(q["objects"][n].get("ball_id")) for n in mine])
+            mine = rs.rock_objects(reply, centre)         # every piece of the asteroid: a hit on any of them counts
+            if mine:
+                objs.clear(); s["lost"] = False
+                objs.update((str(reply["objects"][n].get("ball_id")), (rel(ps), now)) for n, ps in mine.items())
+        pts = [p for ps, _ in objs.values() for p in ps]
+        s.update(t=now, front=rs.front(pts, d["direction"]) if pts else None)
         if self.rec:                                      # did it change as we cut? Kept short, to learn from
             log = self.rec.setdefault("shape", [])
-            row = {"s": round(now - self.rec["t"]), "pieces": len(pts), "front": len(s["front"] or []), "objects": len(mine), "full": s.get("full") == now}
+            row = {"s": round(now - self.rec["t"]), "pieces": len(pts), "front": len(s["front"] or []), "objects": len(objs), "full": full}
             if not pts:
-                row["reply"] = str(q)[:300]
+                row["reply"] = str(reply)[:300]
             if len(log) < 200:
                 log.append(row)
         return s["front"]
@@ -588,7 +606,37 @@ class Miner:
 
     def scan_start(self):
         an = self.x.analyzers()
-        self.eye = {"m": an[0], "todo": [], "of": None, "seen": [], "side": False, "had": None, "at": None, "n": 0, "share": 0.0, "mix": {}, "fails": 0} if an else None
+        self.eye = {"m": an[0], "todo": [], "of": None, "seen": [], "side": False, "had": None, "at": None, "n": 0, "share": 0.0, "mix": {}, "fails": 0,
+                    "parts": {}, "last": None} if an else None
+
+    def analysis(self, ball):
+        """What is analyzed on every piece of this asteroid together: ({ore: blocks}, {share, mix} or {code}).
+        The game keeps it per piece, and the beam scans whichever piece it meets. One piece is asked first, the others only when that one shows nothing new."""
+        e, keep = self.eye, self.eye["parts"]
+        kin = [ball] + sorted(self.kin - {ball})
+        first = e["last"] if e["last"] in kin else ball
+        for b in [first] + [k for k in kin if k != first]:
+            got, a = self.counts(b)
+            if a.get("code"):
+                if b == ball and not keep:
+                    return {}, a
+                continue
+            new = sum(got.values()) > sum(keep.get(b, ({}, 0, 0))[0].values())
+            if new or b not in keep:
+                share = a.get("analyzed_share") or 0
+                keep[b] = (got, a.get("analyzed") or sum(got.values()), a.get("solid") or (sum(got.values()) / share if share else 0))
+            if new:
+                e["last"] = b
+                self.x.memory.scanned(b, a)
+                break
+        have = {}
+        for got, _, _ in keep.values():
+            for o, k in got.items():
+                have[o] = have.get(o, 0) + k
+        sizes = [z for _, _, z in keep.values() if z]     # a piece nobody scanned yet doesn't say how big it is: taken as average
+        whole = sum(sizes) / len(sizes) * len(kin) if sizes else 0
+        return have, {"share": min(1.0, sum(n for _, n, _ in keep.values()) / whole) if whole else 0.0,
+                      "mix": {o: k / sum(have.values()) for o, k in have.items()} if have else {}}
 
     def scan_step(self, ball, d, front, low):
         """One step of the sweep: note what the last aim added, then aim at the next patch. Returns why this rock isn't worth it, or ""."""
@@ -600,22 +648,16 @@ class Miner:
             if m in self.x.held:
                 self.let_go(m)
             return ""
-        had, a = self.counts(ball)
+        had, a = self.analysis(ball)
         if a.get("code"):
             e["fails"] += 1
         else:
-            e["share"] = a.get("analyzed_share") or 0
-            total = sum(x.get("share") or 0 for x in a.get("materials") or []) or 1
-            e["mix"] = {}
-            for x in a.get("materials") or []:
-                n = str(x.get("type_name") or x.get("material") or "?")
-                e["mix"][n] = e["mix"].get(n, 0) + (x.get("share") or 0) / total
+            e["share"], e["mix"] = a["share"], a["mix"]
             if e["at"] and e["had"] is not None:
                 got = {o: k - e["had"].get(o, 0) for o, k in had.items() if k > e["had"].get(o, 0)}
                 if got:
                     self.x.memory.set_map(ball, (self.x.memory.map_of(ball) or []) + [{"at": [round(c, 1) for c in e["at"]], "got": got}])
             e["had"] = had
-            self.x.memory.scanned(ball, a)
             if self.rec:
                 self.rec["scan"], self.rec["analyzed"] = {k: round(v, 4) for k, v in e["mix"].items()}, round(e["share"], 3)
         if e["share"] >= 0.995 or e["fails"] > 3 or e["n"] > MAP_MOST:
@@ -672,14 +714,16 @@ class Miner:
         return bool(spare) and not self.x.call("load_charge", module_id=m, type_id=spare["type_id"]).get("code")
 
     def take_ore(self, now):
-        """Take the piles in reach, three per round at most, each one tried again only after a while."""
+        """Take the piles in reach. The ship reels them in one at a time, 5 to 8 s each (measured), and drops orders beyond two."""
         n, piles = 0, {str(o["ball_id"]): o for o in self.x.piles(2200)}
         self.around |= {o["type_name"] for o in piles.values() if o.get("type_name")}
+        if any(b not in piles for b in self.takes) or not self.takes:
+            self.came = now                               # one of those we asked for is in
         self.takes = {b: k for b, k in self.takes.items() if b in piles}
-        if sum(k >= 2 for k in self.takes.values()) >= 4:
+        if now - self.came > STUCK_S and sum(self.takes.values()) >= 6:
             raise Stop("the ore isn't coming aboard (no container with room for it?)")
-        for b in piles:
-            if now - self.sent.get(b, 0) < 20:
+        for b in sorted(piles, key=lambda b: (self.takes.get(b, 0), piles[b].get("distance") or 0)):
+            if now - self.sent.get(b, -1e9) < 20:
                 continue
             r = self.x.call("take", ball_id=b)
             self.sent[b] = now; self.takes[b] = self.takes.get(b, 0) + 1
@@ -687,7 +731,7 @@ class Miner:
             if r.get("code") and any(w in low for w in ("full", "notenoughcargo", "not enough cargo", "not enough space", "no room", "capacity", "overload")):
                 raise Stop("hold full", good=True)
             n += 1
-            if n == 3:
+            if n == 2:
                 break
             self.x.sleep(0.6)
 
