@@ -406,7 +406,7 @@ function shopHTML(){
     ${lootHTML(o.loot)}</td></tr>` + o.alts.map(a => `<tr class="opt"><td class="r">or ${fmt(a.units)}</td><td class="ore">${esc(a.ore)}</td><td class="r">${a.m3 ? fmt(a.m3) : '–'}</td>
     <td>${esc(a.rocks)}${a.note ? `<div class="alts">${esc(a.note)}</div>` : ''}</td><td class="covers">${a.material ? `as ${esc(a.material)} <span class="acc">${tons(a.short)}</span> ${gainHTML(a)}` : a.only && a.only.length ? 'only ' + a.only.map(esc).join(', ') : 'same'}</td></tr>`).join('');
   for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
-  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + upgradesHTML();
+  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + (window.rocksHTML ? window.rocksHTML() : '') + upgradesHTML();
 }
 const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
 const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';

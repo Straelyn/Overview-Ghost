@@ -58,7 +58,11 @@ class Guard:
         self.looked = None        # the target the last look was at
         self.between = ("", "")   # what the last look found: ("" | "own" | "unknown" | "blind", name)
         self.me, self.tried = None, 0.0
+        self.detail = ""          # which question went wrong, and what the game said
         self.bad = GAME_DOWN      # why nothing may be fired at all, "" when all is known
+
+    def _failed(self, what, r):
+        self.detail = f"{what}: {r.get('message') or r.get('code') or 'no answer'}"
 
     def _rows(self):
         """Everything near that could belong to someone. A reply holds 100: ask again without the loose stuff."""
@@ -66,6 +70,7 @@ class Guard:
         for _ in range(5):
             r = self.call("list_nearby", distance=NEAR_M, skip_category_ids=[25], **({"skip_group_ids": sorted(skip)[:50]} if skip else {}))
             if "objects" not in r:
+                self._failed("objects around you", r)
                 return None
             rows.update((str(o["ball_id"]), o) for o in r["objects"])
             more = {o["group_id"] for o in r["objects"] if o.get("group_id") and not o.get("owner_id") and o.get("group_name") != "Modular"} - skip
@@ -91,6 +96,7 @@ class Guard:
         now, sh = time.time(), self.call("get_ship_state")
         self.me = sh.get("position")
         if not self.me:
+            self._failed("your ship", sh)
             self.bad, self.tried = GAME_DOWN, 0.0; return
         if self.t and now - self.t < LIST_S and not self.bad:
             return
@@ -101,6 +107,8 @@ class Guard:
             self.bad = "can't read your tribe's member list"; return
         rows, own, ships = self._rows(), self.call("list_nearby", distance=NEAR_M, mine=True), self.call("list_ships")
         if rows is None or "objects" not in own or "ships" not in ships:
+            if rows is not None:
+                self._failed(*(("your own things", own) if "objects" not in own else ("ships", ships)))
             return
         mine = {str(o["ball_id"]): o for o in own["objects"]}
         by = {str(s.get("ball_id")): s for s in ships["ships"]}
@@ -118,6 +126,7 @@ class Guard:
                 if "direction" not in d:
                     if d.get("code") == "unknown_object":
                         continue                         # it just left
+                    self._failed(f"where {o.get('name') or o.get('type_name') or 'something'} is", d)
                     return                               # known to be here, but not where: hold fire
                 cd = d.get("centre_distance") or d.get("distance") or 0
                 gap = d.get("distance") or 0

@@ -1,0 +1,1014 @@
+"""Mines rocks: fly close, cut with every Cutting Laser, take the ore, go on to the next one. No game window or page in here:
+server.py hands in how to call the game, fly and scoop. What works on a real rock was learned with mine.py (December 2026):
+a beam only bites when it is fired fresh and a little off the rock's middle, and ore has to be taken from within 2.5 km.
+"""
+import math, random, time
+import rockshape as rs
+import sunshade as ss
+from rockmem import family
+
+RANGE_M = 300000           # look this far for the next rock
+FAR_M = 1000000            # a remembered rock farther than this needs a cast first
+SIT_M = 1500               # sit this close: the ore must be within take's reach
+FIRE_M = 9000              # start cutting inside this, still closing in
+REACH_M = 12500            # what the guard assumes a beam can hit
+TOO_CLOSE_M = 800          # beams missed from 59 m: back off first
+RAT_M = 50000              # keep this far from NPC ships
+TICK_S = 6.0               # the game stutters when it is asked more often
+MISS_S = 5.0               # a beam that hasn't hit for this long gets a new spot
+TRIES = 8                  # this many new spots in a row without a hit: nothing left to reach
+HOT, COOL = 0.95, 0.60     # let go of a laser before it locks out, fire again when it has cooled this far
+CAP_LOW, CAP_OK = 0.30, 0.60
+FULL = 0.95                # of the hold
+FUEL_KEEP = 0.20           # don't leave for another rock with less than this in the tank
+HULL_HURT = 0.03           # stop when this much more of the hull is gone than at the start
+MISS_LOOK_S = 12.0         # sooner after a miss
+SHAPE_S = 30.0             # read what is left of the rock at most this often: it costs the game time
+HOT_K = 400                # where the sun heats a ship past this, Mine only works from shade
+SUN_K_S = 4.0              # an unshaded ship warms up about this fast near a star (measured 2026-12-29: 3-4 K a second)
+EARLY_K = 40               # leave this much before the pilot starts to suffer: the game can take seconds to answer
+COOL_K = 220               # cool down to this before going back in
+LAG_S = 0.8                # no hot site while the game answers slower than this
+SHELL_MAX = 70             # injury points of 100, so 30 health left: too hurt to go anywhere hot (the user's rule)
+HEALS = 5                  # Homeostatic Inoculations one job may use
+GROUP_M = 3000             # rocks this close together are one asteroid (the user's rule)
+DROP_M = 900               # land this far behind a rock's middle, in its shadow
+TURNS = 6                  # go back to one rock at most this often after cooling off
+SITES = 6                  # new sites without a rock before giving up
+MAP_HOLD_S = 4.0           # the analyzer needs 3 s on a spot to lock on
+MAP_MORE_S = 2.0           # and gets more while it is still finding new rock there
+DRY_M3 = 20                # cutting for one ore: at least this much rock without any before giving up
+POOR = 0.05                # Craft: a rock with less than this of the wanted ore is left once half of it, or all of the side we see, is analyzed
+MAP_MOST = 150             # patches on one rock
+WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated", "MiningLaserTooWeak": "lens too weak for this rock"}
+
+
+class Stop(Exception):
+    """Mining ends here; the text says why. good: it ended because the work is done."""
+    def __init__(self, why, good=False):
+        super().__init__(why)
+        self.good = good
+
+
+class Heat(Stop):
+    """Too hot here: out of the sun first, then go on."""
+
+
+def unit(v):
+    n = math.sqrt(sum(c * c for c in v)) or 1.0
+    return [c / n for c in v]
+
+
+def aim_spot(to_ship, r, t, rnd=random.uniform):
+    """A point on the side of the rock that faces us, in metres from its centre; farther out with every try."""
+    v = [rnd(-1, 1) for _ in range(3)]
+    k = sum(a * b for a, b in zip(v, to_ship))
+    side = unit([a - k * b for a, b in zip(v, to_ship)])
+    out = min(0.8, 0.3 + 0.08 * t)
+    return [r * (0.8 * to_ship[i] + out * side[i]) for i in range(3)]
+
+
+class Miner:
+    def __init__(self, x, plan):
+        """x: what the server provides (call, stopped, say, leap_point, scoop, piles, sleep, memory, guard, lasers, held, hostiles, log, analyzers, and for travel: sun, sun_k, sites, cast, escape).
+        plan: {ball | mem | nothing, ore: aim for this one where the rock is mapped, more: go on afterwards, like: only this rock family, wants: a function giving {family: {ores}} still needed, or None}."""
+        self.x, self.plan, self.skip = x, plan, set()
+        self.vol, self.rec, self.around = {}, None, set()  # rec: the log line of the rock being worked on; around: what lay around it
+        self.shape = {"t": -1e9, "front": None}            # the pieces of the rock a beam can reach from here
+        self.takes = {}                                   # pile -> takes that didn't bring it aboard
+        self.cutting = False                              # has it cut anything yet: before that, NPCs near you are your business
+        self.eye, self.rocks_asked = None, bool(plan.get("ball") or plan.get("mem"))      # rocks_asked: you picked this rock yourself
+        self.healed, self.group, self.kin = 0, [], set()  # group: where the asteroid being mined has its pieces; kin: their balls
+        self.shade, self.travelled, self.been, self.dry_sites = False, False, set(), 0
+        self.hull0, self.sent, self.rocks, self.used = None, {}, 0, 0.0
+        self.items, self.families, self.like = {}, None, plan.get("like")
+
+    # ---------- reads ----------
+    def danger(self):
+        v = self.x.call("get_vitals")
+        if "fuel" not in v:
+            raise Stop("can't read your ship: " + str(v.get("message") or v.get("code")))
+        hurt = (v.get("hull_damage") or 0) / (v.get("hull_hp") or 1)
+        if self.hull0 is None:
+            self.hull0 = hurt
+        if hurt > self.hull0 + HULL_HURT:
+            raise Stop("your hull is taking damage")
+        self.warm()
+        ships = self.attacked()
+        kos = self.x.hostiles()
+        if kos:
+            raise Stop("a known hostile is on grid: " + kos)
+        return v, ships
+
+    def attacked(self):
+        ships = self.x.call("list_ships")
+        if "ships" not in ships:
+            raise Stop("can't see the ships around you: " + str(ships.get("message") or ships.get("code")))
+        for s in ships["ships"]:
+            who, km = s.get("pilot_name") or s.get("type_name") or "something", (s.get("distance") or 0) / 1000
+            if s.get("attacking_me"):
+                raise Stop(f"{who} is attacking you, {km:,.0f} km")
+            if s.get("targeting_me") and s.get("iff") != "friendly":
+                raise Stop(f"{who} is locking you, {km:,.0f} km")
+            if s.get("npc") and s.get("distance") is not None and s["distance"] < RAT_M:
+                raise Stop(f"{who} (NPC) is only {km:,.0f} km away")
+        return ships["ships"]
+
+    # ---------- heat ----------
+    def warm(self):
+        """(ship, outside) in kelvin. Raises Heat once the pilot starts to take harm: from there it is about 100 s to an injury."""
+        t = self.x.call("get_temperature")
+        k, out = t.get("internal") or 0, t.get("external") or 0
+        if out > HOT_K and k >= (t.get("overheat_at") or 500) - EARLY_K:
+            raise Heat(f"the ship is at {k:,.0f} K in the sun")
+        return k, out
+
+    def cool(self):
+        """Out to somewhere cold and wait there."""
+        self.x.say("mining: too hot, casting out to cool off")
+        self.travelled = True
+        why = self.x.escape()
+        self.halted()
+        if why:
+            raise Stop("COULDN'T CAST OUT OF THE HEAT, take over: " + why)
+        for _ in range(100):
+            t = self.x.call("get_temperature")
+            if (t.get("external") or 0) > HOT_K:
+                raise Stop("still in the sun after casting out: take over")
+            if (t.get("internal") or 0) <= COOL_K:
+                return
+            self.x.say(f"mining: cooling off, {t.get('internal') or 0:,.0f} K")
+            self.x.sleep(5); self.halted()
+        raise Stop("the ship doesn't cool down")
+
+    def drop_in(self, rock):
+        """Cast straight into the shadow behind a rock near the star. Returns "" or why not."""
+        if self.hurt():
+            raise Stop("your pilot is too badly hurt for the heat there")
+        lag = self.x.lag()
+        if lag > LAG_S:
+            raise Stop(f"the game takes {lag:.1f} s to answer, too slow for a hot site: bring its window to the front and try again")
+        me = self.x.call("get_ship_state").get("position")
+        sun = self.x.sun()
+        if not me or not sun:
+            raise Stop("the game doesn't say where the ship or the sun is")
+        away = unit([rock["pos"][i] - sun[i] for i in range(3)])
+        p = [rock["pos"][i] + DROP_M * away[i] for i in range(3)]
+        if (self.x.call("get_temperature").get("internal") or 0) > COOL_K + 30 or math.dist(me, p) < FAR_M:
+            self.cool()
+        self.x.say(f"mining: casting into the shade of {rock['name']}")
+        self.travelled = True
+        why = self.x.cast(p, rock["name"])
+        self.halted()
+        if why:
+            return why
+        self.x.sleep(2)
+        if self.warm()[1] > HOT_K:                        # a small rock, or it has gone: don't sit there
+            self.cool()
+            return "its shadow doesn't cover the ship"
+        self.shade = True
+        return ""
+
+    def shade_spot(self, centre=None, most=1e9, own=True):
+        """(way there from the ship, metres) to the nearest shade by the shapes around us, or None. centre: the rock, seen from the
+        ship; the spot must then have a free line to it and its ore in reach. own: the rock's own shadow counts too."""
+        me, sun = self.x.call("get_ship_state"), self.x.sun()
+        if not me.get("position") or not sun:
+            return None
+        q = self.x.call("get_collision_shapes", reach=12000, max_triangles=15000)
+        skip = rs.rock_objects(q, centre) if centre and not own else ()
+        p = ss.Shadows(ss.hulls(q, skip), unit([sun[i] - me["position"][i] for i in range(3)])).best(me.get("radius") or 50, centre, 2300, most)
+        return p and (p, math.hypot(*p))
+
+    def fly_by(self, p, what):
+        """Fly to p (metres from the ship), stopping as soon as the ship is out of the sun. True when it ends in shade."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me:
+            return False
+        self.x.say(f"mining: {math.hypot(*p):,.0f} m to {what}")
+        t = [me[i] + p[i] for i in range(3)]
+        if self.x.call("fly_to", ball_id=0, x=t[0], y=t[1], z=t[2], distance=20, go_around=True).get("code"):
+            return False
+        while True:
+            self.x.sleep(2); self.halted()
+            g = self.x.call("get_flight_input")
+            if not g.get("code") and not (g.get("guided") or {}).get("flight"):
+                if str((g.get("guided") or {}).get("last_end") or "").startswith("pilot took"):
+                    raise Stop("you took the controls")
+                break
+            if self.hurt():
+                break
+        self.x.call("stop")
+        self.x.sleep(2)
+        return (self.x.call("get_temperature").get("external") or 0) <= HOT_K
+
+    def hurt(self):
+        """Down to 30 health and nothing aboard to heal with."""
+        if (self.x.call("get_shell_status").get("shell_points") or 0) < SHELL_MAX:
+            return False
+        if self.healed < HEALS and self.x.heal():
+            self.healed += 1
+            self.x.sleep(3)
+            return (self.x.call("get_shell_status").get("shell_points") or 0) >= SHELL_MAX
+        return True
+
+    def cover(self):
+        """Into the nearest shade here and cool down. Casts out only when there is none or the pilot can't take more."""
+        if (self.x.call("get_temperature").get("external") or 0) > HOT_K:
+            for _ in range(2):
+                spot = None if self.hurt() else self.shade_spot()
+                if not spot:
+                    break
+                if self.fly_by(spot[0], "the nearest shade"):
+                    break
+            if (self.x.call("get_temperature").get("external") or 0) > HOT_K:
+                return self.cool()
+        for _ in range(100):
+            t = self.x.call("get_temperature")
+            if (t.get("internal") or 0) <= COOL_K:
+                return
+            if (t.get("external") or 0) > HOT_K:
+                return self.cool()
+            self.x.say(f"mining: cooling off in the shade, {t.get('internal') or 0:,.0f} K")
+            self.x.sleep(5); self.halted()
+
+    def other_shade(self, ball, d):
+        """In the shade of the rock we are about to eat: move behind something else if that is close, with a free line to the rock."""
+        cd = d.get("centre_distance") or d["distance"]
+        k = self.warm()[0]
+        most = max(0.0, (460 - k) / SUN_K_S) * max(20, self.x.call("get_ship_state").get("max_speed") or 0) * 0.6      # what the ship can fly before it gets hot
+        spot = self.shade_spot([c * cd for c in d["direction"]], min(most, 6000), own=False)
+        if spot and spot[1] >= 50 and not self.fly_by(spot[0], "shade that stays"):
+            raise Heat("the new spot isn't shaded")
+
+    def go_in(self, rock):
+        """Into shade within reach of the rock: by flying when we are beside it already, else by casting. Returns "" or why not."""
+        me = self.x.call("get_ship_state").get("position")
+        if me and math.dist(me, rock["pos"]) < 15000:
+            if self.hurt():
+                raise Stop("your pilot is too badly hurt for the heat here")
+            here = (self.x.call("get_temperature").get("external") or 0) <= HOT_K and math.dist(me, rock["pos"]) < 2300
+            spot = None if here else self.shade_spot([rock["pos"][i] - me[i] for i in range(3)])
+            if here or spot and self.fly_by(spot[0], f"shade by {rock['name']}"):
+                self.shade = True
+                return ""
+        return self.drop_in(rock)
+
+    def read_hold(self):
+        """What is on board. While a rock is being worked on, the ore that came in is added to its log line."""
+        c = self.x.call("list_cargo")
+        boxes = c.get("containers")
+        if boxes is None:
+            return None
+        old, vol, self.items, self.vol = self.items, self.vol, {}, {}
+        for i in c.get("items") or []:
+            n = i["type_name"]
+            self.items[n] = self.items.get(n, 0) + i["quantity"]; self.vol[n] = self.vol.get(n, 0) + (i.get("volume") or 0)
+        for n in self.around if self.rec else ():           # only rises count: Craft may be using ore up meanwhile
+            more = self.items.get(n, 0) - old.get(n, 0)
+            if more > 0:
+                g = self.rec["ore"].setdefault(n, {"n": 0, "m3": 0})
+                g["n"] = round(g["n"] + more, 3); g["m3"] = round(g["m3"] + max(0, self.vol.get(n, 0) - vol.get(n, 0)), 3)
+        return boxes
+
+    def begin(self, name, ball):
+        """Start a log line. The hold was read just before, so what comes in from here on is this rock's."""
+        e = next((e for e in self.x.memory.of_system(self.x.call("get_ship_state").get("solar_system_id")) if str(self.x.memory.ball_of(e["id"])) == str(ball)), {})
+        self.around, self.shape = set(), {"t": -1e9, "front": None}
+        self.cutting = True
+        self.rec = {"t": time.time(), "rock": name, "id": e.get("id"), "sys": e.get("sys"), "sys_name": e.get("sys_name"), "scan": e.get("mix") or {},
+                    "lasers": 0, "secs": 0, "ore": {}, "beams": [], "end": ""}
+
+    def finish(self, end):
+        """Write the log line. beams: [new spots tried before this one, did it hit, aimed by the shape] for every shot."""
+        if not self.rec:
+            return
+        try:
+            self.x.sleep(2); self.read_hold()             # the last piles are still being reeled in
+            self.rec.update(secs=round(time.time() - self.rec["t"]), end=end)
+            self.x.log(self.rec)
+        finally:
+            self.rec = None
+
+    def hold(self):
+        """Read the hold; stops when it is full or the shopping list is covered."""
+        boxes = self.read_hold()
+        if boxes is None:
+            return
+        cap, self.used = sum(b.get("capacity") or 0 for b in boxes), sum(b.get("used") or 0 for b in boxes)
+        room = max((b["free"] if b.get("free") is not None else (b.get("capacity") or 0) - (b.get("used") or 0) for b in boxes), default=1)      # a pile goes into one container, whatever the others have left
+        if cap and (self.used >= FULL * cap or room < 1):
+            raise Stop(f"hold full ({self.used:,.0f} of {cap:,.0f} m³)", good=True)
+        if self.plan.get("wants"):
+            self.families = self.plan["wants"](self.items)
+            if not self.families:
+                raise Stop("you have the ore the shopping list asks for", good=True)
+
+    def at(self, ball):
+        d = self.x.call("get_direction", ball_id=ball)
+        return d if "direction" in d and d.get("distance") is not None else None
+
+    def spot(self, d):
+        me = self.x.call("get_ship_state").get("position")
+        cd = d.get("centre_distance") or d["distance"]
+        return [me[i] + d["direction"][i] * cd for i in range(3)] if me else None
+
+    # ---------- which rock ----------
+    def fits(self, name, mix):
+        f = family(name)
+        if self.like:
+            return f == self.like
+        if self.families is None:
+            return True
+        if mix:                                           # scanned: go by what is really in it
+            want = set().union(*self.families.values())
+            return sum(mix.get(o, 0) for o in want) >= 0.10
+        return f in self.families
+
+    def choose(self):
+        """The nearest rock that fits, or a remembered one: ({ball, name} or {mem, name, pos})."""
+        skip = set()
+        for _ in range(4):                                # a reply holds 100: ask again without the ore piles
+            r = self.x.call("list_nearby", distance=RANGE_M, category_ids=[25], **({"skip_group_ids": sorted(skip)[:50]} if skip else {}))
+            if "objects" not in r:
+                raise Stop("can't read what's around: " + str(r.get("message") or r.get("code")))
+            more = {o["group_id"] for o in r["objects"] if o.get("group_id") and o.get("group_name") != "Asteroid"} - skip
+            if not r.get("truncated") or not more:
+                break
+            skip |= more
+        me = self.x.call("get_ship_state")
+        seen = {str(self.x.memory.ball_of(e["id"])): e for e in self.x.memory.of_system(me.get("solar_system_id")) if e["live"]}
+        for o in sorted((o for o in r["objects"] if o.get("group_name") == "Asteroid"), key=lambda o: o.get("distance") or 0):
+            b, name = str(o["ball_id"]), o.get("name") or o.get("type_name")
+            if b not in self.skip and self.fits(name, (seen.get(b) or {}).get("mix")):
+                return {"ball": b, "name": name}
+        rows = [e for e in self.x.memory.of_system(me.get("solar_system_id")) if e["kind"] == "rock" and not e["live"] and e["id"] not in self.skip
+                and me.get("position") and math.dist(e["pos"], me["position"]) <= RANGE_M and self.fits(e["name"], e["mix"])]
+        if not rows and me.get("position"):               # nothing here: any other rock we know of in this system
+            rows = [e for e in self.x.memory.of_system(me.get("solar_system_id")) if e["kind"] == "rock" and e["id"] not in self.skip and self.fits(e["name"], e["mix"])]
+        if rows:
+            e = min(rows, key=lambda e: math.dist(e["pos"], me["position"]))
+            return {"mem": e["id"], "name": e["name"], "pos": e["pos"]}
+        return None
+
+    def gather(self, ball):
+        """Note where this piece is and which others lie beside it."""
+        d = self.at(ball)
+        p = d and self.spot(d)
+        if p:
+            self.group.append(p)
+        self.kin = {str(o["ball_id"]) for o in self.beside()}
+
+    def beside(self):
+        """Rocks within 3 km of a piece of the asteroid being mined."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me or not self.group:
+            return []
+        r = self.x.call("list_nearby", distance=max(math.dist(me, p) for p in self.group) + GROUP_M, category_ids=[25])
+        out = []
+        for o in sorted((o for o in r.get("objects") or [] if o.get("group_name") == "Asteroid"), key=lambda o: o.get("distance") or 0)[:30]:
+            d = self.at(o["ball_id"])
+            p = d and self.spot(d)
+            if p and min(math.dist(p, q) for q in self.group) <= GROUP_M:
+                out.append(o)
+        return out
+
+    def sibling(self):
+        o = next((o for o in self.beside() if str(o["ball_id"]) not in self.skip), None)
+        return {"ball": str(o["ball_id"]), "name": o.get("name") or o.get("type_name")} if o else {}
+
+    def next_site(self, v):
+        """No rock known: cast to the nearest site not seen yet where the sun is mild. False when there is none."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me or self.dry_sites >= SITES:
+            return False
+        rows = self.x.sites()
+        if not self.been:
+            self.been |= {s["id"] for s in rows if math.dist(s["pos"], me) < 1e7}
+        rows = [s for s in rows if s["id"] not in self.been and (self.x.sun_k(s["pos"]) or 1e9) <= HOT_K]
+        if not rows:
+            return False
+        s = min(rows, key=lambda s: math.dist(s["pos"], me))
+        self.fuel_ok(v)
+        self.been.add(s["id"]); self.dry_sites += 1; self.travelled = True
+        self.x.say(f"mining: nothing left here, casting to {s['name']}")
+        why = self.x.cast(s["pos"], s["name"], s["id"])
+        self.halted()
+        if why:
+            self.x.say(f"mining: can't cast to {s['name']}: {why}")
+        else:
+            self.x.sleep(12)                              # let the site load in
+        return True
+
+    # ---------- flying ----------
+    def halted(self):
+        if self.x.stopped():
+            raise Stop("")
+
+    def rats_near(self, pos, ships):
+        for s in ships:
+            if s.get("npc"):
+                d = self.at(s["ball_id"])
+                p = d and self.spot(d)
+                if p and math.dist(p, pos) < RAT_M:
+                    return s.get("type_name") or "an NPC ship"
+        return None
+
+    def fuel_ok(self, v):
+        if v.get("fuel_capacity") and v["fuel"] < FUEL_KEEP * v["fuel_capacity"]:
+            raise Stop(f"fuel is down to {v['fuel'] / v['fuel_capacity']:.0%}: not flying off to another rock")
+
+    def leap_near(self, pos, gap):
+        """Leap along the straight line to a spot, ending gap metres short of it."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me:
+            raise Stop("the game doesn't say where your ship is")
+        u, d = unit([pos[i] - me[i] for i in range(3)]), math.dist(me, pos)
+        if d - gap > 20000:
+            self.x.leap_point([me[i] + u[i] * (d - gap) for i in range(3)])
+        self.halted()
+
+    def find(self, rock, v, ships):
+        """A remembered rock: go there and see which ball it is now. Returns the ball id, or None when it isn't there."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me:
+            raise Stop("the game doesn't say where your ship is")
+        if math.dist(me, rock["pos"]) > FAR_M:
+            self.fuel_ok(v)
+            self.travelled = True
+            u = unit([me[i] - rock["pos"][i] for i in range(3)])
+            why = self.x.cast([rock["pos"][i] + u[i] * 5000 for i in range(3)], rock["name"])
+            self.halted()
+            if why:
+                self.x.say(f"mining: can't cast to {rock['name']}: {why}"); return None
+            self.x.sleep(5)
+            ships = self.danger()[1]
+            me = self.x.call("get_ship_state").get("position") or me
+        who = self.rats_near(rock["pos"], ships)
+        if who:
+            self.x.say(f"mining: skipping {rock['name']}, {who} is near it"); return None
+        if math.dist(me, rock["pos"]) > 20000:
+            self.fuel_ok(v)
+            self.x.say(f"mining: going back to {rock['name']}")
+            self.leap_near(rock["pos"], 6000)
+            me = self.x.call("get_ship_state").get("position") or me
+            if math.dist(me, rock["pos"]) > 20000:        # no Leap, or it ended early: fly the rest
+                u = unit([me[i] - rock["pos"][i] for i in range(3)])
+                p = [rock["pos"][i] + u[i] * 6000 for i in range(3)]
+                self.x.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=500, go_around=True)
+                while True:
+                    self.x.sleep(3); self.halted(); self.danger()
+                    fi = self.x.call("get_flight_input")
+                    if not fi.get("code") and not (fi.get("guided") or {}).get("flight"):
+                        if str((fi.get("guided") or {}).get("last_end") or "").startswith("pilot took"):
+                            raise Stop("you took the controls")
+                        break
+        return self.locate(rock)
+
+    def locate(self, rock):
+        me = rock["pos"]
+        for _ in range(8 if rock.get("mem") else 0):      # give the overview a moment to list it again
+            self.halted()
+            b = self.x.memory.ball_of(rock["mem"])
+            if b:
+                return b
+            self.x.sleep(2)
+        me = self.x.call("get_ship_state").get("position") or me
+        r = self.x.call("list_nearby", distance=20000 + math.dist(me, rock["pos"]), category_ids=[25])
+        for o in r.get("objects") or []:
+            if o.get("group_name") == "Asteroid" and (o.get("name") or o.get("type_name")) == rock["name"]:
+                d = self.at(o["ball_id"])
+                p = d and self.spot(d)
+                if p and math.dist(p, rock["pos"]) < 4000:
+                    return str(o["ball_id"])
+        return None
+
+    def approach(self, ball, name, v, ships):
+        """Get into laser range. False when the rock can't be reached."""
+        d = self.at(ball)
+        if not d:
+            return False
+        if self.shade:                                    # already placed, and out of the sun
+            return d["distance"] < FIRE_M
+        pos = self.spot(d)
+        if pos and self.rats_near(pos, ships):
+            self.x.say(f"mining: skipping {name}, NPC ships are near it"); return False
+        if d["distance"] > 20000:
+            self.fuel_ok(v)
+            self.x.say(f"mining: leaping to {name}, {d['distance'] / 1000:,.0f} km")
+            self.leap_near(pos, (d.get("centre_distance") or d["distance"]) - d["distance"] + 4000)
+            d = self.at(ball)
+            if not d:
+                return False
+        if d["distance"] < TOO_CLOSE_M:
+            me = self.x.call("get_ship_state").get("position")
+            if me:
+                self.x.say(f"mining: too close to {name}, backing off a little")
+                out = [me[i] - d["direction"][i] * SIT_M for i in range(3)]
+                self.x.call("fly_to", ball_id=0, x=out[0], y=out[1], z=out[2], distance=100, go_around=True)
+                for _ in range(20):
+                    self.x.sleep(2); self.halted()
+                    d = self.at(ball)
+                    if not d or d["distance"] > 0.8 * SIT_M:
+                        break
+                self.x.call("stop")
+            return bool(d)
+        if d["distance"] <= SIT_M + 500:
+            return True
+        r = self.x.call("fly_to", ball_id=ball, distance=SIT_M, go_around=True)
+        if r.get("code"):
+            self.x.say(f"mining: can't fly to {name}: {r.get('message') or r['code']}"); return False
+        n = 0
+        while True:
+            self.x.sleep(2); self.halted()
+            d = self.at(ball)
+            if not d:
+                return False
+            if d["distance"] < FIRE_M:
+                return True
+            n += 1
+            if n % 3 == 0:
+                self.danger()
+            self.flight_ended(d["distance"])
+            fi = self.x.call("get_flight_input")
+            if not fi.get("code") and not (fi.get("guided") or {}).get("flight"):
+                self.x.say(f"mining: couldn't reach {name}: {(fi.get('guided') or {}).get('last_end') or 'the flight ended'}"); return False
+            self.x.say(f"mining: {d['distance'] / 1000:,.1f} km to {name}")
+
+    def flight_ended(self, dist):
+        """You grabbed the controls: hand the ship over."""
+        g = self.x.call("get_flight_input").get("guided") or {}
+        if str(g.get("last_end") or "").startswith("pilot took") and not g.get("flight") and dist > SIT_M + 500:
+            raise Stop("you took the controls")
+
+    # ---------- the rock's shape ----------
+    def look(self, ball, d, now, missed=False):
+        """The pieces facing us, read again when it's time. None when the game gives no shape: then the aim is a guess.
+        Reading everything around stalls the game for seconds at a site with much scenery, reading one object takes 0.1 s: so
+        all of it once, then only the rock's own objects. A piece gets a new id when a beam has cut it."""
+        s = self.shape
+        if now - s["t"] < (MISS_LOOK_S if missed else SHAPE_S):
+            return s["front"]
+        cd = d.get("centre_distance") or d["distance"]
+        centre, rows, lost = [c * cd for c in d["direction"]], [], not s.get("ids")
+        for b in s.get("ids") or []:
+            r = self.x.call("get_collision_shapes", ball_id=b, reach=20000, max_triangles=100)
+            got = r.get("objects") or []
+            rows += got
+            lost |= not got
+            self.x.sleep(0.6)
+        q = {"objects": rows}
+        if lost and now - s.get("full", -1e9) >= SHAPE_S:
+            q = self.x.call("get_collision_shapes", reach=min(20000, d["distance"] + 1500), max_triangles=100)      # blocks always come; the scenery's triangles aren't needed
+            s["full"] = now
+        mine = rs.rock_objects(q, centre)                 # every piece of the asteroid: a hit on any of them counts
+        pts = [[p[i] - centre[i] for i in range(3)] for ps in mine.values() for p in ps]
+        s.update(t=now, front=rs.front(pts, d["direction"]) if pts else None, ids=[str(q["objects"][n].get("ball_id")) for n in mine])
+        if self.rec:                                      # did it change as we cut? Kept short, to learn from
+            log = self.rec.setdefault("shape", [])
+            row = {"s": round(now - self.rec["t"]), "pieces": len(pts), "front": len(s["front"] or []), "objects": len(mine), "full": s.get("full") == now}
+            if not pts:
+                row["reply"] = str(q)[:300]
+            if len(log) < 200:
+                log.append(row)
+        return s["front"]
+
+    def ores(self):
+        """The ores to aim for, or None for whatever comes."""
+        if self.plan.get("ore"):
+            return {self.plan["ore"]}
+        return set().union(*self.families.values()) if self.families else None
+
+    # ---------- the analyzer, while the lasers cut ----------
+    def holding(self, risk):
+        g = self.x.guard
+        if risk != getattr(g, "bad", ""):
+            return f" · HOLDING FIRE: {risk} is in the line of fire"
+        return f" · HOLDING FIRE: {risk}" + (f" ({g.detail})" if getattr(g, "detail", "") else "") + ". It tries again by itself"
+
+    def scan_start(self):
+        an = self.x.analyzers()
+        self.eye = {"m": an[0], "todo": [], "of": None, "seen": [], "side": False, "had": None, "at": None, "n": 0, "share": 0.0, "mix": {}, "fails": 0} if an else None
+
+    def scan_step(self, ball, d, front, low):
+        """One step of the sweep: note what the last aim added, then aim at the next patch. Returns why this rock isn't worth it, or ""."""
+        e = self.eye
+        if not e:
+            return ""
+        m, u = e["m"], d["direction"]
+        if low:                                           # the lasers need the capacitor more
+            if m in self.x.held:
+                self.let_go(m)
+            return ""
+        had, a = self.counts(ball)
+        if a.get("code"):
+            e["fails"] += 1
+        else:
+            e["share"] = a.get("analyzed_share") or 0
+            total = sum(x.get("share") or 0 for x in a.get("materials") or []) or 1
+            e["mix"] = {}
+            for x in a.get("materials") or []:
+                n = str(x.get("type_name") or x.get("material") or "?")
+                e["mix"][n] = e["mix"].get(n, 0) + (x.get("share") or 0) / total
+            if e["at"] and e["had"] is not None:
+                got = {o: k - e["had"].get(o, 0) for o, k in had.items() if k > e["had"].get(o, 0)}
+                if got:
+                    self.x.memory.set_map(ball, (self.x.memory.map_of(ball) or []) + [{"at": [round(c, 1) for c in e["at"]], "got": got}])
+            e["had"] = had
+            self.x.memory.scanned(ball, a)
+            if self.rec:
+                self.rec["scan"], self.rec["analyzed"] = {k: round(v, 4) for k, v in e["mix"].items()}, round(e["share"], 3)
+        if e["share"] >= 0.995 or e["fails"] > 3 or e["n"] > MAP_MOST:
+            self.let_go(m) if m in self.x.held else None
+            self.eye = None
+            return self.poor(e)
+        if not e["todo"] and e["of"] != self.shape["t"]:  # only what isn't mapped yet: the side we see, later what the cutting laid bare
+            e["of"] = self.shape["t"]
+            cd = d.get("centre_distance") or d["distance"]
+            known = [s["at"] for s in self.x.memory.map_of(ball) or []] + e["seen"]
+            e["todo"] = [p for p in rs.patches(front or rs.disc(u, max(50.0, cd - d["distance"] - 50), rs.PATCH_M), u, MAP_MOST)
+                         if all(math.dist(p, q) > rs.PATCH_M * 0.75 for q in known)]
+        if not e["todo"]:
+            e["side"], e["at"] = True, None
+            if m in self.x.held:
+                self.let_go(m)
+            return self.poor(e)
+        p = e["todo"].pop(0)
+        q = {"code": "not_firing"}
+        if m in self.x.held:
+            q = self.x.call("aim_mining", module_id=m, x=p[0], y=p[1], z=p[2])
+        if q.get("code") == "not_firing":
+            self.x.held[m] = p
+            q = self.x.call("start_mining", module_id=m, ball_id=ball, x=p[0], y=p[1], z=p[2])
+        if q.get("code"):
+            self.x.held.pop(m, None)
+            e["fails"] += 1; p = None
+        else:
+            self.x.held[m] = p
+            e["seen"].append(p)
+        e["at"] = p; e["n"] += 1
+        return self.poor(e)
+
+    def poor(self, e):
+        """Craft wants something this rock hardly has."""
+        if not self.families or self.plan.get("ore") or self.rocks_asked or not e["mix"] or e["share"] < 0.5 and not e["side"]:
+            return ""
+        want = set().union(*self.families.values())
+        have = sum(e["mix"].get(o, 0) for o in want)
+        return "" if have >= POOR else f"only {have:.1%} of what you need: it is {', '.join(sorted(e['mix'], key=e['mix'].get, reverse=True)[:2])}"
+
+    # ---------- cutting ----------
+    def let_go(self, m):
+        if m in self.x.held:
+            self.x.call("stop_mining", module_id=m)
+            self.x.held.pop(m, None)
+
+    def lens(self, m):
+        """Load a spare lens. Racks feed their laser themselves, so an empty one gets a few seconds first."""
+        ch = self.x.call("list_charges", module_id=m)
+        if (ch.get("loaded") or {}).get("quantity"):
+            return True
+        spare = next((a for a in ch.get("available") or [] if a.get("quantity")), None)
+        return bool(spare) and not self.x.call("load_charge", module_id=m, type_id=spare["type_id"]).get("code")
+
+    def take_ore(self, now):
+        """Take the piles in reach, three per round at most, each one tried again only after a while."""
+        n, piles = 0, {str(o["ball_id"]): o for o in self.x.piles(2200)}
+        self.around |= {o["type_name"] for o in piles.values() if o.get("type_name")}
+        self.takes = {b: k for b, k in self.takes.items() if b in piles}
+        if sum(k >= 2 for k in self.takes.values()) >= 4:
+            raise Stop("the ore isn't coming aboard (no container with room for it?)")
+        for b in piles:
+            if now - self.sent.get(b, 0) < 20:
+                continue
+            r = self.x.call("take", ball_id=b)
+            self.sent[b] = now; self.takes[b] = self.takes.get(b, 0) + 1
+            low = f"{r.get('code') or ''} {r.get('message') or ''}".lower()
+            if r.get("code") and any(w in low for w in ("full", "notenoughcargo", "not enough cargo", "not enough space", "no room", "capacity", "overload")):
+                raise Stop("hold full", good=True)
+            n += 1
+            if n == 3:
+                break
+            self.x.sleep(0.6)
+
+    def cut(self, ball, name):
+        """Cut one rock until nothing is left to hit. Returns "" or why this rock is given up."""
+        st = {m: {"tries": 0, "miss": None, "rest": 0.0, "hot": False, "why": "", "lens": 0} for m in self.x.lasers()}
+        if not st:
+            raise Stop("no Cutting Laser is fitted and online")
+        beams = self.rec["beams"] if self.rec else []
+        if self.rec:
+            self.rec["lasers"] = len(st)
+        low, tick, hit_any = False, 0, False
+        rockmap, ores = self.x.memory.map_of(ball), self.ores()
+        got_at = None                                     # (wanted ore so far, everything so far) when the last of it came in
+        self.scan_start()
+        mapped = bool(rockmap)                            # known from before: then only the spots that hold what we want
+        missed, dry = [], 0                               # spots that didn't bite; rounds without a spot for the ore we want
+        try:
+            while True:
+                self.halted()
+                v, _ = self.danger()
+                now, d = time.time(), self.at(ball)
+                if not d:
+                    return ""                             # all of it is gone
+                if d["distance"] > REACH_M:
+                    self.flight_ended(d["distance"])
+                    raise Stop(f"your ship moved away from {name}")
+                self.x.guard.refresh()
+                cd, u = d.get("centre_distance") or d["distance"], d["direction"]
+                r = max(50.0, cd - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
+                cap = (v.get("capacitor") or 0) / (v.get("capacitor_capacity") or 1)
+                low = cap <= CAP_LOW or (low and cap < CAP_OK)
+                rockmap = self.x.memory.map_of(ball)      # it grows as the analyzer sweeps
+                risk, ores = "", self.ores()              # Craft's list gets shorter as the ore comes in
+                if (rockmap and ores) or tick % 6 == 0:
+                    self.look(ball, d, now)
+                rich = rs.best_share(rockmap, self.shape["front"], ores) if rockmap and ores and self.shape["front"] else 0
+                for m, s in st.items():
+                    self.halted()
+                    b = self.x.call("get_beam_state", module_id=m)
+                    heat = b.get("heat") or {}
+                    level = heat.get("level") or 0
+                    s["hot"] = bool(heat.get("overheated")) or level >= HOT or (s["hot"] and level > COOL)
+                    fails = [f for f in b.get("failures") or [] if f.get("module_id") in (m, None) and f.get("at", 0) > now - TICK_S - 1]
+                    if m in self.x.held:
+                        aim = self.x.held[m]
+                        risk = risk or self.x.guard.line(ball, unit([u[i] * cd + aim[i] for i in range(3)]), cd, REACH_M)
+                        if risk or low or s["hot"]:
+                            self.let_go(m); s.update(miss=None, rest=now + 1.5); continue
+                        if rockmap and ores and self.shape["front"] and s.get("by_shape"):
+                            left = rs.share(rockmap, rs.under(self.shape["front"], aim, u), ores) or 0
+                            if left < min(rs.RICH, rich / 2):            # cut through what we want: there are better spots than this
+                                self.let_go(m); s.update(miss=None, shot=None, rest=now + 1.5); continue
+                        if b.get("hitting") and str(b.get("hit_ball_id") or ball) in self.kin | {ball}:
+                            if s.get("shot") is not None:
+                                beams.append([s["shot"], True, s["by_shape"]]); s["shot"] = None
+                            s.update(miss=None, tries=0, why=""); hit_any = True; continue
+                        s["miss"] = s["miss"] or now
+                        if fails:
+                            s["why"] = WHY.get(fails[-1].get("reason"), str(fails[-1].get("reason")))
+                        if now - s["miss"] < MISS_S and not fails:
+                            continue
+                        if s.get("shot") is not None and not fails:
+                            beams.append([s["shot"], False, s["by_shape"]]); missed = (missed + [aim])[-12:]
+                        s["shot"] = None
+                        self.let_go(m)                    # sliding a held beam never bites: fire a fresh one next round
+                        s.update(miss=None, rest=now + 1.5, tries=s["tries"] + (0 if fails else 1))
+                        if any(f.get("reason") == "MiningLaserTooWeak" for f in fails):
+                            s["tries"] = TRIES + 1
+                        if any(f.get("reason") == "NoCharges" for f in fails):
+                            s["lens"] += 1
+                            if self.lens(m):
+                                s["lens"], s["rest"] = 0, now + 5
+                            elif s["lens"] > 3:
+                                s["tries"] = TRIES + 1; s["why"] = "out of lenses"
+                        continue
+                    if low or s["hot"] or now < s["rest"] or b.get("stopping") or s["tries"] > TRIES:
+                        continue
+                    front, aim = self.look(ball, d, now, bool(missed and s["tries"])), None
+                    if front:
+                        aim = rs.pick(front, [a for k, a in self.x.held.items() if k != m and k in st], missed, rockmap, ores, random)
+                        if not aim and self.eye and not mapped:          # still scanning: what we want may be where it hasn't looked yet
+                            aim = rs.pick(front, [a for k, a in self.x.held.items() if k != m and k in st], missed, rnd=random)
+                        if not aim and rockmap and ores:
+                            dry += 1; continue
+                    s["by_shape"] = bool(aim)
+                    aim = aim or aim_spot([-c for c in u], r, s["tries"])
+                    risk = risk or self.x.guard.line(ball, unit([u[i] * cd + aim[i] for i in range(3)]), cd, REACH_M)
+                    if risk:
+                        continue
+                    s["shot"] = s["tries"]
+                    self.x.held[m] = aim                  # noted before the order goes out, so Stop lets go of it too
+                    q = self.x.call("start_mining", module_id=m, ball_id=ball, x=aim[0], y=aim[1], z=aim[2])
+                    if q.get("code"):
+                        self.x.held.pop(m, None)
+                        if q["code"] == "stopped":
+                            raise Stop("")
+                        if q["code"] == "scope_denied":
+                            raise Stop("not allowed yet: press Pair with game")
+                        if q["code"] == "not_mineable":
+                            return "it can't be mined"
+                        s["shot"] = None; s["tries"] += 1; s["why"] = str(q.get("message") or q["code"]); s["rest"] = now + 1.5
+                lit = [k for k in self.x.held if k in st]
+                if dry > 2 * len(st) and not lit:
+                    if hit_any:
+                        return "no more " + self.plan["ore"] + " in reach from here" if self.plan.get("ore") else ""
+                    return "no " + " or ".join(sorted(ores)) + " in reach from this side"
+                if lit:
+                    dry = 0
+                if all(s["tries"] > TRIES for s in st.values()):
+                    why = "; ".join(sorted({s["why"] for s in st.values() if s["why"]}))
+                    if "out of lenses" in why:
+                        raise Stop("out of lenses")
+                    return "" if hit_any else why or "no beam would bite"
+                tick += 1
+                why = self.scan_step(ball, d, self.shape["front"], low)
+                if why:
+                    return why
+                self.take_ore(now)
+                if tick % 3 == 0:
+                    self.hold()
+                    if self.plan.get("ore") and rockmap and rich and self.rec:
+                        n, every = self.rec["ore"].get(self.plan["ore"], {}).get("n", 0), sum(g["m3"] for g in self.rec["ore"].values())
+                        if got_at is None or n > got_at[0]:
+                            got_at = (n, every)
+                        elif every - got_at[1] > max(DRY_M3, 4 / rich):    # four times what it should have taken to meet some
+                            return f"no more {self.plan['ore']} for the last {every - got_at[1]:,.0f} m³ of rock"
+                on = len(lit)
+                self.x.say(f"mining {name} · {on}/{len(st)} lasers · {self.used:,.0f} m³ in the hold" + (f" · {self.eye['share']:.0%} analyzed" if self.eye else "") + (
+                    self.holding(risk) if risk else " · capacitor low, resting" if low else f" · best spot {rich:.1%} {' or '.join(sorted(ores))}" if rich else
+                    " · cooling down" if not on and any(s["hot"] for s in st.values()) else ""))
+                self.x.sleep(TICK_S / 2)
+                self.attacked()                           # one light look in between: every second counts then
+                self.x.sleep(TICK_S / 2)
+        finally:
+            for m in list(self.x.held):
+                self.let_go(m)
+
+    # ---------- mapping ----------
+    def counts(self, ball):
+        r = self.x.call("get_rock_analysis", ball_id=ball)
+        got = {}
+        for m in r.get("materials") or []:
+            n = str(m.get("type_name") or m.get("material") or "?")
+            got[n] = got.get(n, 0) + (m.get("voxels") or 0)
+        return got, r
+
+    def run_map(self):
+        """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added. Returns (why it ended, good)."""
+        ball, name, out, share = self.plan["ball"], self.plan["name"], [], 0.0
+        try:
+            an = self.x.analyzers()
+            if not an:
+                raise Stop("no Material Analyzer is fitted and online")
+            m = an[0]
+            v, ships = self.danger()
+            at = self.at(ball)
+            at = at and self.spot(at)
+            if at and (self.x.sun_k(at) or 0) > HOT_K and self.warm()[1] > HOT_K:
+                why = self.go_in({"pos": at, "name": name})
+                ball = None if why else self.locate({"pos": at, "name": name})
+                if not ball:
+                    raise Stop(why or "it isn't there any more")
+            if not self.approach(ball, name, v, ships):
+                raise Stop("couldn't get to it")
+            while True:                                   # sit still: the aims are worked out for one spot
+                d = self.at(ball)
+                if not d:
+                    raise Stop("it isn't there any more")
+                if d["distance"] <= SIT_M + 600 and (self.x.call("get_ship_state").get("speed") or 0) < 5:
+                    break
+                self.flight_ended(d["distance"])
+                if not (self.x.call("get_flight_input").get("guided") or {}).get("flight") and d["distance"] > SIT_M + 600:
+                    break
+                self.x.sleep(2); self.halted()
+            u, cd = d["direction"], d.get("centre_distance") or d["distance"]
+            r = max(50.0, cd - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
+            spots = rs.patches(self.look(ball, d, time.time()) or rs.disc(u, r, rs.PATCH_M), u, MAP_MOST)
+            had, _ = self.counts(ball)
+            old = self.x.memory.map_of(ball) or []
+            for n, p in enumerate(spots):
+                self.halted()
+                if n % 2 == 0:
+                    self.danger()
+                self.x.say(f"mapping {name} · spot {n + 1} of {len(spots)} · {share:.0%} analyzed")
+                q = {"code": "not_firing"}
+                if m in self.x.held:
+                    self.x.held[m] = p
+                    q = self.x.call("aim_mining", module_id=m, x=p[0], y=p[1], z=p[2])
+                if q.get("code") == "not_firing":
+                    self.x.held[m] = p
+                    q = self.x.call("start_mining", module_id=m, ball_id=ball, x=p[0], y=p[1], z=p[2])
+                if q.get("code"):
+                    raise Stop("" if q["code"] == "stopped" else "the analyzer won't start: " + str(q.get("message") or q["code"]))
+                self.x.sleep(MAP_HOLD_S)
+                got = {}
+                for _ in range(4):
+                    now_has, a = self.counts(ball)
+                    if a.get("code"):
+                        raise Stop("can't read the analysis: " + str(a.get("message") or a["code"]))
+                    more = {o: k - had.get(o, 0) for o, k in now_has.items() if k > had.get(o, 0)}
+                    had, share = now_has, a.get("analyzed_share") or 0
+                    for o, k in more.items():
+                        got[o] = got.get(o, 0) + k
+                    if sum(more.values()) < 0.2 * max(5, sum(got.values())):
+                        break
+                    self.x.sleep(MAP_MORE_S); self.halted()
+                out.append({"at": [round(c, 1) for c in p], "got": got})
+                self.x.memory.scanned(ball, a)
+                if share >= 0.995:
+                    break
+            raise Stop(f"{name}: {len(out)} spots, {share:.0%} analyzed", good=True)
+        except Heat as e:
+            self.travelled = True
+            for k in list(self.x.held):
+                self.let_go(k)
+            return self.leave(str(e)), False
+        except Stop as e:
+            return str(e), e.good
+        finally:
+            for k in list(self.x.held):
+                self.let_go(k)
+            if any(q["got"] for q in out):                # half a map is still worth having
+                self.x.memory.set_map(ball, old + [q for q in out if q["got"]])
+
+    # ---------- the whole job ----------
+    def run(self):
+        """Returns (why it ended, good). An empty why means Stop was pressed."""
+        misses = turns = 0
+        try:
+            rock = {k: self.plan[k] for k in ("ball", "mem", "name", "pos") if self.plan.get(k)}
+            self.hold()
+            while True:
+                self.halted()
+                v, ships = self.danger()
+                rock = rock if rock.get("ball") or rock.get("mem") else self.choose()
+                if not rock and self.plan.get("more") and self.next_site(v):
+                    rock = {}
+                    continue
+                if not rock:
+                    raise Stop("no more rocks like that within reach" if self.rocks else f"no rock like that within {RANGE_M / 1000:,.0f} km", good=bool(self.rocks))
+                self.skip.add(rock.get("ball") or rock["mem"])
+                self.shade, name = False, rock.get("name") or "the rock"
+                if rock.get("ball") and not rock.get("pos"):
+                    d = self.at(rock["ball"])
+                    rock["pos"] = d and self.spot(d)
+                near_star = bool(rock.get("pos")) and (self.x.sun_k(rock["pos"]) or 0) > HOT_K
+                if near_star:
+                    self.fuel_ok(v)
+                ball = None if near_star else rock.get("ball") or self.find(rock, v, ships)
+                why = "it isn't there any more"
+                if near_star:
+                    why = self.go_in(rock) or why
+                    ball = self.locate(rock) if self.shade else None
+                    if ball:
+                        self.danger()
+                        self.other_shade(ball, self.at(ball) or {"direction": [0, 0, 0], "distance": 0})
+                if ball:
+                    self.skip.add(ball)
+                    self.gather(ball)
+                    self.x.say(f"mining: next is {name}")
+                    why = "couldn't get to it"
+                    if self.approach(ball, name, v, ships):
+                        self.begin(name, ball)
+                        end = ""
+                        try:
+                            why = self.cut(ball, name)
+                            self.halted()
+                            self.x.call("stop")
+                            self.around |= {o["type_name"] for o in self.x.piles(8000) if o.get("type_name")}
+                            left, stop = self.x.scoop(2400 if self.shade else 8000)      # stop: you took the controls, the hold is full...
+                            if stop:
+                                raise Stop(left, good="hold full" in left)
+                            self.hold()
+                            end = why or "done"
+                        except Heat as e:                 # the rock's shadow got too small: cool off and come back for the rest
+                            end, turns = str(e), turns + 1
+                            self.finish(end)
+                            self.cover()
+                            if turns <= TURNS:
+                                continue
+                            why = "too little shade left there"
+                        except Stop as e:
+                            end = str(e) or "you pressed Stop"
+                            raise
+                        finally:
+                            self.finish(end or "error")
+                if why:
+                    misses += 1
+                    self.x.say(f"mining: gave up on {name}: {why}")
+                else:
+                    self.rocks += 1; misses = self.dry_sites = 0
+                turns = 0
+                rock = self.sibling()
+                if rock and misses < 4:                   # the other pieces of the same asteroid come first
+                    self.x.say(f"mining: on to the next piece, {rock['name']}")
+                    continue
+                self.group = []
+                if not self.plan.get("more"):
+                    raise Stop(f"{name}: {why}" if why else f"{name} is mined out", good=not why)
+                if misses >= 4:
+                    raise Stop(f"{misses} rocks in a row didn't work out ({why})")
+                rock = {}
+        except Heat as e:
+            self.travelled = True                         # wherever you started it: don't stay in this sun
+            return self.leave(str(e)), False
+        except Stop as e:
+            return self.leave(str(e)), e.good
+
+    def leave(self, why):
+        """Never end a job parked in the sun, unless you took over."""
+        trouble = "attacking" in why or "locking" in why or "taking damage" in why or "NPC" in why and (self.travelled or self.cutting)
+        if self.x.stopped() or "you took" in why or "take over" in why or "moved away" in why or not (self.travelled or trouble):
+            return why
+        if not trouble and ((self.x.call("get_temperature").get("external") or 0) > HOT_K or self.shade):
+            try:
+                self.cover()
+                return why
+            except Stop as e:
+                return f"{why}. {e}"
+        if trouble:
+            bad = self.x.flee()
+            return why + (f". COULDN'T CAST OUT, take over: {bad}" if bad else ". Cast out of there")
+        return why

@@ -14,6 +14,11 @@ import torchfit
 import rocks as rk
 import damage as dm
 import guard as gd
+import rockmem as rm
+import mining as mn
+import minelog
+import rockshape as rs
+import sunshade as ss
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -24,7 +29,7 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Gh
 os.makedirs(DATA, exist_ok=True)
 # The name this app pairs under in the game (Settings > GHOST PROTOCOL lists it).
 PROGRAM = os.environ.get("GHOST_OVERVIEW_PROGRAM") or "ghost-overview"
-SCOPES = "observe,nav,combat,ship,ui,cargo"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines; Scoop
+SCOPES = "observe,nav,combat,ship,ui,cargo,industry"   # read the grid; fly (approach, orbit); lock; Leap module; Point at lines; Scoop; Mine
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # no console window flashing up for ghostprotocol.exe
 
 
@@ -398,8 +403,8 @@ main_gp = GP()
 action_gps = set()
 
 
-FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "scoop", "dock_at"}
-MOVES = {"fly_to", "approach", "activate_module", "set_throttle", "dock", "berth", "cast_plot", "cast_commit"}
+FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "scoop", "dock_at", "mine"}
+MOVES = {"fly_to", "approach", "activate_module", "set_throttle", "dock", "berth", "cast_plot", "cast_commit", "start_mining", "aim_mining"}
 
 
 class Urgent:
@@ -523,7 +528,7 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        alias = {"draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock"}       # page action named after the game command it needs
+        alias = {"start_mining": "mine", "draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock"}       # page action named after the game command it needs
         perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
                           if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
@@ -1096,6 +1101,70 @@ def note_signatures(pid, ship, ship_t, seen, whole, now):
         sig_memory.error = f"signature memory: {type(e).__name__}: {e}"
 
 
+# ---------- remembered rocks ----------
+rock_memory = rm.Memory(os.path.join(DATA, "rocks-seen.json"))     # every rock and rift listed, per system; stays on this PC
+ROCK_SCAN_S = 10          # look at one rock's analysis this often...
+ROCK_SCAN_M = 15000       # ...of those close enough to have been analyzed from here
+rock_scans = {"t": 0, "at": {}}       # when each rock's analysis was last looked at
+
+
+def note_rocks(pid, ship, seen, whole, now):
+    """Remember the rocks on the list and what your Material Analyzer found on them, and put that on their rows."""
+    try:
+        got = rock_memory.observe(ship, seen, now, whole, ship.get("solar_system_name"))
+        near = [o for o in seen if o.get("group_name") == "Asteroid" and not o.get("ghost") and (o.get("distance") or 1e9) <= ROCK_SCAN_M]
+        if near and now - rock_scans["t"] >= ROCK_SCAN_S:
+            at = rock_scans["at"] = {b: t for b, t in rock_scans["at"].items() if b in got}
+            b = str(min(near[:12], key=lambda o: at.get(str(o["ball_id"]), 0))["ball_id"])       # the one not looked at the longest
+            rock_scans["t"] = at[b] = now
+            r = gp.call("get_rock_analysis", ball_id=b)
+            me, d = gp.call("get_ship_state").get("position"), gp.call("get_direction", ball_id=b)
+            if client["pid"] == pid:
+                rock_memory.scanned(b, r)
+                if me and d.get("centre_distance") and "direction" in d and (ship.get("speed") or 0) < 100:
+                    rock_memory.placed(b, [me[i] + d["direction"][i] * d["centre_distance"] for i in range(3)])
+        for o in seen:
+            e = got.get(str(o.get("ball_id")))
+            if e:
+                o["rock"], o["mix"], o["holds"], o["mapped"] = e["id"], e["mix"], rm.holds(e["mix"]), len(e["map"])
+    except Exception as e:                # never worth losing the overview over
+        rock_memory.error = f"rock memory: {type(e).__name__}: {e}"
+
+
+def rmem_cmd(cmd, req):
+    if cmd == "rmem_list":
+        return {"entries": rock_memory.of_system(int(req.get("sys") or 0))}
+    if cmd == "rmem_clear":
+        n = rock_memory.clear(int(req.get("sys") or 0))
+        return {"note": f"forgot {n} rock{'' if n == 1 else 's'}"}
+    e = rock_memory.get(str(req.get("id") or ""))
+    if not e:
+        return {"code": "gone", "message": "that rock isn't remembered any more"}
+    if cmd == "rmem_forget":
+        rock_memory.forget(e["id"])
+        return {"note": "forgot " + e["name"]}
+    if cmd == "rmem_spot":
+        p = pl.make(e["name"], e["holds"], e["sys"], e["sys_name"], e["pos"])
+        return {"note": "saved to Places: " + p["name"]} if own_places.add([p]) else \
+            {"code": "not_saved", "message": f"not saved: already there, or the list is full ({pl.KEEP_MAX})"}
+    if (state.get("ship") or {}).get("solar_system_id") != e["sys"]:
+        return {"code": "other_system", "message": f"{e['name']} is in {e['sys_name'] or 'another system'}"}
+    if cmd == "rmem_point":
+        return point_at(None, e["pos"])
+    if cmd == "rmem_goto":
+        if job["running"]:
+            return {"code": "busy", "message": "already travelling: Stop first"}
+        me = (state.get("ship") or {}).get("position")
+        if not me:
+            return {"code": "no_position", "message": "no ship position"}
+        u = _norm([me[i] - e["pos"][i] for i in range(3)])        # end up beside the rock, not in it
+        job["running"] = True
+        threading.Thread(target=on_own_client(goto_place), daemon=True,
+                         args=({"name": e["name"], "sys": e["sys"], "sys_name": e["sys_name"], "pos": [e["pos"][i] + u[i] * 5000 for i in range(3)]},)).start()
+        return {"started": True}
+    return {"code": "not_allowed"}
+
+
 def sig_cmd(cmd, req):
     eid = str(req.get("id") or "")
     if cmd == "sig_list":
@@ -1154,6 +1223,7 @@ def poll():
             now = time.time()
             if "objects" in ov:
                 note_signatures(now_on, ship, ship_t, seen, not ov.get("truncated"), now)
+                note_rocks(now_on, ship, seen, not ov.get("truncated"), now)
                 if client["pid"] != now_on:
                     continue
             remember_and_match(objs, ship, sigs["list"], now, sig_known)
@@ -1180,7 +1250,7 @@ def poll():
             state.update(ok=err is None, t=now, ship=ship, targets=tg if "locked" in tg else None,
                          objects=objs, kos=kos, visit=[now_on, visit], total=ov.get("total"), coll_t=coll["t"], denied=perm["denied"], coll_reach=coll["reach"] or COLL_REACH, error=(ov.get("message") if err else None))
         else:
-            sig_memory.reset()
+            sig_memory.reset(); rock_memory.reset()
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
                          error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
@@ -1558,7 +1628,7 @@ def shade_spot(ship, ball, radius):
     return [c[i] + a[i] * (radius + SHADE_MARGIN) for i in range(3)]
 
 
-SHADE_APPROACH_M = 2500   # the Leap aims this far out from the hull on the shade side; the slow leg is short
+SHADE_APPROACH_M = 1200   # the Leap aims this far out from the hull on the shade side; the slow leg is short
 SHADE_CLEAR_M = 1500      # the Leap's straight line keeps at least this far off the hull
 
 
@@ -1636,6 +1706,17 @@ def leap_point(p):
             pass
 
 
+def near_shade(ship):
+    """A shaded spot behind any solid piece within 8 km, scenery included, or None."""
+    sun = sun_pos(ship.get("solar_system_id"))
+    if not sun:
+        return None
+    me = ship["position"]
+    q = gp.call("get_collision_shapes", reach=8000, max_triangles=15000)
+    p = ss.Shadows(ss.hulls(q), _norm([sun[i] - me[i] for i in range(3)])).best(ship.get("radius") or 50, most=8000)
+    return [me[i] + p[i] for i in range(3)] if p else None
+
+
 def find_shade(ball=None):
     job.update(running=True, stop=False)
     try:
@@ -1643,6 +1724,20 @@ def find_shade(ball=None):
         if "position" not in ship:
             return jlog("shade: no ship position")
         t0 = gp.call("get_temperature")
+        spot = None if ball else near_shade(ship)
+        if spot:
+            jlog(f"shade: flying {math.dist(ship['position'], spot) / 1000:.1f} km behind the nearest solid rock")
+            r = gp.call("fly_to", ball_id=0, x=spot[0], y=spot[1], z=spot[2], distance=30, go_around=True)
+            time.sleep(1)
+            while not r.get("code") and not job["stop"] and (gp.call("get_flight_input").get("guided") or {}).get("flight"):
+                time.sleep(2)
+            if job["stop"]:
+                return
+            gp.call("stop"); time.sleep(3)
+            e0, e1 = t0.get("external") or 0, gp.call("get_temperature").get("external") or 0
+            if e1 < max(100, e0 / 2):
+                return jlog(f"shade: outside {e0:.0f} K -> {e1:.0f} K (in shade)")
+            jlog("shade: still sunny there, trying a bigger one"); ship = gp.call("get_ship_state")
         if ball:
             rows = [o for o in state.get("objects") or [] if str(o.get("ball_id")) == str(ball) and shade_ok(o)]
             if not rows:
@@ -1674,10 +1769,13 @@ def find_shade(ball=None):
             c, a = shade_geom(ship, str(o["ball_id"]))
             ap, deg = shade_approach(ship["position"], c, a, o.get("radius") or SHADE_MIN_R)
             jlog(f"shade: Leaping to the shade side of {name} ({dd/1000:.0f} km" + (f", {deg} deg round it)" if deg else ")"))
-            leap_point(ap)
-            if job["stop"]:
-                return
-            ship = gp.call("get_ship_state")
+            for _ in range(2):                            # a Leap that ended early leaves a long crawl: once more
+                leap_point(ap)
+                if job["stop"]:
+                    return
+                ship = gp.call("get_ship_state")
+                if math.dist(ship["position"], ap) < 5000:
+                    break
             p = shade_spot(ship, str(o["ball_id"]), o.get("radius") or SHADE_MIN_R) or p
         jlog(f"shade: flying behind {name}. Don't press Leap now: it ends the flight")
         r = gp.call("fly_to", ball_id=0, x=p[0], y=p[1], z=p[2], distance=50, go_around=True)
@@ -1823,6 +1921,8 @@ def cast_aim(p, me):
     """What to cast at: a site of the game's own (p["target"], a stargate), or a hop to just short of the place."""
     if p.get("target"):
         return {"target_id": p["target"]}
+    if p.get("exact"):                                    # a spot already picked clear of everything
+        return {"target_id": 0, "distance": math.dist(me, p["pos"]), "x": p["pos"][0], "y": p["pos"][1], "z": p["pos"][2]}
     return {"target_id": 0, "distance": math.dist(me, p["pos"]) - CAST_SHORT_M, "x": p["pos"][0], "y": p["pos"][1], "z": p["pos"][2]}
 
 
@@ -2507,6 +2607,9 @@ def set_torches():
 # Short on purpose: 5,000 light-seconds takes twice as long to charge.
 GTFO_KM = (100000, 50000, 30000)      # the farthest of these the ship can pay for
 GTFO_TRIES = 3
+FLEE_KM = 10000                       # Mine under attack: at least this far, out of everyone's reach
+FLEE_MAX_KM = 5e8                     # and at most this far, to land where the sun gives no more than FLEE_K
+FLEE_K = 350
 GTFO_GIVE_UP_S = 180
 gtfo = Slot(running=False, status="", stop=False, why="")
 GTFO_FILE = os.path.join(DATA, "gtfo.json")
@@ -2537,10 +2640,10 @@ def docked():
         any(c.get("reason") == "docked" for c in r["commands"] if c.get("name") == "stop")
 
 
-def gtfo_quote():
+def gtfo_quote(want=GTFO_KM[0]):
     """(quote, km) for the farthest hop straight ahead the ship can make, or (None, why not)."""
     shaky, why = None, "no answer from the game"
-    for km in GTFO_KM:
+    for km in (want, *(k for k in GTFO_KM if k < want)):
         q = gp.call("get_cast_quote", target_id=0, distance=km * 1000)
         if q.get("code"):
             why = plain_error(q).get("message") or str(q["code"])
@@ -2556,6 +2659,27 @@ def gtfo_quote():
     return shaky or (None, why)
 
 
+def gtfo_far():
+    """How far straight ahead to cast to land somewhere cold, in km, or None when that way only leads into the heat."""
+    try:
+        t = MineTools()
+        if not t.sun() or not t.heat_k():
+            return GTFO_KM[0]                 # nothing to go by: as it always did
+        return t.cold_ahead(GTFO_KM[0])
+    except Exception:
+        return GTFO_KM[0]
+
+
+heat_of, heat_asked = {}, set()               # system -> how hot its star is; read on arrival, so GTFO needn't ask first
+
+
+def heat_ready():
+    try:
+        MineTools().heat_k()
+    except Exception:
+        pass
+
+
 def gtfo_wait(s):
     """Sleep, but wake up at once when cancelled. True when cancelled."""
     t_end = time.time() + s
@@ -2564,10 +2688,10 @@ def gtfo_wait(s):
     return gtfo["stop"]
 
 
-def gtfo_cast(me, step):
+def gtfo_cast(me, step, km=GTFO_KM[0]):
     """One try, fast: plot and commit at once, and only ask what's wrong when the game refuses.
     Returns "gone", "stopped", or why it failed."""
-    km, done, t_end = GTFO_KM[0], False, time.time() + GTFO_GIVE_UP_S
+    done, t_end = False, time.time() + GTFO_GIVE_UP_S
     try:
         while True:
             # no turning: it casts wherever the Emitters point now, and anywhere will do
@@ -2586,13 +2710,13 @@ def gtfo_cast(me, step):
                 done = True
                 gtfo_log("a cast is already under way: letting that one go")
                 return "gone"
-            q, km2 = gtfo_quote()
+            q, km2 = gtfo_quote(km)
             if q is None:
                 return str(km2)
             settle = q.get("settle_left_s") or 0
             if time.time() > t_end or (settle <= 0 and km2 >= km):
                 return why                        # nothing the quote explains: the game just won't
-            km = km2
+            km = min(km, km2)
             t_settled = time.time() + settle
             while time.time() < t_settled:        # nothing can cast before the Emitters settle
                 left = t_settled - time.time()
@@ -2657,8 +2781,21 @@ def gtfo_run(why):
                 time.sleep(0.2)
             step("job stopped")
         me = gp.call("get_ship_state").get("position")
+        km = gtfo_far()
+        step("how far")
+        if km is None:                        # the sun is that way: turning takes longer, but landing in it with nothing to hide behind kills
+            gtfo_log("the sun is straight ahead: turning to a cold spot instead")
+            job["stop"] = gtfo["stop"]
+            bad = MineTools().escape()
+            step("turned and cast")
+            if not bad:
+                return gtfo_log("out, somewhere cold")
+            if gtfo["stop"]:
+                return gtfo_log("cancelled")
+            gtfo_log(f"{bad}: straight ahead then, and it will be hot there")
+            km = GTFO_KM[0]
         for n in range(GTFO_TRIES):
-            r = gtfo_cast(me, step)
+            r = gtfo_cast(me, step, km)
             if r == "gone":
                 return
             if r == "stopped" or gtfo["stop"]:
@@ -2676,6 +2813,8 @@ def gtfo_run(why):
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "GTFO timing (s): " + ", ".join(times) + "\n")
         except Exception:
             pass
+        if not job["running"]:
+            job["stop"] = False
         gtfo["running"] = False
 
 
@@ -2691,6 +2830,10 @@ def gtfo_watch(kos):
     """Called on every read of the grid: leave when a hostile shows up who wasn't there on the last one."""
     who = (client["pid"], client["name"])
     now = frozenset(k["name"].lower() for k in kos if k.get("name") and k["name"] != client["name"])
+    here = (state.get("ship") or {}).get("solar_system_id")
+    if here and here not in heat_asked:
+        heat_asked.add(here)
+        threading.Thread(target=on_own_client(heat_ready), daemon=True).start()
     first = gtfo_auto["who"] != who           # just started, or you switched characters: only look around
     new = now - gtfo_auto["seen"]
     gtfo_auto.update(who=who, seen=now)
@@ -2821,7 +2964,7 @@ rock_poster = rk.Poster(os.path.join(DATA, "rock-post.json"))
 rock_ready = {}           # post id -> (time, summary, ball ids), shown to you and waiting for the second press
 rock_done = {}            # ball id -> share analyzed when it was posted: the same scan isn't posted twice
 ROCK_NEAR = 10            # nothing selected: look for an analyzed rock among this many nearest
-ROCK_PIECES_M = 5000      # pieces of one Shocked rock lie this close together
+ROCK_PIECES_M = 3000      # pieces of one Shocked rock lie this close together
 
 
 def rock_posted(ball, r):
@@ -2926,10 +3069,14 @@ def fire_sure(ball):
 
 def guns_off():
     """Let go of every beam now, on the urgent connection; the loops stop by themselves."""
-    beams = list(fire["held"]) + list(cut["held"])
+    beams, drills = list(fire["held"]) + list(cut["held"]), list(mining["held"])
     fire["stop"], cut["stop"] = fire["on"], cut["on"]
+    if mining["on"]:
+        job["stop"] = True
     for m in beams:
         urgent.call("stop_weapon", module_id=m)
+    for m in drills:
+        urgent.call("stop_mining", module_id=m)
 
 
 def fire_ball(ball):
@@ -3227,6 +3374,8 @@ CUT_WAIT_S = 20.0         # stop when no laser could fire for this long
 CUT_WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated",
            "MiningLaserTooWeak": "lens too weak for this"}
 cut = Slot(on=False, status="", stop=False, held=())
+mine_log = minelog.Log(os.path.join(DATA, "mining-log.jsonl"))
+mining = Slot(on=False, held={})      # the lasers Mine holds: module id -> where on the rock
 
 
 def cut_target(ball):
@@ -3606,9 +3755,11 @@ def fly_to_pile(ball, name):
         gp.call("stop")
 
 
-def scoop(rng):
-    """Take every loose pile within rng of where the ship is now, nearest first."""
-    job.update(running=True, stop=False, why="", tells=True)
+def scoop(rng, part=None):
+    """Take every loose pile within rng of where the ship is now, nearest first.
+    part: a dict to put the outcome in, when Mine calls this as one of its steps and keeps the job for itself."""
+    if part is None:
+        job.update(running=True, stop=False, why="", tells=True)
     n, skipped, tries, sent, misses, empty = 0, {}, {}, {}, 0, 0
     fails = {}                                     # pile -> flights or takes that failed: one more try each
     end = ""
@@ -3714,9 +3865,271 @@ def scoop(rng):
         else:
             text = f"Scoop done: nothing more to take within {rng/1000:g} km · {counts}"
         jlog(text)
-        job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": bool(why)}
+        if part is None:
+            job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": bool(why)}
+            job["tells"] = False
+            job["running"] = False
+        else:
+            part.update(why=why, n=n)
+
+
+# ---------- Mine: fly to a rock, cut it, take the ore, go on to the next (mining.py) ----------
+SITE_IDS = 900000000       # cast targets from here on are sites; below are planets, moons, Lagrange points, stars and gates
+
+
+class MineTools:
+    """What mining.py needs from here. Made on the job's own thread, so everything goes to that character's client."""
+    def __init__(self):
+        self.pid, self.memory, self.held = getattr(_tls, "pid", None), rock_memory, mining["held"]
+        self.guard = gd.Guard(gp.call, gd.Crew(), cleared)
+        self.call, self.leap_point, self.piles, self.log = gp.call, leap_point, list_piles, mine_log.add
+
+    def stopped(self):
+        return job["stop"]
+
+    def say(self, text):
+        jlog(text, keep=" lasers · " not in text and " km to " not in text and " · spot " not in text)
+
+    def sleep(self, seconds):
+        nap(job, seconds)
+
+    def lasers(self):
+        return [m for m, g in weapons().items() if g["name"] == "Cutting Laser" and g["why"] != "offline"]
+
+    def analyzers(self):
+        return [m["module_id"] for m in gp.call("list_modules").get("modules") or [] if m.get("type_name") == "Material Analyzer" and m.get("online")]
+
+    # travel, for Mine. Temperatures go with 1/sqrt(distance to the star), which fits every site of a system to 1 K.
+    def sysid(self):
+        if not getattr(self, "_sys", None):               # one job stays in one system
+            self._sys = gp.call("get_ship_state").get("solar_system_id")
+        return self._sys
+
+    def heal(self):
+        """Use a Homeostatic Inoculation. True when it took."""
+        for i in gp.call("list_cargo").get("items") or []:
+            if i.get("type_name") == "Homeostatic Inoculation" and i.get("item_id"):
+                r = gp.call("use_item", item_id=i["item_id"])
+                jlog("mining: used a Homeostatic Inoculation" if not r.get("code") else "mining: the Homeostatic Inoculation didn't take: " + str(r.get("message") or r["code"]))
+                return not r.get("code")
+        return False
+
+    def lag(self):
+        """Seconds the game takes to answer now (the middle one of three)."""
+        took = []
+        for _ in range(3):
+            t = time.time(); gp.call("get_temperature"); took.append(time.time() - t)
+        return sorted(took)[1]
+
+    def sun(self):
+        return sun_pos(self.sysid())
+
+    def places(self):
+        """(cold spots [{id, name, pos}], heat constant, sites [{id, name}]), read once per system in as few calls as possible: each can take seconds."""
+        s = self.sysid()
+        if getattr(self, "_places", (None,))[0] != s:
+            marks = {str(m.get("name")): m["position"] for m in gp.call("list_landmarks").get("landmarks") or [] if m.get("position")}
+            rows = [{"id": int(t["target_id"]), "name": str(t.get("name") or "a site"), "d": t.get("distance") or 0} for t in gp.call("list_cast_targets").get("targets") or []]
+            sun, me, k = sun_pos(s), gp.call("get_ship_state").get("position"), 0
+            sites = sorted((r for r in rows if r["id"] >= SITE_IDS), key=lambda r: r["d"])
+            for r in sites[:4] if sun and me else []:
+                d = gp.call("get_direction", ball_id=r["id"])
+                m = next((str(b.get("text")) for b in gp.call("get_map_info", item_id=r["id"]).get("body") or [] if b.get("caption") == "Local Temperature"), "")
+                try:
+                    r["pos"] = [me[i] + d["direction"][i] * d["centre_distance"] for i in range(3)]
+                    k = float(m.split()[0].replace(",", "")) * math.sqrt(math.dist(r["pos"], sun)); break
+                except (KeyError, ValueError, IndexError):
+                    pass
+            cold = [dict(r, pos=marks[r["name"]]) for r in rows if r["id"] < SITE_IDS and r["name"] in marks and re.match(r"P\d+L\d", r["name"])]
+            if k and cold:                                # anything missed: ask again next time
+                self._places = (s, cold, k, sites)
+            return cold, k, sites
+        return self._places[1:]
+
+    def sun_k(self, pos):
+        """How hot a site at pos is, or None when the game doesn't say."""
+        k, sun = self.places()[1], self.sun()
+        return k / math.sqrt(max(1.0, math.dist(pos, sun))) if sun and k else None
+
+    def sites(self):
+        rows = self.places()[2]
+        for r in rows:
+            if "pos" not in r:
+                me, d = gp.call("get_ship_state").get("position"), gp.call("get_direction", ball_id=r["id"])
+                if me and "direction" in d:
+                    r["pos"] = [me[i] + d["direction"][i] * (d.get("centre_distance") or d["distance"]) for i in range(3)]
+        return [r for r in rows if "pos" in r]
+
+    def cast(self, pos, name, target=None):
+        """Returns "" once landed, or why not. Never on a line that runs close past the sun."""
+        me, sun = gp.call("get_ship_state").get("position"), self.sun()
+        if not me or not sun:
+            return "no ship or sun position"
+        near, passing = sun_gap(me, pos, sun)
+        if passing and near < SUN_NEVER_M:
+            return "the way there runs too close past the sun"
+        q = cast_quote({"pos": pos, "target": target, "exact": True}, me)
+        if q.get("arrival") is not None and q["arrival"] < 0.995:
+            return "something stands where the ship would land"
+        return cast_to({"name": name, "pos": pos, "target": target} if target else {"name": name, "pos": pos, "exact": True})
+
+    def escape(self):
+        """Cast to somewhere cold, the quickest one to turn to. Returns "" once there."""
+        me, sun, f = gp.call("get_ship_state").get("position"), self.sun(), gp.call("get_flight_input").get("forward")
+        if not me or not sun or not f:
+            return "no ship or sun position"
+        rows, (cold, k, _) = [], self.places()
+        for r in cold:
+            d = math.dist(me, r["pos"])
+            if d < 2e10 or k / math.sqrt(max(1.0, math.dist(r["pos"], sun))) > 260:
+                continue
+            near, passing = sun_gap(me, r["pos"], sun)
+            if not passing:
+                rows.append((-sum(f[i] * (r["pos"][i] - me[i]) / d for i in range(3)), r))
+        why = "no cold spot to cast to"
+        for _, r in sorted(rows, key=lambda x: x[0])[:2]:
+            why = self.cast(r["pos"], r["name"], r["id"])
+            if not why or job["stop"]:
+                return why
+        return why
+
+    def heat_k(self):
+        s = self.sysid()
+        if not heat_of.get(s):
+            heat_of[s] = self.places()[1]
+        return heat_of[s]
+
+    def cold_ahead(self, km=FLEE_KM):
+        """How far straight ahead (km) the nearest spot lies that isn't hot in full sun, or None: then the ship has to turn.
+        A short hop from a hot site comes down in the open sun, with nothing to hide behind."""
+        me, sun, f, k = gp.call("get_ship_state").get("position"), self.sun(), gp.call("get_flight_input").get("forward"), self.heat_k()
+        if not me or not sun or not f or not k:
+            return None
+        while km <= FLEE_MAX_KM:
+            to = [me[i] + f[i] * km * 1000 for i in range(3)]
+            if k / math.sqrt(max(1.0, math.dist(to, sun))) <= FLEE_K:
+                return None if sun_gap(me, to, sun)[1] else km
+            km *= 1.25
+        return None
+
+    def flee(self):
+        """Under attack: cast straight ahead at once, no turning, as far as it takes to land somewhere cold. Returns "" once out."""
+        far = None if gtfo["running"] else self.cold_ahead()
+        if not far:
+            return self.escape()
+        q = gp.call("get_cast_quote", target_id=0, distance=far * 1000)
+        clear = q.get("castable") is not False and not q.get("code") and (q.get("arrival") if q.get("arrival") is not None else 1) >= 0.5     # else a rock is right ahead: turn away from it
+        if not clear:
+            return self.escape()
+        t0, times = time.time(), []
+        gtfo.update(running=True, stop=False, why="", status="GTFO: leaving")       # shows as GTFO, and its button cancels it
+        try:
+            why = gtfo_cast(gp.call("get_ship_state").get("position"), lambda n: times.append(f"{n} {time.time() - t0:.1f}"), far)
+        finally:
+            gtfo["running"] = False
+            jlog("mining: getting out took (s): " + ", ".join(times))
+        if why == "stopped":
+            return "you cancelled it"
+        if why != "gone":
+            return self.escape()
+        t_end = time.time() + 30                          # down first: the next cast can't be plotted before that
+        while time.time() < t_end and not job["stop"]:
+            ph = gp.call("get_cast_status").get("phase") or {}
+            if ph.get("name") in (None, "landing") and not ph.get("left_s"):
+                break
+            time.sleep(1)
+        if (gp.call("get_temperature").get("external") or 0) > mn.HOT_K and not job["stop"]:
+            bad = self.escape()
+            if bad:
+                jlog("mining: out of reach, but it's hot here and no cold spot worked: " + bad)
+        return ""
+
+    def scoop(self, rng):
+        part = {}
+        scoop(rng, part)
+        return part["why"], bool(part["why"])
+
+    def hostiles(self):
+        kos = state.get("kos") if client["pid"] == self.pid else None
+        return ", ".join(str(k["name"]) for k in kos[:3]) if kos else ""
+
+
+craft_wants = {"fn": None}        # the Suite puts Craft's shopping list here: {items on board} -> {rock family: {ores}}
+
+
+def mine(plan):
+    why, good = "", False
+    try:
+        miner = mn.Miner(MineTools(), plan)
+        why, good = miner.run_map() if plan.get("map") else miner.run()
+    except Exception as e:
+        why = f"error, {type(e).__name__}: {e}"
+    finally:
+        for m in list(mining["held"]):
+            gp.call("stop_mining", module_id=m)
+        if not any(w in why for w in ("took the controls", "moved away")):
+            gp.call("stop")
+        if job["stop"]:
+            why, good = job["why"] or why or "you took the controls", False
+        text = ("Mapping" if plan.get("map") else "Mining") + (" done: " if good else " stopped: ") + (why or "told to stop")
+        jlog(text)
+        job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": not good}
+        mining.update(on=False, held={})
         job["tells"] = False
         job["running"] = False
+
+
+def mine_start(req):
+    """ball_id: this rock. mem: this remembered one. craft: whatever the shopping list needs. more: go on to others like it."""
+    if job["running"]:
+        return {"code": "busy", "message": "already travelling: Stop first"}
+    if fire["on"] or cut["on"]:
+        return {"code": "busy", "message": "your lasers are in use: cease fire first"}
+    plan = {"more": bool(req.get("more") or req.get("craft"))}
+    if req.get("craft"):
+        fn = craft_wants["fn"]
+        if not fn:
+            return {"code": "no_craft", "message": "Craft isn't part of this app: use GHOST SUITE"}
+        plan["wants"] = fn
+    if req.get("mem"):
+        e = rock_memory.get(str(req["mem"]))
+        if not e:
+            return {"code": "gone", "message": "that rock isn't remembered any more"}
+        if e["kind"] != "rock":
+            return {"code": "not_a_rock", "message": "Cutting Lasers don't mine rifts"}
+        if (state.get("ship") or {}).get("solar_system_id") != e["sys"]:
+            return {"code": "other_system", "message": f"{e['name']} is in {e['sys_name'] or 'another system'}"}
+        ball = rock_memory.ball_of(e["id"])
+        plan.update({"ball": ball} if ball else {"mem": e["id"], "pos": e["pos"]}, name=e["name"])
+    elif req.get("ball_id"):
+        o = next((x for x in state.get("objects") or [] if str(x.get("ball_id")) == str(req["ball_id"])), None)
+        if not o or o.get("ghost") or o.get("group_name") != "Asteroid":
+            return {"code": "not_a_rock", "message": "select an asteroid first"}
+        plan.update(ball=str(o["ball_id"]), name=o.get("name") or o.get("type_name"))
+    elif not req.get("craft"):
+        return {"code": "not_a_rock", "message": "select an asteroid first"}
+    if req.get("map"):
+        if not plan.get("ball"):
+            return {"code": "too_far", "message": "go to the rock first: only one on your grid can be mapped"}
+        plan.update(map=True, more=False)
+    if req.get("ore"):
+        if not plan.get("ball") or not rock_memory.map_of(plan["ball"]):
+            return {"code": "no_map", "message": "map this rock first"}
+        ore, seen = str(req["ore"])[:80], rock_memory.map_of(plan["ball"])
+        part = rs.average(seen, {ore})
+        if not part:
+            return {"code": "not_mapped", "message": f"the map shows no {ore}: map the rock again from another side"}
+        best = rs.best_share(seen, [q["at"] for q in seen], {ore})
+        plan["about"] = (f"{ore}: {part:.1%} of the mapped rock, up to {best:.1%} in the best spot" + (
+            "; spread evenly, so aiming won't help much" if best < 1.5 * part else "") + f". Expect about {1 / best - 1:,.0f} m³ of other rock per m³ there" if best < .5 else f"{ore}: up to {best:.0%} in the best spot")
+        jlog(plan["about"])
+        plan.update(ore=ore, more=False)
+    if plan["more"] and not req.get("craft"):
+        plan["like"] = rm.family(plan["name"])
+    job.update(running=True, stop=False, why="", tells=True, status=("mapping" if plan.get("map") else "mining") + ": getting ready")
+    mining.update(on=True, held={})
+    threading.Thread(target=on_own_client(mine), args=(plan,), daemon=True).start()
+    return {"started": True}
 
 
 # ---------- Dock: fly close, then the game's own Dock, always pinned to a Docking Clamp ----------
@@ -3906,7 +4319,7 @@ def stop_travel():
     job["stop"] = True                    # from here the running flight gives no more orders (Router)
     gtfo["stop"] = True
     halt["n"] += 1
-    if fire["on"] or cut["on"]:
+    if fire["on"] or cut["on"] or mining["on"]:
         guns_off()
     r = urgent.call("stop")               # also lets go of a Leap
     if job["docking"]:
@@ -3945,7 +4358,8 @@ class H(BaseHTTPRequestHandler):
             load_hostiles()
             return self._send(200, json.dumps(dict(state, job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
-                                                   cut={"on": cut["on"], "status": cut["status"]},
+                                                   cut={"on": cut["on"], "status": cut["status"]}, mining=mining["on"], minelog={"rows": mine_log.summary(), "error": mine_log.error},
+                                                   rockmem=rock_memory.info((state.get("ship") or {}).get("solar_system_id")),
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
@@ -3994,6 +4408,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(sig_cmd(cmd, req)))
             except (TypeError, ValueError):
                 return self._send(400, json.dumps({"code": "bad_request"}))
+        if str(cmd).startswith("rmem_"):
+            try:
+                return self._send(200, json.dumps(rmem_cmd(cmd, req)))
+            except (TypeError, ValueError):
+                return self._send(400, json.dumps({"code": "bad_request"}))
+        if cmd == "mine":
+            return self._send(200, json.dumps(mine_start(req)))
         if str(cmd).startswith("rock_"):
             try:
                 return self._send(200, json.dumps(rock_cmd(cmd, req)))
@@ -4034,7 +4455,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(gp.call("directional_scan", **args)))
         if cmd == "gtfo":
             if gtfo["running"]:
-                gtfo["stop"] = True
+                gtfo["stop"] = job["stop"] = True          # job too: it may be turning to a cold spot
                 return self._send(200, json.dumps({"note": "cancelling GTFO"}))
             gtfo_start()
             return self._send(200, json.dumps({"started": True}))
@@ -4050,6 +4471,8 @@ class H(BaseHTTPRequestHandler):
             if fire["on"]:
                 guns_off()
                 return self._send(200, json.dumps({"note": "ceasing fire"}))
+            if mining["on"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "Mine is using your lasers: press Stop first"}))
             ball = None
             fire_sure((state.get("targets") or {}).get("active") or req.get("ball_id"))
             if not (state.get("targets") or {}).get("active"):
@@ -4059,6 +4482,8 @@ class H(BaseHTTPRequestHandler):
             fire.update(on=True, stop=False, ball=ball, status="opening fire")
             threading.Thread(target=on_own_client(fire_loop), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd in ("fire_at", "salvage") and mining["on"]:
+            return self._send(200, json.dumps({"code": "busy", "message": "Mine is using your lasers: press Stop first"}))
         if cmd == "fire_at":
             ball, why = fire_ball(req.get("ball_id"))
             if why:

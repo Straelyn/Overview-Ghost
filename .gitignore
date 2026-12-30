@@ -16,3 +16,7 @@ rock-post.json
 # remembered signatures and torch spots (when run from source with its data here)
 signatures.json*
 torches-before.json
+
+# remembered rocks and what they gave (when run from source with its data here)
+rocks-seen.json*
+mining-log.jsonl

@@ -14,6 +14,7 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
 ## What the two do together
 
 - **Rocks you need are marked.** Press **Plan** in Craft, and the overview marks the rocks that hold ore from your shopping list, with how much you still need. A green row is mostly that ore. A tag without the green is an alternative, or a rock with only a small part of it. What you mine comes off the number. It goes by the kind of rock, not by a scan, and rifts aren't marked.
+- **Mine for Craft.** The overview remembers the rocks you've seen, and Craft's shopping list shows the ones that hold what you're short on, nearest first, in other systems too. **Mine** next to **Build queue** (or **Mine for Craft** in the overview's Mining tab) mines the matching rocks around you one after the other until the list is covered or the hold is full. How it mines and when it stops is in the [guide](overview/README.md#mining). Mining is new, not in a release yet, and has had little time in the real game: stay at the controls while it runs.
 - **One pairing.** Press **Pair with game** once per character and both parts work.
 - **Less load on the game.** While Craft is idle, it uses the overview's connection instead of opening its own.
 - **Closing Craft only hides it,** so a build keeps going. The Craft button shows a ● while it's busy; hover it to see what it's doing. Closing the overview closes everything, and asks for a second press if Craft is busy.
@@ -39,10 +40,10 @@ It pairs as `ghost-suite` and asks for these permissions:
 | observe | Reading the grid, your ship, your targets and your cargo |
 | nav | Approach, Orbit, Leap flights, casts, flying to piles, adding a system to your route |
 | combat | Lock, Unlock, Make active, Fire |
-| ship | The Leap module, d-scans, Reload guns, Refuel all |
+| ship | The Leap module, d-scans, Reload guns, Refuel all, a Homeostatic Inoculation while mining |
 | ui | Point at: drawing the line in space |
 | cargo | Taking loose piles into your hold, and jettisoning leftover minerals when a finished job won't fit |
-| industry | Running jobs on your printers, processors and assemblers |
+| industry | Running jobs on your printers, processors and assemblers, and mining |
 
 ## Updates
 

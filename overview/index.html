@@ -98,7 +98,7 @@
     padding:4px 12px;font:inherit;cursor:pointer}
   .cmenu .mi:hover:not(:disabled){background:var(--sel);color:var(--hi)}
   .cmenu .mi:disabled{color:#3d4850;cursor:default}
-  .cmenu .mrow{display:flex;align-items:center;padding:0 6px 0 12px}
+  .cmenu .mrow{display:flex;flex-wrap:wrap;max-width:330px;align-items:center;padding:0 6px 0 12px}
   .cmenu .mrow .ml{flex:1;color:var(--text);white-space:nowrap;padding-right:8px}
   .cmenu .mrow .mi{display:inline-block;width:auto;padding:4px 6px;color:var(--dim);border:1px solid transparent}
   .cmenu .mrow .mi:hover:not(:disabled){border-color:var(--accent)}
@@ -398,10 +398,11 @@
     <div class="fg">
       <button class="btn" data-a="scoop" title="Fly to and take every loose pile (ore, salvage, cut debris) in this range. Cans and wrecks are left alone.">Scoop</button>
       <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
+      <button class="btn" data-a="mine" title="Fly to the selected asteroid, cut it with every Cutting Laser and take the ore. Stops by itself when the hold is full, when you're locked or attacked, when an NPC ship comes within 50 km, or when you take the controls.">Mine</button><div class="seg" id="mined" title="One rock: stop when it's done. Keep going: move on to the next rock of the same family"></div>
     </div>
     <div class="fg end">
-      <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage lasers and flight">Stop</button>
-      <button class="gtb" id="gtfo" title="Emergency cast straight ahead to open space, 100,000 km away or as far as your fuel allows. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
+      <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage and mining lasers, and flight">Stop</button>
+      <button class="gtb" id="gtfo" title="Emergency cast straight ahead, at least 100,000 km and far enough to land somewhere cold. If the sun is that way, it turns to a cold spot first. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
       <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
     </div>
   </div>
@@ -502,6 +503,7 @@ const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
 const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
 const RANGES = [['All',Infinity],['100',1e5],['1,000',1e6],['10,000 km',1e7]];
 const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
+const MINES = [['One rock',0],['Keep going',1]];
 const ORBITS = [['5',5e3],['10',1e4],['20',2e4],['50 km',5e4]];
 const COLS = [
   ['', null, 'ic'],
@@ -519,7 +521,7 @@ const ui = JSON.parse(localStorage.getItem('gp-overview') || '{}');
 const OLD_TABS = ['General','Combat','PvP','Hostiles','Sigs','Mining','Loot','Structures','Collidable','Places'];
 ui.tabName ??= OLD_TABS[ui.tab] || 'General';
 ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
-ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
+ui.mine ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
 const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
 let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
 
@@ -531,6 +533,7 @@ function seg(el, list, key, after){
 seg($('range'), RANGES, 'range', render);
 seg($('warpd'), WARPS, 'warp');
 seg($('orbd'), ORBITS, 'orb');
+seg($('mined'), MINES, 'mine');
 // Scoop range: any distance typed in km
 const scoopM = () => { const t = $('scoopkm').value.trim().replace(',', '.'), v = t==='' ? NaN : Number(t); return v>=0.1 && v<=100 ? v*1000 : null; };
 $('scoopkm').value = ui.scoop || '5';
@@ -589,7 +592,8 @@ function render(){
     const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
   });
 
-  const onSigs = TABS[ui.tab][0]==='Sigs', nMem = drawSigMemory(onSigs, q, maxd);
+  const onSigs = TABS[ui.tab][0]==='Sigs', onRocks = TABS[ui.tab][0]==='Mining';
+  const nMem = onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
   let nPlaces = 0;
   if (onPlaces) nPlaces = drawPlaces(P, q);
   else $('rows').innerHTML = rows.map(o=>{
@@ -598,7 +602,7 @@ function render(){
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td>${esc(o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td${o.holds?` class="gk" title="Scanned: ${esc(o.holds)}"`:''}>${esc(o.holds||o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -608,13 +612,14 @@ function render(){
   $('pairb').hidden = !needPair && !pr.running;
   $('pairb').disabled = !!pr.running;
   $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
-  if ((onPlaces && data && nPlaces) || (onSigs && nMem)){ ban.hidden = true; }
+  if ((onPlaces && data && nPlaces) || ((onSigs || onRocks) && nMem)){ ban.hidden = true; }
   else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
   else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
       : onSigs ? 'No signatures around you, and none remembered yet.'
+      : onRocks ? 'No rocks on grid, and none remembered yet.'
       : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
       : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
@@ -710,6 +715,7 @@ function canDo(a, b){
     case 'select_target': return isL && ctx.active!==b;
     case 'leap_to': return !ctx.jobOn && o.distance>=2e4;
     case 'orbit': return !ctx.jobOn;
+    case 'mine': return !ctx.jobOn && isRock(o) && !ctx.fireOn && !cutOn();
     case 'cast_gate': return !ctx.jobOn && isGate(o) && o.distance>=1e6;
     case 'dock': return !ctx.jobOn;
     case 'salvage': return !ctx.fireOn;
@@ -777,13 +783,13 @@ document.querySelector('.foot').addEventListener('click', async e=>{
   if (a==='torches'){ setTorches(); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
-  doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : undefined);
+  doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : a==='mine' ? MINES[ui.mine][1] : undefined);
 });
 async function doAct(a, b, distance){
   const body = {cmd:a, ball_id:b, for:data && data.client};
   if (a==='shade'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); if (!o || !o.collide || o.player) body.ball_id = null; }
   if (a==='dscan'){ const o = ctx.objs.find(x=>String(x.ball_id)===b); body.scan_id = o && o.scan_id; }
-  if (distance!=null) body.distance = distance;
+  if (a==='mine') body.more = !!distance; else if (distance!=null) body.distance = distance;
   endHold = 0;
   busy = true; render(); msg(a.replace('_',' ')+'…','');
   try{
@@ -820,7 +826,9 @@ $('rows').addEventListener('contextmenu', e=>{
     '<div class="msep"></div>'+it('approach','Approach')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+it('point_at','Point at (line in space)')+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
-    (isRock(o) ? '<div class="msep"></div><button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
+    (isRock(o) ? '<div class="msep"></div>'+it('mine','Mine this rock',0)+it('mine','Mine it, then others like it',1)+
+      (o.mapped ? `<div class="mrow"><span class="ml">Only cut</span>${Object.entries(o.mix||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<button class="mi" data-k="ore" data-ore="${esc(k)}" ${canDo('mine',b)?'':'disabled'}>${esc(k)} ${v<.01?(100*v).toFixed(1):Math.round(100*v)}%</button>`).join('')}</div>` : '')+
+      `<button class="mi" data-k="map" ${canDo('mine',b)?'':'disabled'} title="Sweeps your Material Analyzer over the side facing you and notes which material sits where. A few seconds a spot; Stop keeps what it has">${o.mapped?'Map it again from here':'Map its materials'}</button>`+'<button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
     '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.dataset.b = b;
   showMenu(e);
@@ -848,6 +856,7 @@ menu.addEventListener('click', e=>{
   if (m.dataset.k==='sforget'){ closeMenu(); const id = m.dataset.id; for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id); placeCmd('sig_forget', {id}); return; }
   if (m.dataset.k==='spot'){ closeMenu(); const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b);
     placeCmd('place_save', o && o.mem ? {sig:o.mem} : {ball_id:menu.dataset.b}); return; }
+  if (m.dataset.k==='map' || m.dataset.k==='ore'){ closeMenu(); endHold = 0; placeCmd('mine', Object.assign({ball_id:menu.dataset.b}, m.dataset.k==='map' ? {map:true} : {ore:m.dataset.ore})); return; }
   if (m.dataset.k==='mspot'){ closeMenu(); placeCmd('place_save', {sig:m.dataset.id}); return; }
   if (m.dataset.k==='mpoint'){ closeMenu(); placeCmd('sig_point', {id:m.dataset.id}); return; }
   if (m.dataset.k){ const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b); closeMenu();
@@ -900,7 +909,8 @@ function drawSigMemory(on, q, maxd){
   return html ? 1 : 0;
 }
 $('mrows').onclick = async e => {
-  const b = e.target.closest('.pb'); if (!b) return;
+  const b = e.target.closest('.pb'); if (!b || b.disabled) return;
+  if (b.dataset.r){ rockMemBtn(b.dataset.r); return; }
   const k = b.dataset.m, [a,id] = k.split('|');
   if (a==='open'){
     if (mOpen[id]) delete mOpen[id]; else { const r = await placeCmd('sig_list', {sys:+id}); if (r.entries) mOpen[id] = r.entries.sort((x,y)=>y.seen-x.seen); }
@@ -911,6 +921,58 @@ $('mrows').onclick = async e => {
   if (a==='clear') delete mOpen[id];
   if (a==='forget') for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id);
 };
+// ---------- remembered rocks ----------
+let kSure = null, kOpen = {};              // like mSure and mOpen, for the Mining tab
+function drawRockMemory(q, maxd){
+  const el = $('mrows'), M = (data && data.rockmem) || {here:[],systems:[],n:0}, s = (data && data.ship) || {}, jobOn = !!((data && data.job) || {}).running;
+  const hit = e => !q || [e.name,e.holds,e.sys_name].join(' ').toLowerCase().includes(q);
+  const btn = (k,label,title,off) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${off?'disabled':''}>${kSure===k?'Sure?':label}</button>`;
+  const line = (e,here) => `<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}"><td class="ic">${icon({group_name:e.kind==='rift'?'Rift':'Asteroid'})}</td><td class="r md"></td>`+
+    `<td class="nm" title="${esc([e.name, e.holds && 'scanned: '+e.holds, 'last seen '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.name)}</b> <span class="gt">${ago(e.seen)}</span></td>`+
+    `<td class="gk" colspan="2" title="${esc(e.holds)}">${esc(e.holds)}</td><td class="mb" colspan="3">${here ? (e.kind==='rock' ? btn('mine|'+e.id,'Mine','Fly back to it and mine it',jobOn) : '')+btn('goto|'+e.id,'Go to','Fly there and stop 5 km short',jobOn)+btn('point|'+e.id,'Point at','Draw a line toward it') : ''}${btn('spot|'+e.id,'Save','Save its spot to Places')}${btn('forget|'+e.id,'Forget','Forget this rock')}</td></tr>`;
+  const here = M.here.filter(e=>!e.live).map(e=>({e, d:placeDist(e)})).filter(x=>hit(x.e) && (x.d==null || x.d<=maxd));
+  here.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity));
+  const ds = here.map(x=>x.d);
+  let html = '';
+  if (M.n){
+    html += `<tr class="mhd"><td colspan="8">Remembered in ${esc(s.solar_system_name||s.solar_system_id)} <i>${here.length}${M.n>M.here.length?` nearest of ${M.n}`:''}</i>${btn('clear|'+s.solar_system_id,'Clear system','Forget every rock in this system')}</td></tr>`;
+    html += here.map(x=>line(x.e,true)).join('');
+  }
+  const sys = M.systems.filter(y=>!q || y.name.toLowerCase().includes(q) || (kOpen[y.sys]||[]).some(hit));
+  if (sys.length) html += '<tr class="mhd"><td colspan="8">Other systems</td></tr>';
+  for (const y of sys){
+    const open = kOpen[y.sys];
+    html += `<tr class="msys"><td class="ic">${open?'▾':'▸'}</td><td class="r"></td><td colspan="3"><b>${esc(y.name||y.sys)}</b> · ${y.n} rocks, ${y.scanned} scanned · ${ago(y.seen)}</td><td class="mb" colspan="3">`+
+      btn('open|'+y.sys, open?'Hide':'Show', 'Its remembered rocks')+btn('clear|'+y.sys,'Clear','Forget every rock in this system')+'</td></tr>';
+    if (open){ const l = open.filter(e=>hit(e) || y.name.toLowerCase().includes(q)); html += l.map(e=>line(e,false)).join(''); for (const _ of l) ds.push(null); }
+  }
+  const L = (data && data.minelog) || {rows:[]}, n1 = v => v.toLocaleString('en-US',{maximumFractionDigits:v<10?1:0});
+  if (L.rows.length){
+    html += '<tr class="mhd"><td colspan="8">What your rocks gave <i>best first, by m³ a minute at the rock</i></td></tr>';
+    for (const r of L.rows.filter(r=>!q || r.rock.toLowerCase().includes(q))){
+      const ore = Object.entries(r.ore).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k} ${n1(v)}`).join(', ') || 'nothing', shots = r.hit+r.miss;
+      html += `<tr class="msys"><td></td><td class="r">${r.rate!=null ? n1(r.rate) : '—'}</td><td class="nm"><b>${esc(r.rock)}</b> <span class="gt">${r.n}×</span></td><td class="gk" colspan="2" title="${esc(ore)}">${esc(ore)}</td>`+
+        `<td colspan="3">${n1(r.min)} min${shots ? ` · ${Math.round(100*r.hit/shots)}% of beams hit` : ''}${r.done<r.n ? ` · ${r.n-r.done} cut short` : ''}</td></tr>`;
+    }
+  }
+  if (L.error) html += `<tr class="mhd"><td colspan="8"><i>${esc(L.error)}</i></td></tr>`;
+  if (M.error) html += `<tr class="mhd"><td colspan="8"><i>${esc(M.error)}</i></td></tr>`;
+  if (el._h !== html){ el.innerHTML = html; el._h = html; }         // no redraw under the cursor
+  el.querySelectorAll('.md').forEach((c,i)=>{ c.textContent = ds[i]!=null ? dist(ds[i]) : '—'; });
+  return html ? 1 : 0;
+}
+async function rockMemBtn(k){
+  const [a,id] = k.split('|');
+  if (a==='open'){
+    if (kOpen[id]) delete kOpen[id]; else { const r = await placeCmd('rmem_list', {sys:+id}); if (r.entries) kOpen[id] = r.entries.sort((x,y)=>y.seen-x.seen); }
+    render(); return; }
+  if ((a==='clear' || a==='forget') && kSure!==k){ kSure = k; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, 3000); return; }
+  kSure = null; endHold = 0;
+  if (a==='mine'){ await placeCmd('mine', {mem:id, more:!!MINES[ui.mine][1]}); return; }
+  await placeCmd('rmem_'+a, a==='clear' ? {sys:+id} : {id});
+  if (a==='clear') delete kOpen[id];
+  if (a==='forget') for (const y in kOpen) kOpen[y] = kOpen[y].filter(x=>x.id!==id);
+}
 // ---------- saved places ----------
 let pEdit = null, pSure = null, pSureText = '', pRisks = 0, pSyncOpen = false;
 function placeDist(p){

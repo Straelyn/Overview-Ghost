@@ -36,11 +36,12 @@ Select a row and use the buttons along the bottom, or **right-click** a row to o
 | Reload guns | Fills every online Charge Rack (lens, slug or chemical ammo) from your cargo with what its own Handling Room is set to feed (or what the rack already holds), then tops up its propellant and Coolant. On a ship with no racks it loads empty guns straight from cargo instead. Spent lenses go back to cargo. Says what was missing |
 | Fire salvage lasers (right-click menu) | On a wreck or its Salvageable Debris: holds your Cutting Lasers on the debris until it's cut up, no lock needed. Your other guns stay quiet. Then Scoop picks up the pieces. Pick it again to stop |
 | Scoop, within the km you type | Flies to every loose pile in that range, nearest first, and takes it: mined ore, salvage, cut debris pieces. Cans, wrecks and debris that hasn't been cut yet are left alone. Stops when the hold is full, when you press **Stop**, or when you take the controls, and says which it was. Hover the button to read how the last run ended |
-| Stop | Stops everything at once: guns, salvage lasers, and any Leap, Orbit, Scoop, docking or cast that can still be stopped. It acts the moment you press it, on a connection of its own, and never waits for another command. The ship still coasts until it has slowed down |
+| Mine, with **One rock** or **Keep going** | Flies to the selected asteroid, cuts it with every Cutting Laser and takes the ore. **Keep going** moves on to the next rock of the same family, on the grid or [remembered](#remembered-rocks), within 300 km. See [Mining](#mining) |
+| Stop | Stops everything at once: guns, salvage and mining lasers, and any Leap, Orbit, Scoop, docking or cast that can still be stopped. It acts the moment you press it, on a connection of its own, and never waits for another command. The ship still coasts until it has slowed down |
 
 ### GTFO
 
-The red **GTFO** button at the bottom is an emergency cast to open space. It drops whatever the app was doing, then casts straight ahead, so there's no turn to wait for. It goes 100,000 km, or 50,000 or 30,000 if your ship can't manage that. The hop is short on purpose, because longer ones take longer to charge. The countdown shows next to it. After the charge the game forms the Aperture, which can take longer than the charge itself: expect 25 to 40 seconds in all on a large ship. Pressing the button again cancels, but only during the charge. If your Emitters are still settling from the last cast, it waits for them first. It needs a Cast Vector Controller and Emitters online, and does nothing while you're docked.
+The red **GTFO** button at the bottom is an emergency cast to open space. It drops whatever the app was doing, then casts straight ahead, so there's no turn to wait for. It goes at least 100,000 km, and near a star far enough that you land somewhere cold, because a short hop there leaves you in the open sun. If the sun is straight ahead, it turns to a cold spot first, which takes longer. It goes 50,000 or 30,000 km if your ship can't manage more. The countdown shows next to it. After the charge the game forms the Aperture, which can take longer than the charge itself: expect 25 to 40 seconds in all on a large ship. Pressing the button again cancels, but only during the charge. If your Emitters are still settling from the last cast, it waits for them first. It needs a Cast Vector Controller and Emitters online, and does nothing while you're docked.
 
 Tick **Auto on hostile** to have it go off by itself when a pilot or tribe on your hostile list shows up on grid. It reacts to someone arriving, not to hostiles already there when you start the app, and only for the character the overview is following. The app reads the grid every 2 seconds, and it can only react to pilots your ship has resolved. The setting is remembered.
 
@@ -76,6 +77,32 @@ The game doesn't say which object a signature became, so the app works it out fr
 - **includes …**: a group, of which only some objects are known.
 
 A group gets a new title when objects join or leave it. Entries aren't removed when a rock is mined out or a site goes away, so check how old they are. They're kept in `signatures.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`, only on your PC, up to 3,000 of them.
+
+### Remembered rocks
+
+The app remembers every asteroid and rift the overview lists, per solar system: its name, where it is, when it was last seen, and what your Material Analyzer found in it. They are in the **Mining** tab under the rocks on your grid, with **Mine**, **Go to**, **Point at**, **Save** (to Places) and **Forget**. A scanned rock on your grid shows what it holds in the Type column.
+
+A rock is taken off the list when you are within 15 km of its spot and it isn't there any more. One that someone else mined out stays listed until you go and look. Everything is kept in `rocks-seen.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`, only on your PC, up to 8,000 rocks.
+
+### Mining
+
+**Mine** needs a Cutting Laser with a lens, fitted and online. It leaps to the rock when it's far, sits about 1.5 km away, moves a beam to a new spot when it stops hitting, and lets the lasers cool and the capacitor recover when they need to. At the end it picks up the ore within 8 km.
+
+It reads the rock's shape from the game and aims where there is rock left. If the game gives no shape, it tries spots on the side facing you.
+
+Near a star it works from shade. It casts straight into the shadow behind the rock, and moves behind something else if that's close and has a free line to the rock. When the ship gets hot it flies to the nearest shade, cools off and goes back for the rest, up to six times. It only casts out when there is no shade. At 30 health it uses a Homeostatic Inoculation from the hold, and without one it stays out of the heat. It also stays out while the game answers too slowly.
+
+With a Material Analyzer fitted it scans the rock while the lasers cut, and aims by what it finds. When it mines for Craft, it leaves a rock once half of it, or the whole side it can see, is analyzed and less than 5% of that is what the list needs. A rock you picked yourself is always finished.
+
+If anything attacks or locks you while it's mining, it casts straight ahead without turning first, as far as it takes to land somewhere cold. If that way leads to the sun or into a rock, it turns to a cold spot instead. It does the same when an NPC comes within 50 km while it's cutting. Expect about half a minute: the game itself takes most of that. Rocks within 3 km of each other count as one asteroid: **One rock** cuts all of them.
+
+With **Keep going** or **Mine for Craft** it also travels: first to rocks it remembers anywhere in the system, then to sites it hasn't seen, but only where the sun is mild. It can't resolve signatures, so a new site counts as empty when no rock shows up by itself.
+
+**Map its materials** (right-click a rock) sweeps your Material Analyzer over the side facing you and notes what each spot added. The analyzer reads a patch about 100 m wide and 150 m deep at a time, so the map is that rough, and it takes a few seconds a spot. After that, the menu offers **Only cut** with the rock's materials, and Mine for Craft goes for the parts with the ore you need first. Cutting next to another material still brings some of it along. It works for materials under 1% too: it goes for the spots with the most of it, tells you how much other rock to expect, and stops when none has come up for a while. Mine for Craft only picks scanned rocks with at least 10% of what you need, so start on a trace by hand.
+
+Every rock it works on goes into a log: what it gave, how long it took, which beams hit and why it ended. **What your rocks gave**, at the bottom of the Mining tab, adds that up per kind of rock, best first. It's kept in `mining-log.jsonl` next to the remembered rocks, only on your PC.
+
+It stops by itself, lasers first, when the hold is full, when someone locks or attacks you, when an NPC ship comes within 50 km, when a pilot on your hostile list is on grid, when your hull takes damage, or when you take the controls. It won't leap to another rock with less than 20% fuel. It never cuts while something of yours or your tribe's is in the line of fire. Rifts are remembered, but not mined.
 
 ### Rock scans to Discord
 
