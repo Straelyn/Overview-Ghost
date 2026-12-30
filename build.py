@@ -53,6 +53,9 @@ if "--sync" not in sys.argv:
     dist = os.path.join(here, "dist", VERSION); folder = os.path.join(dist, "zip")
     build("onefile", dist)
     build("onedir", folder)
+    # Windows marks files extracted from a downloaded zip as "from the internet", and .NET then refuses the window's
+    # DLLs ("RuntimeError: Failed to resolve Python.Runtime.Loader.Initialize"). This file tells it to load them.
+    shutil.copy2(os.path.join(here, "GhostSuite.exe.config"), os.path.join(folder, "GhostSuite"))
     shutil.make_archive(os.path.join(dist, "GhostSuite"), "zip", folder, "GhostSuite")
     # the same exe under the old name: the separate overview (up to 1.6.20) looks for that one and updates into the Suite
     shutil.copy2(os.path.join(dist, "GhostSuite.exe"), os.path.join(dist, "GhostOverview.exe"))
