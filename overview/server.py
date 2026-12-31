@@ -250,7 +250,7 @@ def system_name(sysid):
             sys_names[sysid] = r["solar_system_name"]
             suns = r.get("landmarks") or []
             if suns and sysid not in sun_cache:
-                sun_cache[sysid] = suns[0]["position"]
+                sun_cache[sysid] = [x["position"] for x in suns if x.get("position")]
         else:
             return None
     return sys_names[sysid]
@@ -1842,17 +1842,32 @@ def hull_radius(o):
     if "centre_distance" in d and "distance" in d:
         return max(0.0, d["centre_distance"] - d["distance"])
     return 0
-sun_cache = {}            # solar_system_id -> sun position
+sun_cache = {}            # solar_system_id -> [the position of each sun]
+
+
+def suns_pos(sysid):
+    """Where every sun of the system is; some systems have several."""
+    if sysid not in sun_cache:
+        suns = [s["position"] for s in gp.call("list_landmarks", kind="sun").get("landmarks") or [] if s.get("position")]
+        if not suns:
+            return []
+        sun_cache[sysid] = suns
+    return sun_cache[sysid]
 
 
 def sun_pos(sysid):
-    if sysid not in sun_cache:
-        r = gp.call("list_landmarks", kind="sun")
-        suns = r.get("landmarks") or []
-        if not suns:
-            return None
-        sun_cache[sysid] = suns[0]["position"]
-    return sun_cache[sysid]
+    return next(iter(suns_pos(sysid)), None)
+
+
+def sun_heat(k, pos, suns):
+    """How hot it is at pos in full sun. The suns' heat adds up (T^4 = k^4 x the sum of 1/d^2): fits 8 sites of a system with three
+    suns to 0.5 K with a strength for each, to 17 K with one for all, as here (2026-12-31)."""
+    return k * sum(1 / max(1.0, math.dist(pos, s)) ** 2 for s in suns) ** .25
+
+
+def suns_gap(me, to, suns):
+    """sun_gap for the sun this line comes closest to, those on the way first."""
+    return min((sun_gap(me, to, s) for s in suns), key=lambda g: (not g[1], g[0]))
 
 
 def shade_geom(ship, ball):
@@ -1863,10 +1878,10 @@ def shade_geom(ship, ball):
         return None
     cd = d.get("centre_distance") or d.get("distance")
     c = [me[i] + d["direction"][i] * cd for i in range(3)]
-    sun = sun_pos(ship.get("solar_system_id"))
-    if not sun:
+    suns = suns_pos(ship.get("solar_system_id"))
+    if not suns:
         return None
-    return c, _norm([c[i] - sun[i] for i in range(3)])
+    return c, [-x for x in ss.toward(c, suns)[0]]
 
 
 def shade_spot(ship, ball, radius):
@@ -1981,12 +1996,12 @@ def _leap_point(p):
 
 def near_shade(ship):
     """A shaded spot behind any solid piece within 8 km, scenery included, or None."""
-    sun = sun_pos(ship.get("solar_system_id"))
-    if not sun:
+    suns = suns_pos(ship.get("solar_system_id"))
+    if not suns:
         return None
     me = ship["position"]
     q = gp.call("get_collision_shapes", reach=8000, max_triangles=15000)
-    p = ss.Shadows(ss.hulls(q), _norm([sun[i] - me[i] for i in range(3)])).best(ship.get("radius") or 50, most=8000)
+    p = ss.shade(ss.hulls(q), me, suns, ship.get("radius") or 50, most=8000)
     return [me[i] + p[i] for i in range(3)] if p else None
 
 
@@ -2289,6 +2304,7 @@ def cast_to(p):
 # The game casts to the gate as a site and picks the landing spot beside it. A hop at the gate's own position would
 # end inside its hull (18 km from centre to surface), and the game says such a cast is sure to break.
 SUN_FLOWN_M = 7.5e8       # the autopilot goes straight past the sun down to here: a cast 7.7e8 m from one arrived whole (2026-12-30)
+COLD_NAME = re.compile(r"(S\d+)?P\d+L\d")      # a planet's Lagrange point: P1L4, or S1P1L4 in a system with several suns
 SUN_NEVER_M = 5e9         # a cast that breaks near a star can strand the ship: too hot (800 K) to cast out again
 HULL_CLEAR_M = 5000       # casts made right beside a big hull have failed and still burned the fuel
 LIGHT_S = 299792458.0
@@ -3043,7 +3059,7 @@ def gtfo_far():
     """How far straight ahead to cast to land somewhere cold, in km, or None when that way only leads into the heat."""
     try:
         t = MineTools()
-        if not t.sun() or not t.heat_k():
+        if not t.suns() or not t.heat_k():
             return GTFO_KM[0]                 # nothing to go by: as it always did
         return t.cold_ahead(GTFO_KM[0])
     except Exception:
@@ -4580,7 +4596,7 @@ class MineTools:
     def analyzers(self):
         return [m["module_id"] for m in gp.call("list_modules").get("modules") or [] if m.get("type_name") == "Material Analyzer" and m.get("online")]
 
-    # travel, for Mine. Temperatures go with 1/sqrt(distance to the star), which fits every site of a system to 1 K.
+    # travel, for Mine
     def sysid(self):
         if not getattr(self, "_sys", None):               # one job stays in one system
             self._sys = gp.call("get_ship_state").get("solar_system_id")
@@ -4607,8 +4623,8 @@ class MineTools:
             t = time.time(); gp.call("get_temperature"); took.append(time.time() - t)
         return sorted(took)[1]
 
-    def sun(self):
-        return sun_pos(self.sysid())
+    def suns(self):
+        return suns_pos(self.sysid())
 
     def places(self):
         """(cold spots [{id, name, pos}], heat constant, sites [{id, name}]), read once per system in as few calls as possible: each can take seconds."""
@@ -4616,17 +4632,17 @@ class MineTools:
         if getattr(self, "_places", (None,))[0] != s:
             marks = {str(m.get("name")): m["position"] for m in gp.call("list_landmarks").get("landmarks") or [] if m.get("position")}
             rows = [{"id": int(t["target_id"]), "name": str(t.get("name") or "a site"), "d": t.get("distance") or 0} for t in gp.call("list_cast_targets").get("targets") or []]
-            sun, me, k = sun_pos(s), gp.call("get_ship_state").get("position"), 0
+            suns, me, k = suns_pos(s), gp.call("get_ship_state").get("position"), 0
             sites = sorted((r for r in rows if r["id"] >= SITE_IDS), key=lambda r: r["d"])
-            for r in sites[:4] if sun and me else []:
+            for r in sites[:4] if suns and me else []:
                 d = gp.call("get_direction", ball_id=r["id"])
                 m = next((str(b.get("text")) for b in gp.call("get_map_info", item_id=r["id"]).get("body") or [] if b.get("caption") == "Local Temperature"), "")
                 try:
                     r["pos"] = [me[i] + d["direction"][i] * d["centre_distance"] for i in range(3)]
-                    k = float(m.split()[0].replace(",", "")) * math.sqrt(math.dist(r["pos"], sun)); break
+                    k = float(m.split()[0].replace(",", "")) / sun_heat(1, r["pos"], suns); break
                 except (KeyError, ValueError, IndexError):
                     pass
-            cold = [dict(r, pos=marks[r["name"]]) for r in rows if r["id"] < SITE_IDS and r["name"] in marks and re.match(r"P\d+L\d", r["name"])]
+            cold = [dict(r, pos=marks[r["name"]]) for r in rows if r["id"] < SITE_IDS and r["name"] in marks and COLD_NAME.match(r["name"])]
             if k and cold:                                # anything missed: ask again next time
                 self._places = (s, cold, k, sites)
             return cold, k, sites
@@ -4634,8 +4650,8 @@ class MineTools:
 
     def sun_k(self, pos):
         """How hot a site at pos is, or None when the game doesn't say."""
-        k, sun = self.places()[1], self.sun()
-        return k / math.sqrt(max(1.0, math.dist(pos, sun))) if sun and k else None
+        k, suns = self.places()[1], self.suns()
+        return sun_heat(k, pos, suns) if suns and k else None
 
     def sites(self):
         rows = self.places()[2]
@@ -4648,10 +4664,10 @@ class MineTools:
 
     def cast(self, pos, name, target=None):
         """Returns "" once landed, or why not. Never on a line that runs close past the sun."""
-        me, sun = gp.call("get_ship_state").get("position"), self.sun()
-        if not me or not sun:
+        me, suns = gp.call("get_ship_state").get("position"), self.suns()
+        if not me or not suns:
             return "no ship or sun position"
-        near, passing = sun_gap(me, pos, sun)
+        near, passing = suns_gap(me, pos, suns)
         if passing and near < SUN_NEVER_M:
             return "the way there runs too close past the sun"
         q = cast_quote({"pos": pos, "target": target, "exact": True}, me)
@@ -4661,15 +4677,15 @@ class MineTools:
 
     def escape(self):
         """Cast to somewhere cold, the quickest one to turn to. Returns "" once there."""
-        me, sun, f = gp.call("get_ship_state").get("position"), self.sun(), gp.call("get_flight_input").get("forward")
-        if not me or not sun or not f:
+        me, suns, f = gp.call("get_ship_state").get("position"), self.suns(), gp.call("get_flight_input").get("forward")
+        if not me or not suns or not f:
             return "no ship or sun position"
         rows, (cold, k, _) = [], self.places()
         for r in cold:
             d = math.dist(me, r["pos"])
-            if d < 2e10 or k / math.sqrt(max(1.0, math.dist(r["pos"], sun))) > 260:
+            if d < 2e10 or sun_heat(k, r["pos"], suns) > 260:
                 continue
-            near, passing = sun_gap(me, r["pos"], sun)
+            near, passing = suns_gap(me, r["pos"], suns)
             if not passing:
                 rows.append((-sum(f[i] * (r["pos"][i] - me[i]) / d for i in range(3)), r))
         why = "no cold spot to cast to"
@@ -4688,13 +4704,13 @@ class MineTools:
     def cold_ahead(self, km=FLEE_KM):
         """How far straight ahead (km) the nearest spot lies that isn't hot in full sun, or None: then the ship has to turn.
         A short hop from a hot site comes down in the open sun, with nothing to hide behind."""
-        me, sun, f, k = gp.call("get_ship_state").get("position"), self.sun(), gp.call("get_flight_input").get("forward"), self.heat_k()
-        if not me or not sun or not f or not k:
+        me, suns, f, k = gp.call("get_ship_state").get("position"), self.suns(), gp.call("get_flight_input").get("forward"), self.heat_k()
+        if not me or not suns or not f or not k:
             return None
         while km <= FLEE_MAX_KM:
             to = [me[i] + f[i] * km * 1000 for i in range(3)]
-            if k / math.sqrt(max(1.0, math.dist(to, sun))) <= FLEE_K:
-                return None if sun_gap(me, to, sun)[1] else km
+            if sun_heat(k, to, suns) <= FLEE_K:
+                return None if suns_gap(me, to, suns)[1] else km
             km *= 1.25
         return None
 

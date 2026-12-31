@@ -31,10 +31,12 @@ FUEL_KEEP = 0.20           # don't leave for another rock with less than this in
 HULL_HURT = 0.03           # stop when this much more of the hull is gone than at the start
 MISS_LOOK_S = 12.0         # sooner after a miss
 SHAPE_S = 30.0             # read what is left of the rock at most this often: it costs the game time
-HOT_K = 400                # where the sun heats a ship past this, Mine only works from shade
+HOT_K = 400                # the sun does no harm up to here, whatever the ship; Mine goes to new sites by itself only below it
+OWN_K = 85                 # a ship ends up at most about this much above the outside (2026-12-31: 409 K outside, never past 491 K)
+LINE_K = 740               # never let the ship get hotter than this, whatever the pilot wears: from 800 K it can't cast out any more
 SUN_K_S = 4.0              # an unshaded ship warms up about this fast near a star (measured 2026-12-29: 3-4 K a second)
 EARLY_K = 40               # leave this much before the pilot starts to suffer: the game can take seconds to answer
-COOL_K = 220               # cool down to this before going back in
+COOL_BY = 280              # cool down this far below the line before going back in
 LAG_S = 0.8                # no hot site while the game answers slower than this
 SHELL_MAX = 70             # injury points of 100, so 30 health left: too hurt to go anywhere hot (the user's rule)
 HEALS = 5                  # Homeostatic Inoculations one job may use
@@ -161,9 +163,9 @@ class Miner:
         views = [ss.Shadows(pieces, u) for u in dirs]
         if all(v.cover([0, 0, 0], r) >= 0 for v in views):
             return [0, 0, 0]
-        sun, me = self.x.sun(), self.x.call("get_ship_state").get("position")
-        if sun and me and (self.x.sun_k(me) or 0) > HOT_K:       # near a star it has to be shade as well
-            views.append(ss.Shadows(pieces, unit([sun[i] - me[i] for i in range(3)])))
+        suns, me = self.x.suns(), self.x.call("get_ship_state").get("position")
+        if suns and me and (self.x.sun_k(me) or 0) > self.hot:   # near a star it has to be shade as well
+            views += [ss.Shadows(pieces, u) for u in ss.toward(me, suns)[1]]
         spots = [p for n in range(len(dirs)) for p in [views[n].best(r, most=HIDE_M, also=[v for k, v in enumerate(views) if k != n])] if p]
         return min(spots, key=lambda p: math.hypot(*p)) if spots else None
 
@@ -220,12 +222,23 @@ class Miner:
             _, rats = self.lookout()
 
     # ---------- heat ----------
+    line, hot = 500, HOT_K                                # where heat starts to hurt the pilot; the hottest outside the ship can sit in for good
+
+    def temp(self):
+        """(ship, outside) in kelvin. The line is the pilot's own: a heat raiment (Thermal Shroud) raises it."""
+        t = self.x.call("get_temperature")
+        self.line = min(t.get("overheat_at") or 500, LINE_K)
+        self.hot = max(HOT_K, self.line - OWN_K)
+        return t.get("internal") or 0, t.get("external") or 0
+
+    def cooled(self, k, out):
+        return k <= min(self.line - 30, max(self.line - COOL_BY, out + 60))
+
     def warm(self):
         """(ship, outside) in kelvin. Raises Heat once the pilot starts to take harm: from there it is about 100 s to an injury."""
-        t = self.x.call("get_temperature")
-        k, out = t.get("internal") or 0, t.get("external") or 0
-        if out > HOT_K and k >= (t.get("overheat_at") or 500) - EARLY_K:
-            raise Heat(f"the ship is at {k:,.0f} K in the sun")
+        k, out = self.temp()
+        if out > HOT_K and k >= self.line - (EARLY_K if out > self.hot else 0):      # in milder sun it hardly gets there, and creeps
+            raise Heat(f"the ship is at {k:,.0f} K, and {self.line:,.0f} K starts to hurt")
         return k, out
 
     def cool(self):
@@ -237,14 +250,15 @@ class Miner:
         if why:
             raise Stop("COULDN'T CAST OUT OF THE HEAT, take over: " + why)
         for _ in range(100):
-            t = self.x.call("get_temperature")
-            if (t.get("external") or 0) > HOT_K:
+            k, out = self.temp()
+            if out > self.hot:
                 raise Stop("still in the sun after casting out: take over")
-            if (t.get("internal") or 0) <= COOL_K:
+            if self.cooled(k, out):
                 return
-            self.x.say(f"mining: cooling off, {t.get('internal') or 0:,.0f} K")
+            self.x.say(f"mining: cooling off, {k:,.0f} K")
             self.x.sleep(5); self.halted()
-        raise Stop("the ship doesn't cool down")
+        if k > self.line - 60:
+            raise Stop("the ship doesn't cool down")
 
     def drop_in(self, rock):
         """Cast straight into the shadow behind a rock near the star. Returns "" or why not."""
@@ -254,12 +268,12 @@ class Miner:
         if lag > LAG_S:
             raise Stop(f"the game takes {lag:.1f} s to answer, too slow for a hot site: bring its window to the front and try again")
         me = self.x.call("get_ship_state").get("position")
-        sun = self.x.sun()
-        if not me or not sun:
+        suns = self.x.suns()
+        if not me or not suns:
             raise Stop("the game doesn't say where the ship or the sun is")
-        away = unit([rock["pos"][i] - sun[i] for i in range(3)])
-        p = [rock["pos"][i] + DROP_M * away[i] for i in range(3)]
-        if (self.x.call("get_temperature").get("internal") or 0) > COOL_K + 30 or math.dist(me, p) < FAR_M:
+        light, _ = ss.toward(rock["pos"], suns)
+        p = [rock["pos"][i] - DROP_M * light[i] for i in range(3)]
+        if self.temp()[0] > self.line - COOL_BY + 30 or math.dist(me, p) < FAR_M:
             self.cool()
         self.x.say(f"mining: casting into the shade of {rock['name']}")
         self.travelled = True
@@ -268,7 +282,7 @@ class Miner:
         if why:
             return why
         self.x.sleep(2)
-        if self.warm()[1] > HOT_K:                        # a small rock, or it has gone: don't sit there
+        if self.warm()[1] > self.hot:                     # a small rock, or it has gone: don't sit there
             self.cool()
             return "its shadow doesn't cover the ship"
         self.shade = True
@@ -277,12 +291,12 @@ class Miner:
     def shade_spot(self, centre=None, most=1e9, own=True):
         """(way there from the ship, metres) to the nearest shade by the shapes around us, or None. centre: the rock, seen from the
         ship; the spot must then have a free line to it and its ore in reach. own: the rock's own shadow counts too."""
-        me, sun = self.x.call("get_ship_state"), self.x.sun()
-        if not me.get("position") or not sun:
+        me, suns = self.x.call("get_ship_state"), self.x.suns()
+        if not me.get("position") or not suns:
             return None
         q = self.x.call("get_collision_shapes", reach=12000, max_triangles=15000)
         skip = rs.rock_objects(q, centre) if centre and not own else ()
-        p = ss.Shadows(ss.hulls(q, skip), unit([sun[i] - me["position"][i] for i in range(3)])).best(me.get("radius") or 50, centre, 2300, most)
+        p = ss.shade(ss.hulls(q, skip), me["position"], suns, me.get("radius") or 50, near=centre, reach=2300, most=most)
         return p and (p, math.hypot(*p))
 
     def fly_by(self, p, what):
@@ -305,7 +319,7 @@ class Miner:
                 break
         self.x.call("stop")
         self.x.sleep(2)
-        return (self.x.call("get_temperature").get("external") or 0) <= HOT_K
+        return self.temp()[1] <= self.hot
 
     def hurt(self):
         """Down to 30 health and nothing aboard to heal with."""
@@ -319,29 +333,29 @@ class Miner:
 
     def cover(self):
         """Into the nearest shade here and cool down. Casts out only when there is none or the pilot can't take more."""
-        if (self.x.call("get_temperature").get("external") or 0) > HOT_K:
+        if self.temp()[1] > self.hot:
             for _ in range(2):
                 spot = None if self.hurt() else self.shade_spot()
                 if not spot:
                     break
                 if self.fly_by(spot[0], "the nearest shade"):
                     break
-            if (self.x.call("get_temperature").get("external") or 0) > HOT_K:
+            if self.temp()[1] > self.hot:
                 return self.cool()
         for _ in range(100):
-            t = self.x.call("get_temperature")
-            if (t.get("internal") or 0) <= COOL_K:
+            k, out = self.temp()
+            if self.cooled(k, out):
                 return
-            if (t.get("external") or 0) > HOT_K:
+            if out > self.hot:
                 return self.cool()
-            self.x.say(f"mining: cooling off in the shade, {t.get('internal') or 0:,.0f} K")
+            self.x.say(f"mining: cooling off, {k:,.0f} K")
             self.x.sleep(5); self.halted()
 
     def other_shade(self, ball, d):
         """In the shade of the rock we are about to eat: move behind something else if that is close, with a free line to the rock."""
         cd = d.get("centre_distance") or d["distance"]
         k = self.warm()[0]
-        most = max(0.0, (460 - k) / SUN_K_S) * max(20, self.x.call("get_ship_state").get("max_speed") or 0) * 0.6      # what the ship can fly before it gets hot
+        most = max(0.0, (self.line - EARLY_K - k) / SUN_K_S) * max(20, self.x.call("get_ship_state").get("max_speed") or 0) * 0.6      # what the ship can fly before it gets hot
         spot = self.shade_spot([c * cd for c in d["direction"]], min(most, 6000), own=False)
         if spot and spot[1] >= 50 and not self.fly_by(spot[0], "shade that stays"):
             raise Heat("the new spot isn't shaded")
@@ -352,7 +366,7 @@ class Miner:
         if me and math.dist(me, rock["pos"]) < 15000:
             if self.hurt():
                 raise Stop("your pilot is too badly hurt for the heat here")
-            here = (self.x.call("get_temperature").get("external") or 0) <= HOT_K and math.dist(me, rock["pos"]) < 2300
+            here = self.temp()[1] <= self.hot and math.dist(me, rock["pos"]) < 2300
             spot = None if here else self.shade_spot([rock["pos"][i] - me[i] for i in range(3)])
             if here or spot and self.fly_by(spot[0], f"shade by {rock['name']}"):
                 self.shade = True
@@ -1128,7 +1142,7 @@ class Miner:
             v, ships = self.danger()
             at = self.at(ball)
             at = at and self.spot(at)
-            if at and (self.x.sun_k(at) or 0) > HOT_K and self.warm()[1] > HOT_K:
+            if at and (self.x.sun_k(at) or 0) > self.hot and self.warm()[1] > self.hot:
                 why = self.go_in({"pos": at, "name": name})
                 ball = None if why else self.locate({"pos": at, "name": name})
                 if not ball:
@@ -1195,7 +1209,7 @@ class Miner:
         misses = turns = 0
         try:
             rock = {k: self.plan[k] for k in ("ball", "mem", "name", "pos") if self.plan.get(k)}
-            self.hold()
+            self.hold(); self.temp()
             while True:
                 try:
                     self.halted()
@@ -1211,7 +1225,7 @@ class Miner:
                     if rock.get("ball") and not rock.get("pos"):
                         d = self.at(rock["ball"])
                         rock["pos"] = d and self.spot(d)
-                    near_star = bool(rock.get("pos")) and (self.x.sun_k(rock["pos"]) or 0) > HOT_K
+                    near_star = bool(rock.get("pos")) and (self.x.sun_k(rock["pos"]) or 0) > self.hot
                     if near_star:
                         self.fuel_ok(v)
                     ball = None if near_star else rock.get("ball") or self.find(rock, v, ships)
@@ -1289,7 +1303,7 @@ class Miner:
         trouble = "attacking" in why or "locking" in why or "taking damage" in why or "another player" in why or "hostile" in why and (self.travelled or self.cutting)
         if self.x.stopped() or "you took" in why or "take over" in why or "moved away" in why or not (self.travelled or trouble):
             return why
-        if not trouble and ((self.x.call("get_temperature").get("external") or 0) > HOT_K or self.shade):
+        if not trouble and (self.temp()[1] > self.hot or self.shade):
             try:
                 self.cover()
                 return why

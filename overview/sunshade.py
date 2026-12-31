@@ -9,6 +9,7 @@ from rockshape import _dot, _sides, _triples
 
 CLEAR_M = 150              # stay this far off the hull that gives the shade
 EDGE_M = 15                # and this far inside the edge of the shadow
+WEAK_SUN = 0.05            # in a system with several suns: one with less than this share of the strongest one's heat doesn't count
 SUN_WIDTH = 0.03           # a shadow narrows this much per metre behind the hull (a near star is a wide lamp)
 
 
@@ -61,6 +62,24 @@ def _inside(line, p):
                for a, b in zip(line, line[1:] + line[:1]))
 
 
+def toward(pos, suns):
+    """(the way to the light as a whole, [the way to each sun that counts]) from pos. Heat falls with the square of the distance."""
+    rows = []
+    for s in suns:
+        d = math.dist(s, pos) or 1
+        rows.append(([(s[i] - pos[i]) / d for i in range(3)], 1 / d ** 2))
+    rows = [r for r in rows if r[1] >= WEAK_SUN * max(w for _, w in rows)]
+    mid = [sum(u[i] * w for u, w in rows) for i in range(3)]
+    n = math.hypot(*mid) or 1
+    return [c / n for c in mid], [u for u, _ in rows]
+
+
+def shade(pieces, pos, suns, r, **k):
+    """The nearest spot out of every sun that counts, metres from the ship, or None. k: as for Shadows.best."""
+    mid, each = toward(pos, suns)
+    return Shadows(pieces, mid).best(r, also=[Shadows(pieces, u) for u in each] if len(each) > 1 else (), **k)
+
+
 class Shadows:
     def __init__(self, pieces, sun):
         self.sun, (self.a, self.b) = sun, _sides(sun)
@@ -91,10 +110,12 @@ class Shadows:
         return all(self.gap(n, p) > r for n in range(len(self.rows)))
 
     def clear_line(self, p, q):
-        """No piece between p and q."""
+        """No piece between p and q. The one q lies in, the rock itself, isn't in the way."""
         d = [q[i] - p[i] for i in range(3)]
         L = math.hypot(*d) or 1
         for n, (_, _, _, mid, size) in enumerate(self.rows):
+            if math.dist(mid, q) < size / 2 or self.gap(n, q) <= 0:
+                continue
             t = max(0.0, min(1.0, sum((mid[i] - p[i]) * d[i] for i in range(3)) / L ** 2))
             if math.dist(mid, [p[i] + t * d[i] for i in range(3)]) >= size:
                 continue
