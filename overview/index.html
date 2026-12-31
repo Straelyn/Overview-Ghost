@@ -407,6 +407,7 @@
   <div class="foot">
     <div class="fline"><div class="who" id="who">Click a row to select</div></div>
     <div class="fg">
+      <button class="btn" data-a="scoop" title="Fly to and take everything loose (ore, salvage, cut debris, modules) and your own turrets in this range. Cans, wrecks and other people's turrets are left alone: right-click one and pick Scoop it.">Scoop</button>
       <button class="btn" data-a="scoop_one" title="Fetch this one thing">Take it</button>
       <button class="btn" data-a="salvage" title="Hold your Cutting Lasers on this wreck or its debris until it's cut up. Pick it again to stop">Salvage</button>
       <button class="btn" data-a="dscan" title="D-scan it with a 5 degree cone">Scan it</button>
@@ -429,7 +430,6 @@
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
-      <button class="btn" data-a="scoop" title="Fly to and take everything loose (ore, salvage, cut debris, modules) and your own turrets in this range. Cans, wrecks and other people's turrets are left alone: right-click one and pick Scoop it.">Scoop</button>
       <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
       <button class="btn" data-a="mine" title="Fly to the selected asteroid, cut it with every Cutting Laser and take the ore. Stops by itself when the hold is full, when something shoots you or another player shows up (it casts out then), or when you take the controls.">Mine</button><div class="seg" id="mined" title="One rock: stop when it's done. Keep going: move on to the next rock of the same family"></div>
     </div>
@@ -778,6 +778,7 @@ function actsFor(o, route){
   if (route && route.next) add('autopilot');
   if (ctx.fireOn || ctx.active || ctx.threat) add('fire');      // in a fight it stays, whatever row is picked
   if (cutOn()) add('salvage');
+  add('scoop');                                    // always there, whatever is picked
   return out;
 }
 function canDo(a, b){

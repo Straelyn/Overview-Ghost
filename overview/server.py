@@ -3599,6 +3599,14 @@ def weapons():
     return out
 
 
+TOOLS = ("extractor", "analyzer")         # they fire like guns, but pull crude and read rocks: never at an enemy
+
+
+def arms():
+    """What Fire shoots with: the weapons and Cutting Lasers, not the tools."""
+    return {m: g for m, g in weapons().items() if not any(t in g["name"].lower() for t in TOOLS)}
+
+
 SIGHT_S = 3.0             # look this often whether something stands between us and the target
 SIGHT_W = 60              # the guns sit off the ship's centre: a beam this wide should fit through too
 SHOT_LOG = os.path.join(DATA, "shots.jsonl")      # every slug with its aim, on this PC only: to compare with the combat log
@@ -3652,7 +3660,7 @@ def fire_loop():
     lag = 0.2                                     # how long a fire call takes
     sight, sight_t, axes = (None, ""), 0, {}      # is the way clear, when we looked, and how the ship lies
     try:
-        guns, guns_t = weapons(), time.time()
+        guns, guns_t = arms(), time.time()
         if not guns:
             fire["status"] = "fire: no weapon fitted"; return
         last_ok = time.time()
@@ -3674,7 +3682,7 @@ def fire_loop():
                 fire["ask"] = (str(act), time.time())
                 fire["status"] = f"NOT firing: the game doesn't say whose {no[1]} is, it may be a tribemate's. Press Fire again to shoot it anyway"; break
             if time.time() - guns_t >= GUNS_S:
-                fresh = weapons()
+                fresh = arms()
                 if fresh:
                     guns, guns_t = fresh, time.time()
             t0 = time.time()
@@ -3797,6 +3805,8 @@ CUT_TRIES = 6             # fresh starts for a beam that is drawn but cuts nothi
 CUT_WAIT_S = 20.0         # stop when no laser could fire for this long
 CUT_WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated",
            "MiningLaserTooWeak": "lens too weak for this"}
+CUT_DONE = "MiningTargetYieldsNothing"     # the game's word for a piece that is cut out. It stays on grid, so nothing else shows it
+cut_out = {}              # pieces cut out: ball id -> when
 cut = Slot(on=False, status="", stop=False, held=())
 mine_log = minelog.Log(os.path.join(DATA, "mining-log.jsonl"))
 hand_mining = handmine.HandMining(lambda *a, **k: gp.call(*a, **k), rock_memory, lambda row: mine_log.add(row))      # looked up when used: the Saints link listens in on it
@@ -3815,11 +3825,19 @@ def cut_target(ball):
     def at(x):
         return [k * x["distance"] for k in world_dir(x["azimuth"], x["elevation"])]
     near = [(math.dist(at(x), at(o)), str(x["ball_id"])) for x in rows
-            if x.get("group_name") == CUTTABLE and x.get("azimuth") is not None] if o.get("azimuth") is not None else []
+            if x.get("group_name") == CUTTABLE and x.get("azimuth") is not None and str(x["ball_id"]) not in cut_out] if o.get("azimuth") is not None else []
     near = [n for n in near if n[0] <= CUT_NEAR_M]
     if not near:
-        raise ValueError("nothing to cut at this wreck: lasers only cut Salvageable Debris, the wreck itself is looted")
+        raise ValueError("nothing left to cut at this wreck: lasers only cut Salvageable Debris, the wreck itself is looted")
     return min(near)[1]
+
+
+def cut_empty(held):
+    """Did the game just say there is nothing left in what these lasers are on? One read serves them all."""
+    if not held:
+        return False
+    b = gp.call("get_beam_state", module_id=next(iter(held)))
+    return any(f.get("reason") == CUT_DONE and f.get("module_id") in held and f.get("at", 0) > held[f["module_id"]] for f in b.get("failures") or [])
 
 
 def cut_loop(ball):
@@ -3840,6 +3858,9 @@ def cut_loop(ball):
             d = gp.call("get_direction", ball_id=ball)
             if "direction" not in d:
                 cut["status"] = "salvage: all cut up, Scoop picks up the pieces" if seen else "salvage: it's no longer there"; return
+            if cut_empty(held):                      # every laser goes off at once, no second try
+                cut_out[str(ball)] = time.time()
+                cut["status"] = "salvage: all cut up, Scoop picks up the pieces"; return
             now, dist = time.time(), d.get("distance") or 0
             if dist > REACH_M["Cutting Laser"]:
                 for m in list(held):
@@ -3907,7 +3928,7 @@ def cut_loop(ball):
             if all(tries.get(m, 0) > CUT_TRIES for m in guns) or time.time() - last_ok > CUT_WAIT_S and not held:
                 cut["status"] = "salvage stopped: " + (why or "no laser could fire"); return
             cut["status"] = f"salvaging ({dist / 1000:,.1f} km) · {len(held)}/{len(guns)} lasers" + (" · " + why if why else "")
-            nap(cut, CUT_TICK)
+            nap(cut, CUT_TICK / 2)
         cut["status"] = "salvage lasers off"
     except Exception as e:
         cut["status"] = f"salvage stopped on error: {e}"
