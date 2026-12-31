@@ -604,6 +604,29 @@ class Mine(unittest.TestCase):
         print("clump", round(part, 4), round(cut, 4), ore); self.assertGreater(cut, 3 * part); self.assertGreaterEqual(ore["Bitumen"], 7)
         self.assertIn("no more Bitumen", self.logged[-1]["end"])
 
+    def test_a_dry_spot_does_not_end_the_rock(self):
+        """2026-12-31, live: 72 m³ without Brimstone at one spot ended the job, with 8.5% spots left on the map."""
+        g, got = Blocks(), {}
+        lumps = [sorted((p for p in g.v if p[0] < -100), key=lambda p: math.dist(p, c))[:9] for c in ((-160, -120, 80), (-160, 120, -80))]
+        for p in g.v: g.v[p] = "Bitumen" if p in lumps[0] + lumps[1] else "Clinker"
+        g.gives = {"Bitumen": "Bitumen", "Clinker": "Clinker"}
+        mem = SimpleNamespace(ball_of=lambda i: None, of_system=lambda s: [], map_of=lambda b: got.get("m", []), scanned=lambda b, a: None, set_map=lambda b, m: got.update(m=m))
+        self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
+        for p in lumps[0]: g.v[p] = "Clinker"             # the map is wrong there
+        g.at[g.t + 4000] = lambda: setattr(g, "stop", True)
+        with mock.patch.object(mining, "DRY_M3", 4), mock.patch.object(mining.rs, "best_share", lambda *a: 1.0): self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bitumen"}, memory=mem)
+        print("dry spot", g.ore, self.logged[-1]["end"]); self.assertGreaterEqual(g.ore.get("Bitumen", 0), 6); self.assertLess(g.t, 6000)
+
+    def test_the_wanted_ore_is_taken_first(self):
+        g, mem, _ = self.mapped(); order, take, pending = [], g.c_take, []
+        def c_take(ball_id):
+            left = {p[0] for p in g.piles.values()}
+            if len(left) > 1: order.append(g.piles[ball_id][0])
+            return take(ball_id)
+        g.c_take = c_take; g.piles = {f"x{i}": (k, 1, [g.pos[0] + 100 + i, g.pos[1], g.pos[2]]) for i, k in enumerate(["Clinker"] * 6 + ["Bloom"] * 2)}
+        g.at[g.t + 60] = lambda: setattr(g, "stop", True)
+        self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bloom"}, memory=mem); self.assertEqual(order[:2], ["Bloom", "Bloom"], order)
+
     def test_a_rare_ore_spread_out_still_gets_cut(self):
         part, cut, ore = self.rare(lambda v: v[40::110])
         print("spread", round(part, 4), round(cut, 4), ore); self.assertGreater(sum(ore.values()), 20)

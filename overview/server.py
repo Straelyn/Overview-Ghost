@@ -4622,6 +4622,8 @@ def scoop(rng, part=None):
     groups, hold_t, spent = set(), -1e9, 0.0       # groups without piles; when the hold was read; seconds the last look took
     rest = lambda: nap(job, min(SCOOP_REST_MAX_S, max(SCOOP_TICK_S, spent * (1 / GAME_SHARE - 1))))
     fails = {}                                     # pile -> flights or takes that failed: one more try each
+    wanted = (part or {}).get("wanted") or ()      # Mine: the ore it is after comes first, then the nearest
+    order = lambda o: (o.get("type_name") not in wanted, o["distance"])
     alone = False                                  # the last round: only the ones that didn't come, one at a time
     end = ""
 
@@ -4696,7 +4698,7 @@ def scoop(rng, part=None):
                 room, hold_t = gp.call("list_cargo").get("containers"), now
                 if room and sum(max(0, c.get("free") or 0) for c in room) < 1:
                     end = "hold full"; break
-            p = min(todo, key=lambda o: o["distance"])
+            p = min(todo, key=order)
             b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
             if p["distance"] > TAKE_M:
                 why = fly_to_pile(b, name, part and part.get("watch"))
@@ -4724,7 +4726,7 @@ def scoop(rng, part=None):
             sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
             more = [o for o in todo if o is not p and o["distance"] <= TAKE_M - 200]
             if more and not alone and sum(not f["gone"] for f in sent.values()) < IN_REEL:      # a second one from the same look
-                p = min(more, key=lambda o: o["distance"]); b = str(p["ball_id"])
+                p = min(more, key=order); b = str(p["ball_id"])
                 if not gp.call("take", ball_id=b).get("code"):
                     jlog(f"scoop: taking {p.get('type_name') or 'pile'} ({n} aboard, {len(todo) + len(sent) - 1} to go)")
                     sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
@@ -5020,8 +5022,9 @@ class MineTools:
                 jlog("mining: out of reach, but it's hot here and no cold spot worked: " + bad)
         return ""
 
+    wanted = ()                                           # ore types Scoop takes first
     def scoop(self, rng, watch=None):
-        part = {"watch": watch}
+        part = {"watch": watch, "wanted": self.wanted}
         scoop(rng, part)
         return part["why"], bool(part["why"])
 

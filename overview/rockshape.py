@@ -180,6 +180,11 @@ def average(rockmap, ores):
     return sum(n for q in rockmap for o, n in q["got"].items() if o in ores) / every if every else 0.0
 
 
+def fresh(points, spent, u, far):
+    """The points away from the spots where the map promised ore and none came."""
+    return [p for p in points if all(beside(p, q, u, far) >= PATCH_M for q in spent)] if spent else points
+
+
 def best_share(rockmap, points, ores):
     """The richest spot a beam can reach now."""
     return max((share(rockmap, p, ores) or 0 for p in points), default=0.0)

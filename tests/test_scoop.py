@@ -61,6 +61,20 @@ class Scoop(unittest.TestCase):
             ov.job.update(running=False, stop=False, why="", end=None); ov.scoop(5000)
         self.assertEqual(f.piles, {}); self.assertIn("6 piles aboard", ov.job["end"]["text"]); self.assertNotIn("left", ov.job["end"]["text"])
 
+    def test_mine_gets_its_ore_first(self):
+        """The Brimstone lay farthest out, and came last (2026-12-31)."""
+        f = Field(piles=8); real, took = f.call, []
+        def call(c, **a):
+            r = real(c, **a)
+            if c == "list_nearby":
+                for o in r["objects"]: o["type_name"] = "Brimstone" if o["ball_id"] in ("6", "7") else o["type_name"]
+            if c == "take": took.append(str(a["ball_id"]))
+            return r
+        f.call = call; part = {"wanted": {"Brimstone"}}
+        with mock.patch.object(ov, "gp", f), mock.patch.object(ov, "time", mock.Mock(time=f.time, sleep=f.sleep, strftime=lambda *a: "")), mock.patch.object(ov, "LOG", os.devnull):
+            ov.job.update(running=True, stop=False, why="", end=None); ov.scoop(5000, part); ov.job.update(running=False)
+        self.assertEqual((took[:3], f.aboard, part["why"]), (["6", "7", "0"], 8, ""))
+
     def test_stop_ends_the_rest_at_once(self):
         f = Field(wrecks=2000, stacks=4000); sleep = f.sleep; asked = []
         def stop(s):
