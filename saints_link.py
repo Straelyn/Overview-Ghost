@@ -12,11 +12,11 @@ fires, moves items or draws anything: every command below is a reading one and n
     link.info()["list"]                            # the pilot's shopping list from the Alchemy Lab, read again every five minutes
 
 The key is made for this app alone: thesaintsforge.com/connect, "Ghost Suite", Allow. With it go Map reports, facts about systems,
-scanned rocks, mining runs and the pilot's own place, ship, hold and bases (only the pilot sees those), and the Lab's shopping list comes back.
+scanned rocks with the site they were at, mining runs and the pilot's own place, ship, hold and bases (only the pilot sees those), and the Lab's shopping list comes back.
 To try it out, take the Test key from the same page: every report is checked and answered, and nothing is stored.
 A part that the site does not have yet answers 403, 404 or 503. That is no error: it is asked again an hour later.
 """
-import base64, ctypes, hashlib, json, os, re, threading, time, urllib.error, urllib.request
+import base64, ctypes, hashlib, json, math, os, re, threading, time, urllib.error, urllib.request
 
 SITE = "https://www.thesaintsforge.com"
 MATERIALS = {"Metallic", "Silicate", "Carbonaceous", "Sulfide", "Volatile"}
@@ -29,6 +29,7 @@ DAY, WEEK, PAUSE_S = 86400, 7 * 86400, 1.0             # one question a second a
 OLDER_A_ROUND = 5                      # systems the pilot was in before, a round: the backlog of a new key goes out in minutes
 NAMES_A_ROUND, RUNS_FULL = 20, 20      # calls for the star map a round; so many finished rocks go before the quarter of an hour is over
 SCAN_S, SCAN_LEAST, SCANS_A_ROUND, SCANS_KEPT = 180, 0.05, 10, 300      # a scan goes when it has not grown for three minutes; less than a twentieth of a rock says little about it
+AT_M, MOVED_M = 1_000_000, 20_000      # at a site: within 1,000 km of its middle (the next one is a million km away); looked at again after 20 km
 APP, KEYS = "ghost-suite", ("ghost-suite", "test")          # the keys this file takes: its own, and the test key
 KEY = re.compile(r"[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}")
 NAME = re.compile(r"([A-Z0-9]{3}[|-][A-Z0-9]{3}|[A-Z0-9]\.[A-Z0-9]{3}\.[A-Z0-9]{3})")
@@ -82,6 +83,21 @@ def sites(map_info):
         if c.get("kind") == "site" and text_ok(c.get("name")):
             n[c["name"]] = n.get(c["name"], 0) + 1
     return dict(sorted(n.items())[:60])
+
+
+def spots(map_info):
+    """get_map_info: every site and stargate by its id: (name, which one of that name, in the game's own order)."""
+    n, out = {}, {}
+    for c in rows(map_info, "celestials"):
+        name, kind = c.get("name"), str(c.get("kind")).lower()
+        if kind in ("site", "stargate") and text_ok(name, 60) and number(c.get("item_id")):
+            out[number(c["item_id"])] = (kind, name, n.get(name, 0))
+            n[name] = n.get(name, 0) + 1
+    return out
+
+
+def tag(site):
+    return f"@{site['name']}#{site['n']}" if site else ""
 
 
 def rocks(nearby):
@@ -209,6 +225,8 @@ class Link:
         self.keyfile, self.file = os.path.join(folder, "saints-key.dat"), os.path.join(folder, "saints-link.json")
         self.lock, self.wake = threading.RLock(), threading.Event()
         self.said, self.refused, self.not_yet, self.again, self.fails, self.when, self.cart = "", False, {}, 0, 0, {}, None
+        self.been, self.site_at = [], (0, 0)          # (when, pilot, system, site) of the last looks; the site the rocks around were last told for
+        self.lay, self.spot = (0, {}), None           # what the map of this system lists; where the ship was last: (pilot, system, position, id, what the list left out)
         self.mem = {"on": False, "runs": [], "scans": {}, "pilot": "", "others": {}, **{k: {} for k in OWN}}
         try:
             with open(self.file, encoding="utf-8") as f:
@@ -300,9 +318,12 @@ class Link:
         i, amount = sha(f"{self._about(self.key).get('p')}|{rock}")[:16], s["voxels"] * s["analyzed"]
         with self.lock:
             kept = self.mem["scans"]
-            if amount <= kept.get(i, {}).get("amount", 0) * 1.01:
-                return
-            kept[i] = {"t": self.clock(), "amount": amount, "body": {"id": i, "at": utc(self.clock()), "system_id": system, **{k: s[k] for k in ("name", "pieces", "analyzed", "mix", "traits")}, "voxels": round(s["voxels"])}}
+            old = kept.get(i, {})
+            if amount <= old.get("amount", 0) * 1.01:     # nothing new, but where it is was not known yet, and now it is: told again, with that
+                if "site" in old or "body" in old or not self.been or self.been[-1][2] != system or not self.been[-1][3]:
+                    return
+                amount = old["amount"]
+            kept[i] = {"t": self.clock(), "amount": amount, "told": old.get("told", 0 if "body" in old else old.get("amount", 0)), **({"site": old["site"]} if "site" in old else {}), "body": {"id": i, "at": utc(self.clock()), "system_id": system, **{k: s[k] for k in ("name", "pieces", "analyzed", "mix", "traits")}, "voxels": round(s["voxels"])}}
             for old in sorted(kept, key=lambda k: kept[k]["t"])[:-SCANS_KEPT]:
                 del kept[old]
 
@@ -341,7 +362,10 @@ class Link:
                 return
             if self.walk or self._due("list", LIST_S, now, self.me[0]):
                 self._names(now)
-            if self._due("here", HERE_S, now, here):
+            site = self._place(here, ship).get("site")
+            if site or self.site_at[0] != here:           # another site: look around there too, not only every quarter of an hour
+                self.site_at = (here, tag(site))
+            if self._due("here", HERE_S, now, self.site_at):
                 self._system(here, now, True)
             else:
                 self._older(now, here)
@@ -362,15 +386,26 @@ class Link:
             with self.lock:
                 self._save()
 
+    def _where(self, t, system):
+        """The site the ship was at at that time, None when that is not sure: the look before and the look after must say the same."""
+        before, after = next((b for b in reversed(self.been) if b[0] <= t), None), next((b for b in self.been if b[0] >= t), None)
+        return before[3] if before and after and before[1:] == after[1:] and before[2] == system else None
+
     def _scans(self, now):
         with self.lock:
+            for x in self.mem["scans"].values():
+                if "body" in x and "site" not in x:
+                    site = self._where(x["t"], x["body"]["system_id"])
+                    if site:
+                        x["site"] = site
             due = [(i, x) for i, x in self.mem["scans"].items() if x.get("body") and now - x["t"] >= SCAN_S][:SCANS_A_ROUND]
         for i, x in due:
-            if now - x["t"] < DAY - 600 and self._web("/api/scans", x["body"]) is None and not self.refused:
+            news = x["amount"] > x.get("told", 0) or "site" in x
+            if news and now - x["t"] < DAY - 600 and self._web("/api/scans", {**x["body"], **({"site": x["site"]} if "site" in x else {})}) is None and not self.refused:
                 return                                    # not now: they wait, for a day at most
             with self.lock:
                 if self.mem["scans"].get(i) is x:         # not scanned further meanwhile
-                    self.mem["scans"][i] = {"t": x["t"], "amount": x["amount"]}
+                    self.mem["scans"][i] = {k: x[k] for k in ("t", "amount", "site") if k in x}
 
     def _due(self, what, every, now, here=None):
         t, at = self.when.get(what, (-1e12, None))
@@ -452,31 +487,82 @@ class Link:
             return
         smap = self._ask("get_system_map", solar_system_id=i)
         minfo = self._ask("get_map_info", system=k, item_id=0)
+        if here and minfo:
+            self.lay = (i, spots(minfo))
         near = self._ask("list_nearby", distance=500000, category_ids=[25]) if here else {}
         if here:                                      # jumped meanwhile: nothing of this may go under the old name
-            if number(self._ask("get_ship_state").get("solar_system_id")) != i:
+            end = self._ask("get_ship_state")
+            if number(end.get("solar_system_id")) != i:
                 self.when.pop("here", None)
                 return
             if k not in self.mem["names"]:            # a system the star map did not list yet
                 self.when.pop("list", None)
                 self.when.pop("here", None)           # and look at it again right after the list, not in a quarter of an hour
                 return
-        old = self.mem["told"].get(k, {})
+        old, site = self.mem["told"].get(k, {}), self._still(end) if here else None
         mix, kinds, seen = composition(smap), sites(minfo), rocks(near)
         key, fresh = json.dumps([mix, kinds], sort_keys=True), now - old.get("full", 0) < DAY
         same = fresh and key == old.get("key")
-        told = set(old.get("kinds", [])) if fresh else set()
+        told, name = {str(x) for x in old.get("kinds", [])} if fresh else set(), lambda r: f"{r['type_id']}{tag(site)}"
         if same:                                      # within a day only a kind of rock not told yet makes a report, and it goes alone
-            seen, mix, kinds = [r for r in seen if r["type_id"] not in told], None, {}
-        body = {"system": self._named(i), "at": utc(now), **({"composition": mix} if mix else {}), **({"sites": kinds} if kinds else {}), **({"rocks": seen} if seen else {})}
+            seen, mix, kinds = [r for r in seen if name(r) not in told], None, {}
+        body = {"system": self._named(i), "at": utc(now), **({"composition": mix} if mix else {}), **({"sites": kinds} if kinds else {}), **({"rocks": seen} if seen else {}), **({"site": site} if seen and site else {})}
         new = dict(old, look=now)
         if len(body) > 2 and self._web("/api/rocks", body) is not None:
-            new.update(key=key, kinds=sorted(told | {r["type_id"] for r in seen}), full=old["full"] if same else now)
+            new.update(key=key, kinds=sorted(told | {name(r) for r in seen}), full=old["full"] if same else now)
         self.mem["told"][k] = new
         f = facts(i, smap, minfo, {n["name"].upper(): int(x) for x, n in self.mem["names"].items()})
         mark = sha(json.dumps(f))
         if f and self.mem["facts"].get(k) != mark and self._web("/api/galaxy", {"at": utc(now), "facts": f[:200]}) is not None:
             self.mem["facts"][k] = mark
+
+    def _place(self, here, ship):
+        """Which site or stargate the ship is at, {} when at none. Asked only after the ship has moved. The game lists where a cast can go with how far it is,
+        but leaves out what is nearer than 10 km: the one missing from the list is then the one the ship is at, unless it was missing 20 km from here too."""
+        me, last, pos = self.me[0], self.spot, ship.get("position")
+        if not last or last[:2] != (me, here):
+            last = (me, here, None, 0, [])
+        if ship.get("in_space") and isinstance(pos, list) and len(pos) == 3:
+            if last[2] is None or math.dist(pos, last[2]) > MOVED_M:
+                far, off = {}, 0
+                while off < 300:
+                    a = self._ask("list_cast_targets", offset=off)
+                    if not isinstance(a.get("targets"), list):        # refused: not known, which is not "at none"
+                        return self._spot(last)
+                    far.update({number(t.get("target_id")): t["distance"] for t in rows(a, "targets") if isinstance(t.get("distance"), (int, float))})
+                    off += 60
+                    if number(a.get("count")) <= off:
+                        break
+                if self.lay[0] != here:
+                    self.lay = (here, spots(self._ask("get_map_info", system=str(here), item_id=0)))
+                lay = self.lay[1]
+                near = min((i for i in far if i in lay), key=far.get, default=0)
+                gone = [i for i in lay if i not in far] if far else []
+                new = [i for i in gone if i not in last[4]]
+                at = near if near and far[near] <= AT_M else 0
+                if not at and len(new) == 1:          # missing can also mean gone, or never offered: only the game's own distance makes it sure
+                    d = self._ask("get_direction", ball_id=new[0]).get("centre_distance")
+                    at = new[0] if isinstance(d, (int, float)) and d <= AT_M else 0
+                last = (me, here, pos, at, gone)
+        self.spot = last                              # docked at a base: still where the ship was
+        at = self._spot(last)
+        self.been = self.been[-200:] + [(self.clock(), me, here, at.get("site"))]
+        return at
+
+    def _still(self, ship):
+        """The site of the last look, None when the ship is no longer where it was then."""
+        last, pos = self.spot, ship.get("position")
+        if not last or not self.been or not last[2] or (ship.get("in_space") and (not isinstance(pos, list) or len(pos) != 3 or math.dist(pos, last[2]) > MOVED_M)):
+            return None
+        return self.been[-1][3]
+
+    def _spot(self, last):
+        kind, name, n = self.lay[1].get(last[3], ("", "", 0)) if self.lay[0] == last[1] else ("", "", 0)
+        if kind == "stargate":
+            to = re.sub(r"^STARGATE \((.*)\)$", r"\1", name.strip().upper())
+            to = next((int(i) for i, x in self.mem["names"].items() if x["name"].upper() == to), 0)
+            return {"gate": to} if to else {}
+        return {"site": {"name": name, "n": n}} if kind else {}
 
     # ----- the pilot's own things: only he sees them. The Map, the Lab and the Fitting Tool all read them -----
     def _account(self, now):
@@ -493,6 +579,7 @@ class Link:
             trip["thing"] = thing
             if number(ship.get("type_id")):
                 trip["ship"] = number(ship["type_id"])
+        trip.update(self._place(here, ship))
         stops = [number(w.get("solar_system_id")) for w in rows(self._ask("get_route"), "waypoints") if is_system(w.get("solar_system_id"))][:200]
         if stops:
             trip.update(to=stops[-1], stops=stops)

@@ -41,7 +41,7 @@ def reading(share, ore):
     return {"analyzed_share": share, "analyzed": 900, "solid": 1200, "snr": 5, "materials": [{"type_name": ore, "share": .9, "variant": {"variant_id": ore + "-210", "bands": []}}, {"type_name": "Ochre", "share": .1, "variant": None}]}
 
 
-READS = {"get_character_sheet", "get_ship_state", "get_route", "list_cargo", "list_sections", "list_modules", "list_my_structures", "list_known_systems", "get_system_map", "get_map_info", "list_nearby"}
+READS = {"get_character_sheet", "get_ship_state", "get_route", "list_cargo", "list_sections", "list_modules", "list_my_structures", "list_known_systems", "get_system_map", "get_map_info", "list_nearby", "list_cast_targets", "get_direction"}
 
 
 class Saints(unittest.TestCase):
@@ -130,6 +130,45 @@ class Saints(unittest.TestCase):
             return r
         self.g.call = c; self.s.link.once(); mine = lambda: [r["body"]["thing"] for p, b, _ in Site.got if p == "/api/records" for r in b["put"] if r["kind"] == "stock"]
         self.assertEqual(mine(), []); self.s.link.once(); self.assertEqual(mine(), ["6"])
+
+    def space(self, pos, far, close=None, lay=(900000001, 900000002)):
+        """Puts the ship at pos: far = what the cast list shows {site: m}, close = {site: m} for get_direction."""
+        call = Game.call
+        def c(cmd, **a):
+            r = call(self.g, cmd, **a)
+            if cmd == "get_ship_state": r = dict(r, in_space=True, position=pos)
+            if cmd == "get_map_info": r = {"celestials": [{"item_id": i, "kind": "site", "name": n} for i, n in zip(lay, ("Ruins", "Crossing"))]}
+            if cmd == "list_cast_targets": r = {"count": len(far), "targets": [{"target_id": i, "kind": "site", "name": "x", "distance": d} for i, d in far.items()][a.get("offset", 0):][:60]}
+            if cmd == "get_direction": r = {"centre_distance": close[a["ball_id"]]} if a["ball_id"] in (close or {}) else {"code": "unknown_object"}
+            return r
+        self.g.call = c
+
+    def test_a_scan_names_its_site_only_when_sure(self):
+        A, B = 900000001, 900000002; now = [time.time()]; self.s.link.clock = lambda: now[0]; self.s.link.set_key(key()); self.s.known = {(1, "P"): 7}
+        def round_(): now[0] += 200; self.s.link.once(); self.assertEqual(self.s.link.said, "up to date")
+        def sent(ball): Site.got.clear(); self.rock(ball, name="Grist", x=int(ball) * 9000); round_(); round_(); return [b.get("site") for p, b, _ in Site.got if p == "/api/scans"]
+        self.space([0, 0, 0], {A: 3e5, B: 5e9}); round_(); self.assertEqual(sent("1"), [{"name": "Ruins", "n": 0}])          # in the list, 300 km away
+        self.space([0, 9e4, 0], {B: 5e9}, {A: 4e3}); round_(); self.assertEqual(sent("2"), [{"name": "Ruins", "n": 0}])        # nearer than 10 km: missing from the list, the game confirms it
+        self.space([9e9, 0, 0], {A: 5e9, B: 5e9}); round_(); self.assertEqual(sent("3"), [None])                             # empty space
+        self.space([9.1e9, 0, 0], {B: 5e9}, {A: 5e9}); round_(); self.assertEqual(sent("4"), [None])                         # missing but far away
+        self.space([9.2e9, 0, 0], {A: 5e9, B: 5e9}); round_(); self.space([9.3e9, 0, 0], {B: 5e9}); round_(); self.assertEqual(sent("5"), [None])      # the site is gone from the game
+
+    def test_moving_away_before_the_next_look_gives_no_site(self):
+        A, B = 900000001, 900000002; now = [time.time()]; self.s.link.clock = lambda: now[0]; self.s.link.set_key(key()); self.s.known = {(1, "P"): 7}
+        self.space([0, 0, 0], {A: 3e5, B: 5e9}); now[0] += 200; self.s.link.once(); now[0] += 10; self.rock("1", name="Grist"); self.space([5e9, 0, 0], {A: 5e9, B: 3e5}); now[0] += 200; self.s.link.once(); now[0] += 200; self.s.link.once()
+        self.assertEqual([b.get("site") for p, b, _ in Site.got if p == "/api/scans"], [None])
+
+    def test_the_button_scan_gets_its_site_later(self):
+        A, B = 900000001, 900000002; now = [time.time()]; self.s.link.clock = lambda: now[0]; self.s.link.set_key(key()); self.s.known = {(1, "P"): 7}
+        self.space([0, 0, 0], {A: 3e5, B: 5e9}); now[0] += 200; self.s.link.once(); m = self.ov.rock_memory; m.all["rock1"] = {"id": "rock1", "kind": "rock", "name": "Grist", "sys": 30000001, "pos": [0, 0, 0], "first": 1}; m.live["1"] = "rock1"
+        r = reading(.3, "Greenstone"); self.assertEqual(self.ov.rock_site["send"]("1", r, 30000001, rocks.summary("Grist", [r], "", "A.BCD.EFG"))[0], "test"); m.scanned("1", r)
+        for _ in range(4): now[0] += 200; self.s.link.once()
+        got = [b for p, b, _ in Site.got if p == "/api/scans"]; self.assertEqual([b.get("site") for b in got], [None, {"name": "Ruins", "n": 0}]); self.assertEqual(got[0]["id"], got[1]["id"])
+
+    def test_staying_put_asks_the_cast_list_once(self):
+        now = [time.time()]; self.s.link.clock = lambda: now[0]; self.s.link.set_key(key()); self.s.known = {(1, "P"): 7}; self.space([0, 0, 0], {900000001: 3e5, 900000002: 5e9})
+        for _ in range(5): now[0] += 60; self.s.link.once()
+        self.assertEqual(self.g.asked.count("list_cast_targets"), 1)
 
     def test_only_this_window_may_press(self):
         self.assertEqual(self.s.act({"cmd": "saints_switch", "on": True}, {"Origin": "http://evil.example", "Host": "127.0.0.1:8767"})["code"], "not_allowed")
