@@ -8,6 +8,7 @@ import json, math, subprocess, threading, time, os, sys, glob, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import engine as eng
 import updater
+from hub import Hub
 from stats import StatBook
 from version import VERSION
 
@@ -277,7 +278,7 @@ def switch_client(pid, save=True):
     try:
         work.update(loaded=False, plan=None, shopping=None)
         E.snap = None; can_drop()
-        view.update(cargo=None, jobs=[], t=0, error=None, system=None, warn=None)
+        view.update(cargo=None, jobs=[], t=0, error=None, system=None, warn=None); HUB.reset()
     except NameError:
         pass                          # first pick, before the engine exists
     return {"client": pid}
@@ -485,7 +486,7 @@ def on_read(cargo=None, jobs=None):
         view["jobs"] = jobs; now = time.time(); live = set()
         for m in jobs:
             j = m.get("job") or {}
-            if j.get("seconds_left") is not None and j.get("state") != "ready":
+            if j.get("seconds_left") is not None and j.get("state") not in ("ready", "paused"):
                 k = (m.get("module_id"), j.get("job_id")); live.add(k)
                 ENDS.setdefault(k, now + float(j["seconds_left"]))   # the page counts down from this on its own
         for k in [k for k in ENDS if k not in live]: ENDS.pop(k, None)
@@ -802,7 +803,8 @@ def jobs_view():
         j = m.get("job") or {}
         out.append({"module_id": m.get("module_id"), "name": m.get("name") or m.get("type_name"), "type": m.get("type_name"),
                     "parked": int(m.get("module_id") or 0) in E.skip, "state": j.get("state") or "idle",
-                    "recipe": j.get("recipe"), "left": j.get("seconds_left"),
+                    "recipe": j.get("recipe"), "left": j.get("seconds_left"), "online": m.get("online", True), "kind": m.get("kind"),
+                    "total": ((E.REC.get(j.get("recipe_id")) or {}).get("run_seconds") or 0) * (j.get("runs") or 0) or None, "runs": j.get("runs"), "runs_done": j.get("runs_done"), "paused_by": j.get("paused_by"),
                     "ends": ENDS.get((m.get("module_id"), j.get("job_id"))),
                     "makes": ", ".join(f"{x['quantity']:,.0f} {x['type_name']}" for x in (j.get("makes") or [])[:2])})
     return out
@@ -824,12 +826,16 @@ class H(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/state":
             return self._send(200, json.dumps({
-                "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
+                "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "ship": aboard["name"], "character": client["name"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
+        if path == "/fuel":
+            return self._send(200, json.dumps(HUB.fuel()))
+        if path == "/cargo":
+            return self._send(200, json.dumps(HUB.cargo()))
         if path == "/targets":
             if not ensure_loaded(): return self._send(200, json.dumps({"code": "not_loaded", "message": view["error"], "targets": []}))
             return self._send(200, json.dumps({"targets": E.targets()}))
@@ -847,7 +853,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
         r = {"code": "unknown"}
-        if cmd == "client":
+        if str(cmd).startswith("hub_"):
+            r = HUB.act(req)
+        elif cmd == "client":
             if work["running"]:
                 r = {"code": "busy", "message": f"{work['running']} is running: Stop it first"}
             else:
@@ -908,6 +916,9 @@ class H(BaseHTTPRequestHandler):
                 if not err:
                     threading.Timer(0.5, lambda: (E.stop.set(), gp.restart(), os._exit(0))).start()
         self._send(200, json.dumps(r))
+
+
+HUB = Hub(sys.modules[__name__])
 
 
 def start():

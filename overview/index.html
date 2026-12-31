@@ -304,6 +304,31 @@
   @media (max-width:640px){ .dr{grid-template-columns:5ch minmax(0,1fr) auto;gap:6px} .dt{display:none} .dh{gap:5px} }
   @media (max-height:420px){ .dmg{height:78px} } @media (max-height:290px){ .dmg{display:none} }   /* small window: the overview comes first */
   @media (max-width:480px){ .title{gap:5px} .title b{font-size:13px;letter-spacing:.02em} .title .ovonly{margin-left:0!important} .title .thrub,.title .seg button{padding:2px 3px} }
+  /* slim layout: one row of buttons that follows the selected row, everything else in the hub */
+  .lean .foot{display:block;padding:5px 8px} .lean .fline{margin-bottom:5px} .lean .fg{display:contents}
+  .lean .foot>.fg>*,.lean #moreb{margin:0 5px 5px 0} .lean .foot .btn,.lean .foot .gtb{padding:6px 10px}
+  .lean .foot .off,.lean .foot .seg,.lean .foot .num,.lean .foot .unit,.lean #gtfol,.lean #torchb{display:none!important}
+  .lean .foot .fg.end{display:flex;align-items:center;gap:6px;margin:0 -8px -5px;padding:6px 8px;border-top:1px solid #5ad8d333;border-left:0} .lean .fg.end>*{margin:0!important}
+  .lean .fg.end .msg{flex:1;min-width:0;max-width:none}
+  .lean #moreb{display:inline-block} .lean .dmg.shut{display:none} .lean .foot{order:2} .lean .dmg{order:1}      /* Stop and GTFO stay on the bottom line, whatever opens */
+  .lean #alpha,.lean #saintsb,.lean #kosb,.lean #kossnd{display:none}
+  .lean .tools #q,.lean .tools #range,.lean .tools .lbl{display:none} .lean .tools.open #q{display:block} .lean .tools.open #range{display:flex}
+  #filtb.on{color:var(--amber-pale);border-color:var(--accent)}
+  .lean:not(.allcols) .grid.objs th:nth-child(n+5),.lean:not(.allcols) .grid.objs #rows td:nth-child(n+5){display:none}
+  .lean td{padding-top:3px;padding-bottom:3px}
+  .lean #pnote,.lean #pcode,.lean #padd,.lean #psyncb,.lean #psyncs,.lean .ptools .brk{display:none}
+  .lean #rpost:not(.ask),.lean #rpost:not(.ask)~#rline{display:none}
+  #views:empty{display:none}
+  /* the same page inside the hub: Records and Settings */
+  .setp{padding:12px;overflow:auto;flex:1;min-height:0;display:grid;gap:12px;align-content:start} .setp[hidden]{display:none}
+  .setp fieldset{border:1px solid var(--line2);margin:0;padding:10px 12px;display:grid;gap:9px} .setp legend{font:600 13px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--cyan);padding:0 6px}
+  .setp .sr{display:flex;align-items:center;gap:10px;flex-wrap:wrap} .setp .sr>span:first-child{min-width:210px;color:var(--silver)} .setp .num{width:60px;background:var(--field);border:1px solid #5f7c7955;color:var(--text);padding:4px 6px;font:inherit;text-align:right}
+  .setp .kpanel{border:0;padding:0;background:none;overflow:visible} .setp #kclose{display:none} .setp .saints{position:static;max-height:none;border:0;padding:0}
+  body.inhub .win{inset:0;border:0;box-shadow:none} body.inhub .title,body.inhub .kosbar,body.inhub .dmg{display:none!important}
+  body.p-set .tabs,body.p-set .tools,body.p-set .ptools,body.p-set .grid{display:none!important}
+  body.inhub .foot{display:block;padding:7px 12px} body.inhub .foot>*{display:none} body.inhub .foot>.fg.end{display:flex} body.inhub .fg.end>*:not(#msg){display:none} body.inhub #msg{max-width:none}
+  body.p-rec .tabs{display:none} body.p-rec .tools #range,body.p-rec .tools .lbl,body.p-rec #kosb,body.p-rec #kossnd,body.p-rec #filtb{display:none}
+  body.p-rec:not(.places) #rows{display:none}
 </style>
 </head>
 <body>
@@ -342,8 +367,11 @@
       <input type="file" id="kfile" accept=".mp3,.m4a,.wav,.ogg,audio/*" hidden>
       <span class="note" id="knote">Case ignored. Paste lists from your tribe, or right-click a pilot to add them or their tribe. In the file, tribes are the lines starting <b>tribe:</b></span></div>
   </div>
+  <div class="setp" id="setp" hidden></div>
   <div class="tabs" id="tabs"></div>
   <div class="tools">
+    <div class="seg" id="views"></div>
+    <button class="btn thrub" id="filtb" title="Filter by name and range">Filter</button>
     <input id="q" placeholder="Filter name / type / group" autocomplete="off">
     <span class="lbl">Range</span>
     <div class="seg" id="range"></div>
@@ -377,12 +405,15 @@
     <tbody id="mrows"></tbody>
   </table><div class="banner" id="banner" hidden></div></div>
   <div class="foot">
-    <div class="fline"><div class="who" id="who">Click a row to select</div><span class="msg" id="msg"></span></div>
+    <div class="fline"><div class="who" id="who">Click a row to select</div></div>
     <div class="fg">
+      <button class="btn" data-a="scoop_one" title="Fetch this one thing">Take it</button>
+      <button class="btn" data-a="salvage" title="Hold your Cutting Lasers on this wreck or its debris until it's cut up. Pick it again to stop">Salvage</button>
+      <button class="btn" data-a="dscan" title="D-scan it with a 5 degree cone">Scan it</button>
       <button class="btn" data-a="lock_target">Lock</button>
       <button class="btn" data-a="unlock_target">Unlock</button>
       <button class="btn" data-a="select_target">Make active</button>
-      <button class="btn fireb" data-a="fire" title="Keep every weapon firing at your active target, or at the selected row if you have none (no lock needed), until it dies or you press again">Fire</button>
+      <button class="btn fireb" data-a="fire" title="Fires every weapon at the row you picked, no lock needed, until it dies or you press again. With no row picked it goes for your active target.">Fire</button>
       <button class="btn" data-a="reload" title="Lists every lens and ammo type aboard that fits. Your pick goes into every rack and gun that takes it, even if a rack was set to something else, plus propellant and Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
     </div>
     <div class="fg">
@@ -393,6 +424,8 @@
       <button class="btn warn" data-a="autopilot" id="pilotb" hidden>Autopilot</button>
       <button class="btn warn" data-a="torches" id="torchb" title="Move three Cast Torches to the spots where a cast burns the least fuel with the whole ship inside. The first press works out the plan (about 12 seconds) and changes nothing. Then press the lit Move torches or Fit torches within 2 minutes to do it (about a minute). Finish any fitting you have open first. Stop ends it between two Torches.">Set torches</button>
       <span class="seg" id="torchd" title="Now: the least fuel for what your ship weighs now. Full hold: spots that still carry it when the room left in your hold is filled with the heaviest ore, for a bit more fuel per cast"></span>
+      <button class="btn" data-a="dock" title="Dock at it with your Docking Clamp, or in your own Refuge">Dock</button>
+      <button class="btn" data-a="point_at" title="Draw a line in space from your ship to it for 10 seconds">Point at</button>
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
@@ -400,7 +433,10 @@
       <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
       <button class="btn" data-a="mine" title="Fly to the selected asteroid, cut it with every Cutting Laser and take the ore. Stops by itself when the hold is full, when something shoots you or another player shows up (it casts out then), or when you take the controls.">Mine</button><div class="seg" id="mined" title="One rock: stop when it's done. Keep going: move on to the next rock of the same family"></div>
     </div>
+    <button class="btn" id="moreb" title="Everything you can do with this row, the same list as a right click">More</button>
     <div class="fg end">
+      <span class="msg" id="msg"></span>
+      <button class="btn thrub" id="dmgb" title="Every hit you land and take. Click to open or close the lists"></button>
       <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage and mining lasers, and flight">Stop</button>
       <button class="gtb" id="gtfo" title="Emergency cast straight ahead, at least 100,000 km and far enough to land somewhere cold. If the sun is that way, it turns to a cold spot first. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
       <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
@@ -498,6 +534,11 @@ const TABS = [
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
 ];
+// six tabs; a tab with more than one view shows them as buttons under it: [label, the list it opens, remembered ones?]
+const PANEL = new URLSearchParams(location.search).get('panel');      // 'rec' or 'set': this page is a panel inside the hub
+const GROUPS = [['All',[['Everything','General'],['Can hit','Collidable']]], ['Combat',[['All','Combat'],['Players','PvP'],['Hostiles','Hostiles']]], ['Mining',[['Around you','Mining'],['Remembered','Mining',1]]],
+  ['Loot',[['','Loot']]], ['Sigs',[['Around you','Sigs'],['Remembered','Sigs',1]]], ['Travel',[['Structures','Structures'],['Saved places','Places']]]];
+const RECS = [['Saved places','Places'],['Signatures','Sigs',1],['Rocks and mining log','Mining',1]];
 const isRock = o => o.group_name==='Asteroid' && !o.ghost;
 const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
 const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
@@ -523,7 +564,15 @@ const OLD_TABS = ['General','Combat','PvP','Hostiles','Sigs','Mining','Loot','St
 ui.tabName ??= OLD_TABS[ui.tab] || 'General';
 ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
 ui.mine ??= 0; ui.hold ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
-const save = () => localStorage.setItem('gp-overview', JSON.stringify(ui));
+if (!ui.v2){ ui.v2 = 1; ui.dmg = false; ui.mem = 0; ui.range = 0; }
+const MINE = ['tab','tabName','mem','sort','up','v2'];      // which list is open belongs to each window; the other settings are shared by the overview and the hub
+if (PANEL){ ui.tabName = 'Places'; ui.tab = TABS.findIndex(t=>t[0]==='Places'); ui.mem = 0; }
+document.body.classList.add(...(PANEL ? ['inhub','p-'+PANEL] : ['lean']));
+const save = () => { const o = {...ui}; if (PANEL){ const was = JSON.parse(localStorage.getItem('gp-overview') || '{}'); for (const k of MINE) if (k in was) o[k] = was[k]; else delete o[k]; }
+  localStorage.setItem('gp-overview', JSON.stringify(o)); };
+addEventListener('storage', e => { if (e.key!=='gp-overview' || !e.newValue) return; const n = JSON.parse(e.newValue); for (const k of MINE) delete n[k]; Object.assign(ui, n); drawSegs(); if (document.activeElement!==$('scoopkm')) $('scoopkm').value = ui.scoop || '5'; drawVol(); drawSnd(); render(); });
+const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS[0]; return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
+function openView(v){ ui.tabName = v[1]; ui.mem = v[2] ? 1 : 0; ui.tab = TABS.findIndex(t=>t[0]===v[1]); save(); render(); }
 let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
 
 function seg(el, list, key, after){
@@ -531,19 +580,19 @@ function seg(el, list, key, after){
   el.onclick = e => { const b = e.target.closest('button'); if(!b) return;
     ui[key] = +b.dataset.i; save(); seg(el,list,key,after); after&&after(); };
 }
-seg($('range'), RANGES, 'range', render);
-seg($('warpd'), WARPS, 'warp');
-seg($('orbd'), ORBITS, 'orb');
-seg($('mined'), MINES, 'mine'); seg($('torchd'), HOLDS, 'hold', render);
+function drawSegs(){ seg($('range'), RANGES, 'range', render); seg($('warpd'), WARPS, 'warp'); seg($('orbd'), ORBITS, 'orb'); seg($('mined'), MINES, 'mine'); seg($('torchd'), HOLDS, 'hold', render); }
+drawSegs();
 // Scoop range: any distance typed in km
 const scoopM = () => { const t = $('scoopkm').value.trim().replace(',', '.'), v = t==='' ? NaN : Number(t); return v>=0.1 && v<=100 ? v*1000 : null; };
 $('scoopkm').value = ui.scoop || '5';
 $('scoopkm').oninput = () => { const ok = scoopM()!=null; $('scoopkm').classList.toggle('bad', !ok); if (ok){ ui.scoop = $('scoopkm').value.trim(); save(); } };
-$('scoopkm').onkeydown = e => { if (e.key==='Enter') document.querySelector('.foot [data-a="scoop"]').click(); };
+$('scoopkm').onkeydown = e => { if (e.key==='Enter' && !PANEL) document.querySelector('.foot [data-a="scoop"]').click(); };
 $('q').oninput = render;
 $('head').onclick = e => { if (ui.tab===PLACE_TAB) return; const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
   const i = +th.dataset.i; if (ui.sort===i) ui.up = !ui.up; else { ui.sort = i; ui.up = true; } save(); render(); };
-$('tabs').onclick = e => { const t = e.target.closest('.tab'); if(!t) return; ui.tab = +t.dataset.i; ui.tabName = TABS[ui.tab][0]; save(); render(); };
+$('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) openView(GROUPS[+t.dataset.i][1][0]); };
+$('views').onclick = e => { const b = e.target.closest('button'); if (b) openView((PANEL ? RECS : curView()[0][1])[+b.dataset.i]); };
+$('filtb').onclick = () => { const on = document.querySelector('.tools').classList.toggle('open'); if (on) $('q').focus(); else { $('q').value = ''; ui.range = 0; save(); drawSegs(); render(); } };
 $('rows').onclick = e => { const pb = e.target.closest('.pb'); if (pb) return placeBtn(pb);
   const tr = e.target.closest('tr'); if(!tr || !tr.dataset.b) return; selected = tr.dataset.b; render(); };
 
@@ -580,7 +629,13 @@ function render(){
   $('ptools').hidden = !onPlaces;
   document.querySelector('.grid').classList.toggle('objs', !onPlaces);   // which columns drop out on narrow windows
   $('rtools').hidden = TABS[ui.tab][0]!=='Mining'; drawRockTools();
-  $('tabs').innerHTML = TABS.map((t,i)=>`<div class="tab ${ui.tab===i?'on':''}" data-i="${i}">${t[0]}<span class="n${counts[i]?'':' z'}">${counts[i]}</span></div>`).join('');
+const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
+  const tabsH = GROUPS.map((g,i)=>{ const n = counts[TABS.findIndex(t=>t[0]===g[1][0][1])], kos = g[0]==='Combat' && counts[TABS.findIndex(t=>t[0]==='Hostiles')]; return `<div class="tab ${g===grp?'on':''}" data-i="${i}">${g[0]}<span class="n${n?'':' z'}"${kos?' style="color:#ff6b61"':''}>${n}</span></div>`; }).join('');
+  if ($('tabs')._h !== tabsH) $('tabs').innerHTML = $('tabs')._h = tabsH;
+  const viewsH = views.length>1 ? views.map((v,i)=>`<button data-i="${i}" class="${v[1]===vw[1] && !!v[2]===mem ? 'on':''}">${v[0]}${v[2] || PANEL ? '' : ` ${counts[TABS.findIndex(t=>t[0]===v[1])]}`}</button>`).join('') : '';
+  if ($('views')._h !== viewsH) $('views').innerHTML = $('views')._h = viewsH;
+  $('filtb').classList.toggle('on', !!$('q').value.trim() || ui.range>0);
+  document.body.classList.toggle('allcols', !!ui.cols); document.body.classList.toggle('places', onPlaces);
   if (!onPlaces) $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
@@ -595,7 +650,8 @@ function render(){
 
   const route = data && data.route, nextGate = o => !!(route && route.next && isGate(o) && String(o.name||'').includes('('+route.next.name+')'));
   const onSigs = TABS[ui.tab][0]==='Sigs', onRocks = TABS[ui.tab][0]==='Mining';
-  const nMem = onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
+  const nMem = !mem ? drawSigMemory(false) : onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
+  if (mem) rows = [];
   let nPlaces = 0;
   if (onPlaces) nPlaces = drawPlaces(P, q);
   else $('rows').innerHTML = rows.map(o=>{
@@ -603,7 +659,7 @@ function render(){
     const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', nextGate(o)&&'nextg', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
-    return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
+    return `<tr class="${cls}" data-b="${b}"${ui.cols?'':` title="${esc([o.group_name, o.rate!=null && Math.abs(o.rate)>=10 && (o.rate<0?'closing ':'opening ')+nf0.format(Math.abs(o.rate))+' m/s', o.radius!=null && 'size '+dist(o.radius*2), az && 'bearing '+az].filter(Boolean).join(' · '))}"`}><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
       `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${nextGate(o)?'<span class="nx" title="The next gate on your route">NEXT</span>':''}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td${o.holds?` class="gk" title="Scanned: ${esc(o.holds)}"`:''}>${esc(o.holds||o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
@@ -620,13 +676,13 @@ function render(){
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
-      : onSigs ? 'No signatures around you, and none remembered yet.'
-      : onRocks ? 'No rocks on grid, and none remembered yet.'
+      : onSigs ? mem ? 'No signatures remembered yet.' : 'No signatures around you.'
+      : onRocks ? mem ? 'No rocks remembered yet.' : 'No rocks around you.'
       : TABS[ui.tab][0]==='PvP' ? 'No other players on grid.'
       : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
-  $('count').textContent = onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
+  $('count').textContent = mem ? '' : onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
   const s = data && data.ship;
   $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
 // most important first: the end is cut off on a narrow window
@@ -638,7 +694,7 @@ function render(){
     (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
     esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
 
-  kosAlarm(data && data.ok ? data.kos || [] : null, (data && data.hostiles) || []);
+  if (!PANEL) kosAlarm(data && data.ok ? data.kos || [] : null, (data && data.hostiles) || []);      // one window sounds the alarm, not two
   drawDamage();
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
   if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
@@ -652,7 +708,7 @@ function render(){
   const gt = (data && data.gtfo) || {};
   if (!!gt.running !== gtLive){ gtLive = !!gt.running; gtSince = Date.now(); }
   $('gtfo').classList.toggle('live', !!gt.running);
-  $('gtfo').textContent = gt.running ? 'Cancel GTFO' : 'GTFO';
+  $('gtfo').textContent = gt.running ? 'Cancel GTFO' : gt.auto ? 'GTFO · auto' : 'GTFO';
   if (gt.running) msg(gt.status, 'bad');
   if (document.activeElement!==$('gtfoa') || !gtBusy) $('gtfoa').checked = !!gt.auto;
   $('gtfol').classList.toggle('on', !!gt.auto);
@@ -674,7 +730,7 @@ function render(){
     lastEnd = je ? je.id : 0;
   }
   if (je && !jobOn && !gt.running && Date.now() < endHold) msg(je.text, je.bad ? 'bad' : 'good');
-  ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
+  ctx = {objs, locked, locking, active, denied, jobOn, fireOn, threat: atk.size>0 || tby.size>0};
   $('castb').hidden = !isGate(sel);
   $('pilotb').hidden = !(route && route.next);
   $('pilotb').dataset.t = route && route.next ? `Fly your route to ${route.end}: cast to each gate and jump, ${route.jumps} time${route.jumps===1?'':'s'}. Casts burn fuel. It stops by itself when fuel runs low, a cast isn't safe or a gate asks something, and when you press Stop or take the controls.` : '';
@@ -683,8 +739,13 @@ function render(){
   if (torchAsk && (torchAsk.client!==(data && data.client) || Date.now()>torchAsk.until || torchAsk.full!==!!ui.hold || jobOn)) torchAsk = null;
   $('torchb').textContent = torchBusy ? 'Working…' : torchAsk ? (torchAsk.fit ? 'Fit torches' : 'Move torches') : 'Set torches';
   $('torchb').classList.toggle('live', !!torchAsk);
-  document.querySelectorAll('.foot .btn').forEach(bt=>{
+  const want = new Set(actsFor(sel, route));
+  $('moreb').classList.toggle('off', !sel); $('moreb').disabled = !sel;
+  const sb = document.querySelector('.foot [data-a="scoop"]'); sb.textContent = `Scoop ${scoopM() ? $('scoopkm').value.trim() : '?'} km`;
+  document.querySelector('.foot [data-a="salvage"]').textContent = cutOn() ? 'Stop salvage' : 'Salvage';
+  document.querySelectorAll('.foot .btn[data-a], #torchb').forEach(bt=>{
     const a = bt.dataset.a;
+    if (a!=='stop_travel') bt.classList.toggle('off', !want.has(a));
     bt.dataset.t ??= bt.title;      // the tooltip written in the page
     bt.title = denied[a] ? 'Not allowed yet: press Pair with game and click Allow in the game' : bt.dataset.t;
     if (a==='scoop' && je && !denied[a]) bt.title += `\n\nLast time (${je.at}): ${je.text}`;
@@ -703,11 +764,27 @@ const cutOn = () => !!((data && data.cut) || {}).on;
 let lastCut = '';
 let lastEnd = null, endHold = 0;      // Scoop's last result: keeps the message line a while, so Fire or the salvage lasers can't write over it
 let ctx = {objs:[], locked:new Set(), locking:new Set(), active:null, denied:{}, jobOn:false};
+// the few buttons that fit the selected row; More has the rest
+function actsFor(o, route){
+  const out = [], add = (...a) => out.push(...a), b = o && String(o.ball_id), far = o && o.distance>=2e4;
+  if (!o){ const g = curView()[0][0]; add(...({Combat:['fire','reload'], Loot:['scoop'], Mining:['shade']}[g] || ['scoop','shade'])); }
+  else if (o.ghost) add('dscan','point_at');
+  else if (isGate(o)) add(o.distance>=1e6 ? 'cast_gate' : far ? 'leap_to' : 'approach', 'point_at');
+  else if (isRock(o)) add('mine', far ? 'leap_to' : 'approach');
+  else if (isWreck(o)) add('salvage', 'scoop_one', far ? 'leap_to' : 'approach');
+  else if (!o.own_tribe && (hostile(o) || ['ship','drone','sentry'].includes(kind(o)))) add('fire', ctx.locked.has(b) ? (ctx.active===b ? 'unlock_target' : 'select_target') : 'lock_target', 'orbit', 'reload');
+  else if (canScoop(o)) add('scoop_one', 'scoop', far ? 'leap_to' : 'approach');
+  else add(far ? 'leap_to' : 'approach', 'dock', 'shade');
+  if (route && route.next) add('autopilot');
+  if (ctx.fireOn || ctx.active || ctx.threat) add('fire');      // in a fight it stays, whatever row is picked
+  if (cutOn()) add('salvage');
+  return out;
+}
 function canDo(a, b){
   // the ways out never wait for another command to finish
   if (a==='stop_travel' || (a==='fire' && ctx.fireOn) || (a==='salvage' && cutOn())) return true;
   if (busy) return false;
-  if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
+  if (a==='fire') return !!(data && data.ok) && !ctx.denied[a];      // never waits for a lock: with nothing picked it says so
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='torches') return !torchBusy && !ctx.jobOn && !!(data && data.ok) && !(data.gtfo || {}).running;
   if (a==='autopilot') return !ctx.jobOn && !ctx.fireOn && !cutOn() && !!(data && data.ok);
@@ -786,10 +863,16 @@ document.querySelector('.foot').addEventListener('pointerdown', e=>{
 });
 document.querySelector('.foot').addEventListener('click', async e=>{
   const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot'].includes(bt.dataset.a))) return;
+  if (!bt.dataset.a) return;
   const a = bt.dataset.a, w = wayOut(a);
   if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
   if (a==='fire' && Date.now()-ceasedAt < 1500){ ceasedAt = Date.now(); return; }      // clicking Cease fire over and over must not open fire again
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
+  if (a==='fire'){      // the row you picked, lock or no lock; your active target only when no row is picked
+    const o = ctx.objs.find(x=>String(x.ball_id)===selected);
+    if (o){ doAct('fire_at', selected); return; }
+    if (!ctx.active){ msg('pick a row to shoot first: no lock needed','bad'); return; }
+  }
   if (a==='reload'){ ammoMenu(bt); return; }
   if (a==='autopilot'){ const r = await placeCmd('autopilot'); if (!r.code) msg('autopilot: reading your route','run'); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
@@ -831,7 +914,10 @@ const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidde
 function closeMenu(){ menu.hidden = true; }
 $('rows').addEventListener('contextmenu', e=>{
   const tr = e.target.closest('tr'); if(!tr) return;
-  e.preventDefault(); if (!tr.dataset.b) return; selected = tr.dataset.b; render();
+  e.preventDefault(); if (!tr.dataset.b) return; selected = tr.dataset.b; render(); rowMenu(e);
+});
+$('moreb').onclick = e => { e.stopPropagation(); const r = $('moreb').getBoundingClientRect(); rowMenu({clientX:r.left, clientY:r.top}); };
+function rowMenu(e){
   const b = selected, o = ctx.objs.find(x=>String(x.ball_id)===b); if(!o) return;
   const it = (a,label,dist) => `<button class="mi" data-a="${a}"${dist!=null?` data-d="${dist}"`:''} ${canDo(a,b)?'':'disabled'}>${label}</button>`;
   const row = (a,label,list) => `<div class="mrow"><span class="ml">${label}</span>${list.map(x=>it(a,x[0],x[1])).join('')}</div>`;
@@ -848,7 +934,7 @@ $('rows').addEventListener('contextmenu', e=>{
     '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.dataset.b = b;
   showMenu(e);
-});
+}
 function showMenu(e){
   menu.hidden = false;
   const r = menu.getBoundingClientRect();
@@ -1046,7 +1132,7 @@ let rId = null, rTimer = 0;
 function drawRockTools(){
   const r = (data && data.rocks) || {};
   $('rpost').disabled = busy || !(data && data.ok);
-  $('rpost').textContent = rId ? 'Send it' : 'Send rock scan';
+  $('rpost').textContent = rId ? 'Send it' : 'Send rock scan'; $('rpost').classList.toggle('ask', !!rId);
   if (!rId) $('rline').textContent = r.why_not || '';
 }
 function rockReset(){ clearTimeout(rTimer); rId = null; $('rline').className = 'ks'; drawRockTools(); }
@@ -1202,6 +1288,7 @@ function drawDamage(){
   if (key === dmgKey) return;          // unchanged: leave the lists alone, so scrolling and selecting work
   dmgKey = key;
   $('dmg').classList.toggle('shut', !ui.dmg);
+  $('dmgb').textContent = `Hits ${nf0.format((d.sum||{}).out||0)} out · ${nf0.format((d.sum||{}).in||0)} in`;
   $('dtog').textContent = ui.dmg ? 'Hide' : 'Show';
   for (const [k, box, sum, none] of [['out','dol','dosum','No hits yet.'],['in','dil','disum','Not hit yet.']]){
     $(sum).textContent = nf0.format((d.sum||{})[k]||0);
@@ -1212,6 +1299,7 @@ function drawDamage(){
       || `<div class="de">${d.log ? none : 'No combat log found for this character.'}</div>`;
   }
 }
+$('dmgb').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
 $('dtog').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
 $('dclr').onclick = async () => { await placeCmd('damage_clear', {}); tick(); };
 // ---------- several game clients: a button per logged-in character ----------
@@ -1301,6 +1389,24 @@ function msg(t,c){ const m=$('msg'); m.textContent=t; m.title=t; m.className='ms
 async function tick(){
   try{ data = await (await fetch('/state')).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
   render();
+}
+if (PANEL==='set'){
+  const P = $('setp'); P.hidden = false;
+  const box = (t, rows) => { const f = document.createElement('fieldset'); f.innerHTML = `<legend>${t}</legend>`; for (const [label, ...els] of rows){ const r = document.createElement('div'); r.className = label==null ? '' : 'sr'; if (label!=null) r.innerHTML = `<span>${label}</span>`; r.append(...els); f.append(r); } P.append(f); return f; };
+  const el = h => { const d = document.createElement('div'); d.innerHTML = h; return d.firstElementChild; };
+  const cols = el('<div class="seg"></div>'), snd = $('kossnd'), op = el('<div class="seg"></div>');
+  const drawCols = () => { cols.innerHTML = [['Slim',0],['All columns',1]].map(x=>`<button data-v="${x[1]}" class="${!!ui.cols===!!x[1]?'on':''}">${x[0]}</button>`).join(''); };
+  cols.onclick = e => { const b = e.target.closest('button'); if (b){ ui.cols = +b.dataset.v; save(); drawCols(); } }; drawCols();
+  const ALPHAS = [['100%',1],['90%',.9],['75%',.75],['60%',.6]];
+  const opacity = async a => { const r = await placeCmd('suite_opacity', a==null ? {} : {a}); if (r.alpha!=null) op.innerHTML = ALPHAS.map(x=>`<button data-a="${x[1]}" class="${Math.abs(x[1]-r.alpha)<.01?'on':''}">${x[0]}</button>`).join(''); };
+  op.onclick = e => { const b = e.target.closest('button'); if (b) opacity(+b.dataset.a); }; opacity();
+  box('Ship', [['Set torches', $('torchd'), $('torchb')], ['GTFO by itself', $('gtfol')]]);
+  box('Overview window', [['List', cols], ['See-through', op]]);
+  box('Distances', [['Leap stops short by', $('warpd')], ['Orbit at', $('orbd')], ['Scoop within', $('scoopkm'), document.createTextNode('km')], ['Mine', $('mined')]]);
+  const h = box('Hostile list and alarm', [['Alarm', snd], [null, $('kpanel')]]);
+  addEventListener('load', () => { if (document.querySelector('.saints')){ box("The Saints' site", [[null, document.querySelector('.saints')]]); document.querySelector('.saints').hidden = false; } });
+  const first = setInterval(() => { if (!data || !data.ok && !data.hostiles) return; clearInterval(first); $('kosb').onclick(); $('kpanel').hidden = false; }, 200);
+  P.addEventListener('click', e => { const bt = e.target.closest('#torchb'); if (bt && !bt.disabled) setTorches(); });
 }
 tick(); setInterval(tick, 1000);
 

@@ -156,6 +156,8 @@ class Engine:
         self.want_type = {}   # (recipe, input name) -> the material the last plan chose for it, where that changes the item's stats
         self.better = []      # better materials than the ones the last plan uses (the Plan tab warns about them)
         self.items = []
+        self.hold = None        # (stacks, containers, when) of the last read
+        self.TYPES = {}         # facility -> its type, the ones left alone too
         self.progs = {}       # queue index -> live progress of that item's steps (see new_prog), for the Plan tab
         self.prog = self.new_prog()
         self.queue, self.goals, self.at = [], None, 0      # what run_queue is building, and which item is the current one
@@ -265,6 +267,7 @@ class Engine:
         if mods is None: raise RuntimeError("could not read the ship's modules")
         # read into new tables and swap them in at the end: the page may ask for the list while this runs
         FAC, REC, MAKES, NAMES = {}, {}, {}, {}
+        self.TYPES = {m["module_id"]: m["type_name"] for m in mods if m["type_name"] in FAC_TYPES}
         OFF = set()                   # fitted but offline (a powered-off ship has every module offline)
         for m in mods:
             if m["type_name"] in FAC_TYPES:
@@ -396,6 +399,7 @@ class Engine:
         self.plan_have = dict(have, **{n: sum(sorted(qs[n], reverse=True)[:STACK_CAP - 1]) for n in self.capped})
         self.snap = ([dict(i) for i in items], dict(have), time.time())
         cs = c.get("containers", [])
+        if not c.get("code"): self.hold = ([dict(i) for i in items], list(cs), time.time())      # every container and stack as read, for the hub's Cargo page
         self.room = (sum(x.get("free", 0) for x in cs), sum(x.get("capacity", 0) for x in cs))
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have

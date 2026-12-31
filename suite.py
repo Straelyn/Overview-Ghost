@@ -117,7 +117,7 @@ cr.run = cr_run
 
 
 # ---------- the overview page gets a Craft button ----------
-windows = {"open_craft": lambda: None, "raise": lambda: None}       # app.py fills these in
+windows = {"open_craft": lambda: None, "raise": lambda: None, "opacity": lambda a: a or 0.9}       # app.py fills these in
 
 
 def craft_line():
@@ -202,7 +202,7 @@ def craft_mine(req):
     if req.get("id"):
         return ov.mine_start({"mem": req["id"]})
     if not wants.to_mine(shopping_now(), cr.E.last_have or {}):
-        return {"code": "nothing", "message": "nothing on the shopping list to mine: press Plan in Craft first"}
+        return {"code": "nothing", "message": "nothing on the shopping list to mine: press Plan in the hub first"}
     return ov.mine_start({"craft": True})
 
 
@@ -224,7 +224,7 @@ PAGE = """
 <script>
 (() => {
   const b = document.createElement('button');
-  b.className = 'btn thrub'; b.id = 'craftb'; b.textContent = 'Craft';
+  b.className = 'btn thrub'; b.id = 'craftb'; b.textContent = 'Hub';
   $('gpl').after(b);
   b.style.marginLeft = '8px';
   b.addEventListener('mousedown', e => e.stopPropagation());
@@ -256,8 +256,8 @@ PAGE = """
     const s = await (await fetch('/suite')).json(); busy = s.craft;
     const w = JSON.stringify(s.want || {}); if (w !== wantS){ wantS = w; want = s.want || {}; mark(); }
     mb.disabled = !s.mine || ctx.jobOn;
-    b.textContent = busy ? '\\u25cf Craft' : 'Craft';
-    b.title = busy || 'Open CRAFT//GHOST'; } catch(e) {} };
+    b.textContent = busy ? '\\u25cf Hub' : 'Hub';
+    b.title = busy || 'Open the hub: cargo, industry, building, records and settings'; } catch(e) {} };
   look(); setInterval(look, 2000);
   // closing the overview closes the whole app, so a running build asks for a second press
   document.addEventListener('click', e => {
@@ -303,6 +303,9 @@ class OverviewPage(ov.H):
                 return self._send(200, json.dumps(craft_mine({"cmd": cmd})))
             if cmd in ("saints_key", "saints_switch", "saints_page"):
                 return self._send(200, json.dumps(SAINTS.act(req, self.headers)))
+            if cmd == "suite_opacity":           # the hub's Settings page: the overview window's see-through level
+                a = req.get("a")
+                return self._send(200, json.dumps({"alpha": windows["opacity"](a if isinstance(a, (int, float)) and 0.3 <= a <= 1 else None)}))
             if cmd in ("suite_craft", "suite_raise"):
                 (open_craft if cmd == "suite_craft" else windows["raise"])()
                 return self._send(200, json.dumps({"ok": True}))
@@ -340,6 +343,8 @@ CRAFT_PAGE = """
     msg(r.code ? r.message || r.code : r.note || (k === 'point' ? 'pointing at it in the game' : 'mining: watch the overview'), r.code ? 'bad' : 'good'); look();
   });
   const mb = document.createElement('button'); mb.className = 'btn'; mb.textContent = 'Mine'; $('buildb').after(mb);
+  window.mineGo = () => mb.click();         // the same button on the hub's Home page
+  window.mineBtn = () => R && (R.mining || R.ready) ? `<button class="btn ${R.mining ? 'stop live' : 'go'}" data-h="mine" title="${esc(mb.title)}">${R.mining ? 'Stop mining' : 'Mine for this list'}</button>` : '';
   mb.onclick = async () => {
     const r = await act({cmd: R && R.mining ? 'suite_mine_stop' : 'suite_mine'});
     msg(r.code ? r.message || r.code : r.note || 'mining: watch the overview', r.code ? 'bad' : 'good'); look();
@@ -364,6 +369,7 @@ class CraftPage(cr.H):
         if path in ("/", "/index.html"):
             with open(os.path.join(cr.RES, "index.html"), encoding="utf-8") as f:
                 head, end, tail = f.read().rpartition("</body>")
+            head = head.replace("<script>", f"<script>window.OV_URL = `http://${{location.hostname}}:{OV_PORT}/`;</script>\n<script>", 1)      # Records and Settings are the overview's own panels
             return self._send(200, head + CRAFT_PAGE + end + tail, "text/html; charset=utf-8")
         super().do_GET()
 

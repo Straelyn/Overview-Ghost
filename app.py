@@ -107,14 +107,14 @@ def open_craft():
         if w:
             w.show(); w.restore()
             return
-        g = {"x": 80, "y": 80, "w": 980, "h": 640}
+        g = {"x": 80, "y": 80, "w": 1120, "h": 720}
         try:
             g.update(json.load(open(CRAFT_GEOM)))
         except Exception:
             pass
         if g["x"] < -5000 or g["y"] < -5000:
             g.update(x=80, y=80)
-        w = craft["win"] = webview.create_window("CRAFT//GHOST", f"http://127.0.0.1:{suite.CR_PORT}/", x=g["x"], y=g["y"],
+        w = craft["win"] = webview.create_window("GHOST//HUB", f"http://127.0.0.1:{suite.CR_PORT}/", x=g["x"], y=g["y"],
                                                  width=g["w"], height=g["h"], min_size=(560, 380), background_color="#030506")
         w.events.closing += craft_closing
 
@@ -125,7 +125,8 @@ def closing():
     suite.shut_down()
 
 
-suite.windows.update({"open_craft": open_craft, "raise": lambda: (main.show(), main.restore())})
+suite.windows.update({"open_craft": open_craft, "raise": lambda: (main.show(), main.restore()),
+                      "opacity": lambda a: overlay.Api().opacity(a) if a else overlay.geom["alpha"]})
 main.events.closing += closing
 main.events.closed += lambda: os._exit(0)         # takes the Craft window with it
 webview.start()

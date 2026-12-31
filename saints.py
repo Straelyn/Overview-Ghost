@@ -46,7 +46,7 @@ class Saints:
 
     def why_not(self):
         """Why the Send rock scan button can't send, or ""."""
-        return "Connect first: press Saints at the top and paste your key" if not self.link.key else "" if self.link.mem["on"] else "The Saints link is off: press Saints at the top"
+        return "Connect first: paste your key in the hub, under Settings" if not self.link.key else "" if self.link.mem["on"] else "The Saints link is off: turn it on in the hub, under Settings"
 
     def send_scan(self, ball, r, system, s):
         """The Send rock scan button: this scan, now. Returns (did it go, what to say); "test" when it was only checked. Under the same name as the reports that
