@@ -214,7 +214,10 @@ class Blocks(Game):
         for m in held:
             for _ in range(max(1, int(s)) if m == 3 else 1):
                 p = self.first(self.aim[m]); self.hits[m] = bool(p)
-                if p and m == 3: self.known |= {q for q in self.v if math.dist(q[1:], p[1:]) <= 50 and 0 <= q[0] - p[0] <= 150}
+                if p and m == 3:
+                    u = mining.unit([self.rocks["1"]["pos"][i] - self.pos[i] for i in range(3)])
+                    deep = lambda q: sum((q[i] - p[i]) * u[i] for i in range(3))
+                    self.known |= {q for q in self.v if -1 <= deep(q) <= 150 and math.dist(q, [p[i] + deep(q) * u[i] for i in range(3)]) <= 50}
                 elif p: self.n += 1; self.piles[f"p{self.n}"] = (self.v.pop(p), 1, list(self.rocks["1"]["pos"]))
     def c_get_rock_analysis(self, ball_id):
         n = {}
@@ -302,6 +305,52 @@ class Mine(unittest.TestCase):
         up = [q["got"].get("Bloom", 0) / sum(q["got"].values()) for q in m if q["at"][1] > 120]
         down = [q["got"].get("Bloom", 0) / sum(q["got"].values()) for q in m if q["at"][1] < -20]
         self.assertGreater(sum(up) / len(up), .8); self.assertLess(max(down), .1)
+
+    def test_map_goes_round_to_finish(self):
+        """2026-12-31: a real Ingot stopped at 54%, all that one side shows."""
+        for blind in (False, True):
+            g = Blocks(); path = []; tick = g.pass_time
+            def pass_time(s, g=g, tick=tick):
+                for _ in range(max(1, int(s))): tick(1); path.append(math.dist(g.pos, g.rocks["1"]["pos"]))
+            g.pass_time = pass_time
+            if blind: g.c_get_collision_shapes = lambda **k: {"code": "unavailable"}
+            why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}); print("round", why, "closest", round(min(path)), "s", g.t)
+            self.assertTrue(good, why); self.assertGreater(len(g.known) / len(g.v), .85, why); self.assertGreater(min(path), 240 + 150)
+            self.assertIn("sides", why); self.assertEqual(g.casts, 0)
+
+    def test_half_a_map_is_finished_from_the_other_sides(self):
+        g, got = Blocks(), {}
+        mem = SimpleNamespace(ball_of=lambda i: None, of_system=lambda s: [], map_of=lambda b: got.get("m", []), scanned=lambda b, a: None, set_map=lambda b, m: got.update(m=m))
+        fly = g.c_fly_to
+        def fly_to(ball_id, distance, **k):
+            if not ball_id: g.stop = True; return {}      # stopped before it goes round
+            return fly(ball_id, distance, **k)
+        g.c_fly_to = fly_to; self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
+        half, spots, t0 = len(g.known), len(got["m"]), g.t; self.assertGreater(spots, 10)
+        g.stop, g.c_fly_to, g.fly, went = False, fly, None, []
+        start, begin = g.c_start_mining, len(got["m"])
+        def start_mining(**k): went.append(list(g.pos)); return start(**k)
+        g.c_start_mining = start_mining
+        why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
+        self.assertTrue(good, why); self.assertGreater(len(g.known) / len(g.v), .85, why); self.assertGreater(len(got["m"]), begin)
+        self.assertGreater(went[8][0], 5700)        # hardly anything again on the first side
+
+    def test_stop_and_your_hands_end_the_flight_round(self):
+        for what in ("stop", "hands"):
+            g = Blocks(); fly = g.c_fly_to
+            def fly_to(ball_id, distance, g=g, fly=fly, what=what, **k):
+                r = fly(ball_id, distance, **k)
+                if not ball_id and g.known:
+                    if what == "stop": g.stop = True
+                    else: g.fly, g.last_end = None, "pilot took the controls"
+                return r
+            g.c_fly_to = fly_to
+            why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}); self.assertFalse(good); self.assertEqual(why, "" if what == "stop" else "you took the controls")
+
+    def test_map_goes_on_after_hiding(self):
+        g = Blocks(); self.rat(g, 60, [4000.0, 25000.0, 0], 200)
+        why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True})
+        self.assertTrue(good, why); self.assertGreater(len(g.known) / len(g.v), .85, why)
 
     def test_only_the_wanted_ore_is_cut(self):
         g, mem, _ = self.mapped()

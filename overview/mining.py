@@ -50,7 +50,11 @@ MAP_MORE_S = 2.0           # and gets more while it is still finding new rock th
 DRY_M3 = 20                # cutting for one ore: at least this much rock without any before giving up
 STUCK_S = 75               # no pile aboard for this long, with orders out: it isn't working
 POOR = 0.05                # Craft: a rock with less than this of the wanted ore is left once half of it, or all of the side we see, is analyzed
-MAP_MOST = 150             # patches on one rock
+MAP_MOST = 150             # patches on one side of a rock
+MAP_SIDES = 6              # look at a rock from at most this many sides
+MAP_NEW = 3                # and fly round only for at least this many new patches
+MAP_GAIN = 0.01            # two sides in a row that added less than this each: nothing more to find
+MAP_DRY = 6                # this many spots in a row without anything new: on to the next side
 WHY = {"NoCharges": "no lens loaded", "NotEnoughEnergy": "capacitor too low", "TooHot": "overheated", "MiningLaserTooWeak": "lens too weak for this rock"}
 
 
@@ -711,8 +715,8 @@ class Miner:
         if s.get("ball") != ball:
             s.update(ball=ball, t=-1e9, front=None); objs.clear()
         far = d.get("centre_distance") or d["distance"]
-        if s["front"] and s.get("far") and abs(far - s["far"]) > 0.1 * s["far"]:       # nearer or farther now: other pieces face us
-            s.update(far=far, front=rs.front([p for ps, _ in objs.values() for p in ps], d["direction"], far))
+        if s["front"] and s.get("far") and (abs(far - s["far"]) > 0.1 * s["far"] or sum(a * b for a, b in zip(s["u"], d["direction"])) < 0.97):      # moved: other pieces face us
+            s.update(far=far, u=d["direction"], front=rs.front([p for ps, _ in objs.values() for p in ps], d["direction"], far))
         if now - s["t"] < max(2.5, (MISS_LOOK_S if missed else SHAPE_S) / max(1, len(objs))):
             return s["front"]
         cd = d.get("centre_distance") or d["distance"]
@@ -741,7 +745,7 @@ class Miner:
                 objs.clear(); s["lost"] = False
                 objs.update((str(reply["objects"][n].get("ball_id")), (rel(ps), now)) for n, ps in mine.items())
         pts = [p for ps, _ in objs.values() for p in ps]
-        s.update(t=now, far=cd, front=rs.front(pts, d["direction"], cd) if pts else None)
+        s.update(t=now, far=cd, u=d["direction"], front=rs.front(pts, d["direction"], cd) if pts else None)
         if self.rec:                                      # did it change as we cut? Kept short, to learn from
             log = self.rec.setdefault("shape", [])
             row = {"s": round(now - self.rec["t"]), "pieces": len(pts), "front": len(s["front"] or []), "objects": len(objs), "full": full}
@@ -1146,21 +1150,25 @@ class Miner:
 
     def run_map(self):
         """Map the rock; when it gets too hot, go on from the shade beside it. Returns (why it ended, good)."""
-        rock, done = {"name": self.plan["name"]}, []
-        for turn in range(TURNS + 1):
+        rock, done, turn = {"name": self.plan["name"]}, [], 0
+        while True:
             try:
                 try:
                     return self.sweep(rock, done)
                 except Heat as e:
                     self.travelled = True
-                    if turn == TURNS:
+                    turn += 1
+                    if turn > TURNS:
                         return self.leave(str(e), rock), False
                     self.cover(rock)
+            except Moved:                                 # hid from an NPC, and it's gone: go on with what is left
+                continue
             except Stop as e:
                 return self.leave(str(e), rock) if self.shade else str(e), e.good
 
     def sweep(self, rock, done):
-        """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added. Always ends with Stop or Heat.
+        """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added, then fly round to the
+        side with the most left to scan, until nothing is. Always ends with Stop or Heat.
         rock: gets its place; done: the spots looked at so far."""
         ball, name, out, share = self.plan["ball"], self.plan["name"], [], 0.0
         try:
@@ -1181,53 +1189,172 @@ class Miner:
                     raise Stop(why or "it isn't there any more")
             if not self.approach(ball, name, v, ships):
                 raise Stop("couldn't get to it")
-            while True:                                   # sit still: the aims are worked out for one spot
-                d = self.at(ball)
-                if not d:
-                    raise Stop("it isn't there any more")
-                if d["distance"] <= SIT_M + 600 and (self.x.call("get_ship_state").get("speed") or 0) < 5:
-                    break
-                self.flight_ended(d["distance"])
-                if not (self.x.call("get_flight_input").get("guided") or {}).get("flight") and d["distance"] > SIT_M + 600:
-                    break
-                self.x.sleep(2); self.halted()
-            u, cd = d["direction"], d.get("centre_distance") or d["distance"]
-            r = max(50.0, cd - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
-            spots = rs.patches(self.look(ball, d, time.time()) or rs.disc(u, r, rs.PATCH_M), u, MAP_MOST)
-            spots = [p for p in spots if all(math.dist(p, q) > rs.PATCH_M / 2 for q in done)]
             self.gather(ball); self.scan_start()          # a Shocked rock is several pieces, and the beam scans whichever it meets
-            had, _ = self.analysis(ball)
-            old = self.x.memory.map_of(ball) or []
-            for n, p in enumerate(spots):
-                self.halted()
-                if n % 2 == 0:
-                    self.danger()
-                self.x.say(f"mapping {name} · spot {n + 1} of {len(spots)} · {share:.0%} analyzed")
-                q = self.eye_on(m, ball, p)
-                if q.get("code"):
-                    raise Stop("" if q["code"] == "stopped" else "the analyzer won't start: " + str(q.get("message") or q["code"]))
-                self.x.sleep(MAP_HOLD_S)
-                got = {}
-                for _ in range(4):
-                    now_has, a = self.analysis(ball)
-                    if a.get("code"):
-                        raise Stop("can't read the analysis: " + str(a.get("message") or a["code"]))
-                    more = {o: k - had.get(o, 0) for o, k in now_has.items() if k > had.get(o, 0)}
-                    had, share = now_has, a["share"]
-                    for o, k in more.items():
-                        got[o] = got.get(o, 0) + k
-                    if sum(more.values()) < 0.2 * max(5, sum(got.values())):
-                        break
-                    self.x.sleep(MAP_MORE_S); self.halted()
-                out.append({"at": [round(c, 1) for c in p], "got": got}); done.append(p)
-                if share >= 0.995:
+            had, a = self.analysis(ball); share = a.get("share") or 0.0
+            old, been, poor = self.x.memory.map_of(ball) or [], [], 0
+            if had and not done:                          # mapped in part before: only what is missing
+                done += [q["at"] for q in old]
+            while True:
+                d, u, r = self.settled(ball); before = share
+                been.append([-c for c in u])
+                front = self.look(ball, d, time.time())
+                spots = self.unseen(rs.patches(front or rs.disc(u, r, rs.PATCH_M), u, MAP_MOST), done)
+                had, share = self.sweep_side(m, ball, name, spots, len(been), had, share, out, done)
+                if spots:
+                    poor = poor + 1 if share - before < MAP_GAIN else 0
+                over = share >= 0.995 or self.shade or poor > 1
+                way = None if over else self.next_side(been, r, done)
+                if not way:
                     break
-            raise Stop(f"{name}: {len(done)} spots, {self.analysis(ball)[1].get('share') or share:.0%} analyzed", good=True)
+                for k in list(self.x.held):
+                    self.let_go(k)
+                self.go_round(ball, name, way, r, "mapping")
+            raise Stop(f"{name}: {len(out)} spots from {len(been)} side{'s' * (len(been) > 1)}, {share:.0%} analyzed" + (
+                ". The other side is in the sun, too hot to go there" if self.shade and share < 0.9 else ""), good=True)
         finally:
             for k in list(self.x.held):
                 self.let_go(k)
             if any(q["got"] for q in out):                # half a map is still worth having
                 self.x.memory.set_map(ball, old + [q for q in out if q["got"]])
+
+    def settled(self, ball):
+        """Wait until the ship sits still: the aims are worked out for one spot. (where the rock is, its direction, its radius)"""
+        while True:
+            d = self.at(ball)
+            if not d:
+                raise Stop("it isn't there any more")
+            if d["distance"] <= SIT_M + 600 and (self.x.call("get_ship_state").get("speed") or 0) < 5:
+                break
+            self.flight_ended(d["distance"])
+            if not (self.x.call("get_flight_input").get("guided") or {}).get("flight") and d["distance"] > SIT_M + 600:
+                break
+            self.x.sleep(2); self.halted()
+        return d, d["direction"], max(50.0, (d.get("centre_distance") or d["distance"]) - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
+
+    def unseen(self, spots, done):
+        return [p for p in spots if all(math.dist(p, q) > 0.9 * rs.PATCH_M for q in done)]
+
+    def shape_points(self):
+        return [p for ps, _ in self.shape.get("objs", {}).values() for p in ps]
+
+    def stand(self, r):
+        """How far from the rock's middle to sit, clear of its farthest corner."""
+        return max([r] + [math.hypot(*p) for p in self.shape_points()]) + SIT_M + (self.x.call("get_ship_state").get("radius") or 50)
+
+    def next_side(self, been, r, done):
+        """The direction from the rock to the side with the most left to scan, or None. been: the sides looked at already."""
+        if len(been) >= MAP_SIDES:
+            return None
+        e, pts, far = been[0], self.shape_points(), self.stand(r)
+        a, b = rs._sides(e)
+        rows = []
+        for way in ([-c for c in e], a, [-c for c in a], b, [-c for c in b], e):
+            if any(sum(way[i] * w[i] for i in range(3)) > 0.9 for w in been):
+                continue
+            u = [-c for c in way]
+            rows.append((len(self.unseen(rs.patches(rs.front(pts, u, far) if pts else rs.disc(u, r, rs.PATCH_M), u, MAP_MOST), done)), way))
+        n, way = max(rows, key=lambda x: x[0], default=(0, None))
+        return way if n >= MAP_NEW else None
+
+    def go_round(self, ball, name, way, r, what):
+        """Fly round the rock to that side, in legs that stay clear of it."""
+        me, d = self.x.call("get_ship_state").get("position"), self.at(ball)
+        if not me or not d:
+            raise Stop("it isn't there any more")
+        mid, far = self.spot(d), self.stand(r)
+        legs = rs.arc([-c for c in d["direction"]], way)
+        for n, v in enumerate(legs):
+            last = n == len(legs) - 1
+            t = [mid[i] + v[i] * far * (1 if last else 1.2) for i in range(3)]
+            q = self.x.call("fly_to", ball_id=0, x=t[0], y=t[1], z=t[2], distance=20 if last else 60, go_around=True)
+            if q.get("code"):
+                raise Stop(f"can't fly round {name}: {q.get('message') or q['code']}")
+            while True:
+                self.x.sleep(2); self.halted(); self.danger()
+                g, me = self.x.call("get_flight_input"), self.x.call("get_ship_state").get("position") or me
+                self.x.say(f"{what} {name}: flying round to another side, {math.dist(me, t):,.0f} m")
+                if not g.get("code") and not (g.get("guided") or {}).get("flight"):
+                    if str((g.get("guided") or {}).get("last_end") or "").startswith("pilot took"):
+                        raise Stop("you took the controls")
+                    break
+            if math.dist(me, t) > 300:                    # something is in the way: scan what can be seen from here
+                break
+        self.x.call("stop")
+
+    def to_ore(self, ball, name, been):
+        """Cutting for one ore: fly to the side where the map shows it running deepest along the beam, so little else gets cut, and where
+        there is a fair amount of it; not when this side is about as good.
+        been: the sides cut from already. False when no other side has any worth the trip."""
+        ore, rockmap, d = self.plan.get("ore"), self.x.memory.map_of(ball), self.at(ball)
+        if not ore or not rockmap or not d or self.shade:
+            return False
+        self.look(ball, d, time.time())
+        pts, u = self.shape_points(), d["direction"]
+        if not pts:
+            return False
+        r = max(50.0, (d.get("centre_distance") or d["distance"]) - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
+        far, least, rock = self.stand(r), min(rs.RICH, rs.average(rockmap, {ore}) / 2), rs.cells(pts)
+        def worth(way):
+            """(how much there is, how deep it runs)"""
+            v = [-c for c in way]
+            rows = [(rs.share(rockmap, p, {ore}) or 0, p) for p in rs.patches(rs.front(pts, v, far), v, MAP_MOST)]
+            runs = [s * rs.run(rockmap, rock, p, v, {ore}) for s, p in rows if s and s >= least]
+            return sum(runs), sum(runs) / (len(runs) or 1)
+        here, (a, b) = [-c for c in u], rs._sides(u)
+        first = not been
+        been.append(here)
+        ways = [w for w in ([-c for c in here], a, [-c for c in a], b, [-c for c in b]) if all(sum(w[i] * o[i] for i in range(3)) < 0.8 for o in been)]
+        rows = [(*worth(w), w) for w in ways] + ([(*worth(here), None)] if first else [])
+        most = max((x[0] for x in rows), default=0)
+        if not most or len(been) > MAP_SIDES:
+            return False
+        fair = [x for x in rows if x[0] >= 0.4 * most]
+        best = max(fair, key=lambda x: x[1])
+        if not best[2] or any(x[2] is None and x[1] >= 0.8 * best[1] for x in fair):
+            return False
+        self.x.say(f"mining: the {ore} is on another side of {name}")
+        self.go_round(ball, name, best[2], r, "mining")
+        return True
+
+    def cut_sides(self, ball, name):
+        """cut(), and for one ore from every side that has some."""
+        been = []
+        if self.to_ore(ball, name, been):
+            been.append([-c for c in (self.at(ball) or {"direction": been[0]})["direction"]])
+        while True:
+            why = self.cut(ball, name)
+            if "in reach from" not in why or not self.to_ore(ball, name, been):
+                return why
+
+    def sweep_side(self, m, ball, name, spots, side, had, share, out, done):
+        """The analyzer over these spots, one after the other. Returns (what is analyzed now, share of the rock)."""
+        dry = 0
+        for n, p in enumerate(spots):
+            self.halted()
+            if n % 2 == 0:
+                self.danger()
+            self.x.say(f"mapping {name} · side {side}, spot {n + 1} of {len(spots)} · {share:.0%} analyzed")
+            q = self.eye_on(m, ball, p)
+            if q.get("code"):
+                raise Stop("" if q["code"] == "stopped" else "the analyzer won't start: " + str(q.get("message") or q["code"]))
+            self.x.sleep(MAP_HOLD_S)
+            got = {}
+            for _ in range(4):
+                now_has, a = self.analysis(ball)
+                if a.get("code"):
+                    raise Stop("can't read the analysis: " + str(a.get("message") or a["code"]))
+                more = {o: k - had.get(o, 0) for o, k in now_has.items() if k > had.get(o, 0)}
+                had, share = now_has, a["share"]
+                for o, k in more.items():
+                    got[o] = got.get(o, 0) + k
+                if sum(more.values()) < 0.2 * max(5, sum(got.values())):
+                    break
+                self.x.sleep(MAP_MORE_S); self.halted()
+            out.append({"at": [round(c, 1) for c in p], "got": got}); done.append(p)
+            dry = 0 if got else dry + 1
+            if share >= 0.995 or dry >= MAP_DRY:
+                break
+        return had, share
 
     # ---------- the whole job ----------
     def run(self):
@@ -1271,7 +1398,7 @@ class Miner:
                             self.begin(name, ball)
                             end = ""
                             try:
-                                why = self.cut(ball, name)
+                                why = self.cut_sides(ball, name)
                                 self.halted()
                                 self.x.call("stop")
                                 self.around |= {o["type_name"] for o in self.x.piles(8000) if o.get("type_name")}

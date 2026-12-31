@@ -127,6 +127,17 @@ def patches(points, u, most):
     return [cells[k][1] for k in keys]
 
 
+def arc(a, b, step=math.pi / 3):
+    """Directions from a round to b, in turns of at most step; a itself is left out. Exactly opposite: any way round."""
+    c = max(-1.0, min(1.0, _dot(a, b)))
+    side = [b[i] - c * a[i] for i in range(3)]
+    n = math.hypot(*side)
+    side = [x / n for x in side] if n > 1e-3 else _sides(a)[0]
+    turn = math.acos(c)
+    k = max(1, math.ceil(turn / step - 1e-6))
+    return [[a[i] * math.cos(turn * j / k) + side[i] * math.sin(turn * j / k) for i in range(3)] for j in range(1, k + 1)]
+
+
 def share(rockmap, p, ores):
     """How much of the rock around p is one of these ores, by the map; None where the map says nothing."""
     good = every = 0.0
@@ -139,6 +150,28 @@ def share(rockmap, p, ores):
             every += w * n
             good += w * n if ore in ores else 0
     return good / every if every else None
+
+
+def cells(points):
+    """Where there is rock, in cells of PATCH_M: quick to ask for thousands of spots."""
+    return {tuple(round(c / PATCH_M) for c in p) for p in points}
+
+
+def run(rockmap, rock, p, u, ores):
+    """How many metres of these ores a beam along u goes through from p before it meets something else. rock: from cells()."""
+    n = 0
+    while n < 40:
+        q = [p[i] + u[i] * PATCH_M * n for i in range(3)]
+        if n and tuple(round(c / PATCH_M) for c in q) not in rock:
+            break
+        s = share(rockmap, q, ores)
+        if s is None:                                     # deep inside: what the nearest reading says
+            g = min(rockmap, key=lambda m: math.dist(m["at"], q))["got"]
+            s = sum(k for o, k in g.items() if o in ores) / (sum(g.values()) or 1)
+        if s < 0.5 * (share(rockmap, p, ores) or 0):
+            break
+        n += 1
+    return n * PATCH_M
 
 
 def average(rockmap, ores):
