@@ -417,7 +417,7 @@
       <button class="btn" data-a="unlock_target">Unlock</button>
       <button class="btn" data-a="select_target">Make active</button>
       <button class="btn fireb" data-a="fire" title="Fires every weapon at the row you picked, no lock needed, until it dies or you press again. With no row picked it goes for your active target.">Fire</button>
-      <button class="btn" data-a="reload" title="Lists every lens and ammo type aboard that fits. Your pick goes into every rack and gun that takes it, even if a rack was set to something else, plus propellant and Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
+      <button class="btn" data-a="reload" title="Click: refills every rack and gun with what it is set to, plus propellant and Coolant in every rack. Right-click: pick another lens or ammo type, which switches the racks that take it. Spent lenses go back to cargo.">Reload guns</button>
     </div>
     <div class="fg">
       <button class="btn" data-a="approach" title="Fly all the way up to it, hull to hull">Approach</button>
@@ -876,7 +876,6 @@ document.querySelector('.foot').addEventListener('click', async e=>{
     if (o){ doAct('fire_at', selected); return; }
     if (!ctx.active){ msg('pick a row to shoot first: no lock needed','bad'); return; }
   }
-  if (a==='reload'){ ammoMenu(bt); return; }
   if (a==='autopilot'){ const r = await placeCmd('autopilot'); if (!r.code) msg('autopilot: reading your route','run'); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='torches'){ setTorches(); return; }
@@ -999,7 +998,7 @@ menu.addEventListener('click', e=>{
 });
 document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeMenu(); });
-document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); });
+document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); const b = e.target.closest('.btn[data-a="reload"]'); if (b && !b.disabled) ammoMenu(b); });
 document.querySelector('.grid').addEventListener('scroll', closeMenu);
 $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };

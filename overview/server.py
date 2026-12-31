@@ -4187,9 +4187,40 @@ def top_up(mid, ch, got, why):
             got.append(f"{n:g} {x['type_name']}")
         else:
             why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
-    if not any("coolant" in x["type_name"].lower() for x in bulk):
-        why.append("no Coolant in cargo")
-    return ch
+    return ch, any("coolant" in x["type_name"].lower() for x in bulk)
+
+
+def tank(rack, links):
+    """How full (%) the emptiest Coolant tank is that this rack refills. Each Handling Room has one; its guns' beam state shows it."""
+    low = 101
+    for room in (links or {}).get(rack) or []:
+        for gun in links.get(room) or []:
+            try:
+                c = gp.call("get_beam_state", module_id=gun).get("coolant") or {}
+            except Exception:                                    # only decides the order: never a reason not to load
+                continue
+            if c.get("percent") is not None:
+                low = min(low, c["percent"]); break
+    return low
+
+
+def fill_bays(racks, links):
+    """Coolant and propellant for every online rack [(id, name)], whatever ammo was picked, the driest first: one load takes
+    all a bay can hold, so with little Coolant the order decides who gets it. Returns (what went in, what was wrong)."""
+    done, notes, cool = [], [], False
+    for mid, name in sorted(racks, key=lambda r: tank(r[0], links)) if len(racks) > 1 else racks:
+        ch, got, why = gp.call("list_charges", module_id=mid), [], []
+        if not ch.get("rack"):
+            notes.append(f"{name}: {ch.get('message') or ch.get('code')}"); continue
+        _, had = top_up(mid, ch, got, why)
+        if not had:
+            why.append("no Coolant left in cargo" if cool else "no Coolant in cargo")
+        cool = cool or had
+        if got:
+            done.append(f"{name} +" + " +".join(got))
+        if why:
+            notes.append(f"{name}: " + ", ".join(why))
+    return done, notes
 
 
 def ammo_places():
@@ -4328,7 +4359,6 @@ def switch_rack(p, t, name):
         why.append(f"{k} slot{'' if k == 1 else 's'} unfilled, no more {name} in cargo")
     if not got and good and not why:
         got.append(f"{name} was in already")
-    top_up(mid, ch, got, why)
     return got, why
 
 
@@ -4366,6 +4396,11 @@ def reload_with(t):
                 notes.append(f"{p['name']}: " + ", ".join(why))
         if not hit:
             notes.insert(0, "that ammo isn't aboard any more, or nothing online takes it")
+        racks = [(p["id"], p["name"]) for p in places if p["rooms"] is not None]
+        if racks:                                                # every rack, also those that don't take the picked ammo
+            reload_job["status"] = "reloading Coolant"
+            a, b = fill_bays(racks, rack_rooms())
+            done += a; notes += b
         reload_job["status"] = ("reloaded: " + "; ".join(done) if done else "nothing loaded") + (" · " + "; ".join(notes) if notes else "")
     except Exception as e:
         reload_job["status"] = f"reload stopped on error: {e}"
@@ -4442,12 +4477,14 @@ def reload_guns():
                     [u["type_name"] for u in ch["rack"].get("units") or [] if u.get("type_name")][:1]
                 other = [x["type_name"] for x in ch.get("available") or [] if not is_bulk(x) and x["type_id"] not in mine]
                 why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{' or '.join(names) or 'lens or ammo for it'} in cargo"
-                           + (f" (you have {', '.join(other)}: set the Handling Room to it)" if mine and other and not types else ""))
-            top_up(mid, ch, got, why)
+                           + (f" (you have {', '.join(other)}: right-click Reload guns to switch)" if mine and other and not types else ""))
             if got:
                 done.append(f"{name} +" + " +".join(got))
             if why:
                 notes.append(f"{name}: " + ", ".join(why))
+        reload_job["status"] = "reloading Coolant"
+        a, b = fill_bays([(mid, name) for mid, name, _ in racks], links)
+        done += a; notes += b
         reload_job["status"] = ("reloaded: " + "; ".join(done) if done else "nothing loaded") + \
                                (" · " + "; ".join(notes) if notes else "")
     except Exception as e:
