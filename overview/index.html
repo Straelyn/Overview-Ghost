@@ -288,6 +288,8 @@
   #mrows tr.mhd td{max-width:none;padding:7px 6px 2px;font:600 12px/1.3 var(--display);letter-spacing:.04em;color:var(--cyan);border-top:1px solid #5ad8d322}
   #mrows tr.mhd td .pb{margin-left:8px} #mrows tr.mhd i{font:11px/1 var(--data);letter-spacing:0;color:var(--dim)} #mrows td.mb{max-width:none;text-align:right;white-space:nowrap}
   #mrows tr.msys td{max-width:none} #mrows tr.msys b{font-weight:600;color:var(--silver)}
+  #mrows td.mb{display:table-cell;position:sticky;right:0;background:#070b0c} #mrows .kq{white-space:normal;max-width:calc(100vw - 40px);padding:3px 2px 5px;color:var(--ok,#7fd88f)} #mrows .kq.bad{color:var(--bad,#ff7a70)} #mrows td.kt{display:table-cell;max-width:none}
+  .lean:not(.allcols) #mrows .pb.x2{display:none}      /* narrow windows drop columns, but never these buttons; the rest is in the right-click menu */
   @media (max-width:480px){ #mrows td{padding-left:3px;padding-right:3px} #mrows td.nm{max-width:215px} #mrows .pb{padding:0 4px;margin-right:1px} }
   /* damage lists under the buttons */
   .dmg{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;height:132px;max-height:32vh;border-top:1px solid #5ad8d333;background:#030506b0}
@@ -957,6 +959,15 @@ async function ammoMenu(bt){
 }
 // a remembered signature: save its spot, point at it (this system only), forget it
 $('mrows').addEventListener('contextmenu', e=>{
+  const rk = e.target.closest('tr[data-rk]');
+  if (rk){                                       // a remembered rock
+    e.preventDefault(); delete menu.dataset.b;
+    const id = rk.dataset.rk, on = !!((data && data.job) || {}).running, it = (a,label,off) => `<button class="mi" data-k="rk" data-r="${a}|${esc(id)}" ${off?'disabled':''}>${label}</button>`;
+    menu.innerHTML = `<div class="mh">${esc(rk.dataset.w)}<span>${esc(rk.dataset.holds || 'not scanned')}</span></div>`+
+      (rk.dataset.here ? it('goto','Go to (stops 5 km short)',on)+(rk.dataset.kind==='rock' ? it('mine','Mine',on) : '')+it('point','Point at (line in space)') : '')+
+      it('spot','Save its spot to Places')+'<div class="msep"></div>'+it('forget','Forget this rock');
+    showMenu(e); return;
+  }
   const tr = e.target.closest('tr[data-e]'); if (!tr) return;
   e.preventDefault();
   const id = tr.dataset.e, mi = (k,label) => `<button class="mi" data-k="${k}" data-id="${esc(id)}">${label}</button>`;
@@ -970,6 +981,7 @@ menu.addEventListener('click', e=>{
   const w = m.dataset.a && wayOut(m.dataset.a); if (w){ closeMenu(); halt(w); return; }
   if (m.dataset.k==='rock'){ const b = menu.dataset.b; closeMenu(); ui.tab = TABS.findIndex(t=>t[0]==='Mining'); ui.tabName = 'Mining'; save(); render(); rockPost(b); return; }
   if (m.dataset.k==='ammo'){ closeMenu(); doAct('reload', null, undefined, m.dataset.t); return; }
+  if (m.dataset.k==='rk'){ closeMenu(); const r = m.dataset.r; if (r.startsWith('forget|')) kSure = r; rockMemBtn(r); return; }
   if (m.dataset.k==='sforget'){ closeMenu(); const id = m.dataset.id; for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id); placeCmd('sig_forget', {id}); return; }
   if (m.dataset.k==='spot'){ closeMenu(); const o = ctx.objs.find(x=>String(x.ball_id)===menu.dataset.b);
     placeCmd('place_save', o && o.mem ? {sig:o.mem} : {ball_id:menu.dataset.b}); return; }
@@ -1039,14 +1051,15 @@ $('mrows').onclick = async e => {
   if (a==='forget') for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id);
 };
 // ---------- remembered rocks ----------
-let kSure = null, kOpen = {};              // like mSure and mOpen, for the Mining tab
+let kSure = null, kSureText = '', kNote = null, kOpen = {};              // like mSure and mOpen, for the Mining tab
 function drawRockMemory(q, maxd){
   const el = $('mrows'), M = (data && data.rockmem) || {here:[],systems:[],n:0}, s = (data && data.ship) || {}, jobOn = !!((data && data.job) || {}).running;
   const hit = e => !q || [e.name,e.holds,e.sys_name].join(' ').toLowerCase().includes(q);
-  const btn = (k,label,title,off) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${off?'disabled':''}>${kSure===k?'Sure?':label}</button>`;
-  const line = (e,here) => `<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}"><td class="ic">${icon({group_name:e.kind==='rift'?'Rift':'Asteroid'})}</td><td class="r md"></td>`+
+  const btn = (k,label,title,off,x2) => `<button class="pb ${kSure===k?'sure':''} ${x2?'x2':''}" data-r="${esc(k)}" title="${title}" ${off?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
+  const line = (e,here) => `<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}" data-kind="${e.kind}" data-holds="${esc(e.holds)}" ${here?'data-here="1"':''}><td class="ic">${icon({group_name:e.kind==='rift'?'Rift':'Asteroid'})}</td><td class="r md"></td>`+
     `<td class="nm" title="${esc([e.name, e.holds && 'scanned: '+e.holds, 'last seen '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.name)}</b> <span class="gt">${ago(e.seen)}</span></td>`+
-    `<td class="gk" colspan="2" title="${esc(e.holds)}">${esc(e.holds)}</td><td class="mb" colspan="3">${here ? (e.kind==='rock' ? btn('mine|'+e.id,'Mine','Fly back to it and mine it',jobOn) : '')+btn('goto|'+e.id,'Go to','Fly there and stop 5 km short',jobOn)+btn('point|'+e.id,'Point at','Draw a line toward it') : ''}${btn('spot|'+e.id,'Save','Save its spot to Places')}${btn('forget|'+e.id,'Forget','Forget this rock')}</td></tr>`;
+    `<td class="gk" colspan="2" title="${esc(e.holds)}">${esc(e.holds)}</td><td class="mb" colspan="3">${here ? btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 1,000 km away (shows the fuel first), Leaps when it is over 20 km',jobOn)+(e.kind==='rock' ? btn('mine|'+e.id,'Mine','Go back to it and mine it',jobOn) : '')+btn('point|'+e.id,'Point at','Draw a line toward it',false,1) : ''}${btn('spot|'+e.id,'Save','Save its spot to Places',false,here)}${btn('forget|'+e.id,'Forget','Forget this rock',false,here)}</td></tr>`+
+    (kNote && kSure==='goto|'+e.id ? `<tr><td class="kt" colspan="8"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : '');
   const here = M.here.filter(e=>!e.live).map(e=>({e, d:placeDist(e)})).filter(x=>hit(x.e) && (x.d==null || x.d<=maxd));
   here.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity));
   const ds = here.map(x=>x.d);
@@ -1083,7 +1096,19 @@ async function rockMemBtn(k){
   if (a==='open'){
     if (kOpen[id]) delete kOpen[id]; else { const r = await placeCmd('rmem_list', {sys:+id}); if (r.entries) kOpen[id] = r.entries.sort((x,y)=>y.seen-x.seen); }
     render(); return; }
-  if ((a==='clear' || a==='forget') && kSure!==k){ kSure = k; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, 3000); return; }
+  const ask = (text, ms, note) => { kSure = k; kSureText = text; kNote = note || null; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, ms); };
+  if ((a==='clear' || a==='forget') && kSure!==k){ ask('Sure?', 3000); return; }
+  if (a==='goto' && kSure!==k){
+    const e = data.rockmem.here.find(x=>x.id===id), d = e ? placeDist(e) : 0;
+    if (d>1e6){                                  // a cast burns fuel: show the game's quote before going
+      msg('asking the game for a cast quote…','');
+      const r = await placeCmd('rmem_quote', {id}); if (r.code) return;
+      const q = r.quote, bad = q.risks.slice(); if (q.arrival!=null && q.arrival<.995) bad.push(`only ${nf0.format(q.arrival*100)}% to arrive whole`);
+      if (!q.ok && !(q.settle_s>0)){ msg("can't cast: "+q.why, 'bad'); if (d<=2e6) ask('Leap?', 8000, {text:`Can't cast: ${q.why}. Press again to Leap there instead.`, bad:1}); return; }
+      msg('press again to cast', bad.length ? 'bad' : 'good');
+      ask(bad.length ? 'Cast anyway?' : 'Cast?', bad.length ? 15000 : 8000, {bad:bad.length, text:(bad.length ? 'Careful: '+bad.join('; ')+'. ' : '')+[q.charge_s!=null && nf0.format(q.charge_s)+' s charge', q.fuel_kg!=null && nf0.format(q.fuel_kg)+' kg fuel', 'press again to cast'].filter(Boolean).join(', ')}); return;
+    }
+  }
   kSure = null; endHold = 0;
   if (a==='mine'){ await placeCmd('mine', {mem:id, more:!!MINES[ui.mine][1]}); return; }
   await placeCmd('rmem_'+a, a==='clear' ? {sys:+id} : {id});

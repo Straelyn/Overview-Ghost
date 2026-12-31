@@ -1265,6 +1265,31 @@ def note_rocks(pid, ship, seen, whole, now):
         rock_memory.error = f"rock memory: {type(e).__name__}: {e}"
 
 
+ROCK_SHORT_M = 5000       # Go to a remembered rock ends this far from it: beside it, not in it
+
+
+def rock_stop(e, me):
+    u = _norm([me[i] - e["pos"][i] for i in range(3)])
+    return {"name": e["name"], "sys": e["sys"], "sys_name": e["sys_name"], "pos": [e["pos"][i] + u[i] * ROCK_SHORT_M for i in range(3)]}
+
+
+def sun_risks(me, to):
+    """What the suns do to a cast there, in words. [] when nothing, or when the game doesn't say."""
+    out = []
+    try:
+        t = MineTools(); suns = t.suns()
+        near, passing = suns_gap(me, to, suns)
+        if passing and near < SUN_FLOWN_M:
+            out.append(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past a sun")
+        k, line = t.heat_k(), gp.call("get_temperature").get("overheat_at") or 500
+        there = sun_heat(k, to, suns) if k and suns else 0
+        if there > mn.HOT_K:
+            out.append(f"about {there:,.0f} K there in open sun" + (f", and {line:,.0f} K starts to hurt you" if there > line - mn.OWN_K else ""))
+    except Exception as e:
+        out.append(f"couldn't check the sun ({type(e).__name__})")
+    return out
+
+
 def rmem_cmd(cmd, req):
     if cmd == "rmem_list":
         return {"entries": rock_memory.of_system(int(req.get("sys") or 0))}
@@ -1285,16 +1310,20 @@ def rmem_cmd(cmd, req):
         return {"code": "other_system", "message": f"{e['name']} is in {e['sys_name'] or 'another system'}"}
     if cmd == "rmem_point":
         return point_at(None, e["pos"])
+    if cmd == "rmem_quote":
+        me = gp.call("get_ship_state").get("position")
+        if not me:
+            return {"code": "no_position", "message": "no ship position"}
+        p = rock_stop(e, me)
+        return {"quote": dict(cast_quote(p, me), risks=sun_risks(me, p["pos"]))}
     if cmd == "rmem_goto":
         if job["running"]:
             return {"code": "busy", "message": "already travelling: Stop first"}
         me = (state.get("ship") or {}).get("position")
         if not me:
             return {"code": "no_position", "message": "no ship position"}
-        u = _norm([me[i] - e["pos"][i] for i in range(3)])        # end up beside the rock, not in it
         job["running"] = True
-        threading.Thread(target=on_own_client(goto_place), daemon=True,
-                         args=({"name": e["name"], "sys": e["sys"], "sys_name": e["sys_name"], "pos": [e["pos"][i] + u[i] * 5000 for i in range(3)]},)).start()
+        threading.Thread(target=on_own_client(goto_place), daemon=True, args=(rock_stop(e, me),)).start()
         return {"started": True}
     return {"code": "not_allowed"}
 

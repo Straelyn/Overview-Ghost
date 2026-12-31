@@ -83,7 +83,7 @@ A group gets a new title when objects join or leave it. Entries aren't removed w
 
 ### Remembered rocks
 
-The app remembers every asteroid and rift the overview lists, per solar system: its name, where it is, when it was last seen, and what your Material Analyzer found in it. They are in the **Mining** tab under the rocks on your grid, with **Mine**, **Go to**, **Point at**, **Save** (to Places) and **Forget**. A scanned rock on your grid shows what it holds in the Type column.
+The app remembers every asteroid and rift the overview lists, per solar system: its name, where it is, when it was last seen, and what your Material Analyzer found in it. They are in the **Mining** tab under the rocks on your grid, under **Remembered**, with **Go to** and **Mine**. Right-click one for **Point at**, **Save** (to Places) and **Forget**. **Go to** ends 5 km from the rock. It casts when the rock is over 1,000 km away: the first press shows the charge time, the fuel and any danger from the sun, the second one casts. Closer rocks it Leaps or flies to. A scanned rock on your grid shows what it holds in the Type column.
 
 A rock is taken off the list when you are within 15 km of its spot and it isn't there any more. One that someone else mined out stays listed until you go and look. Everything is kept in `rocks-seen.json` in `%LOCALAPPDATA%\GhostSuite\GhostOverview`, only on your PC, up to 8,000 rocks.
 
