@@ -530,11 +530,12 @@ def load_now():
     return ok
 
 
-def queue_rids():
+def queue_rids(skip=()):
     """settings.queue -> [(rid, amount to make)], or raise ValueError naming the entry that isn't buildable.
     The queue counts runs (fuel: kg); the engine wants how much to make."""
     out = []
     for q in settings["queue"]:
+        if q["name"] in skip: continue
         if q["name"] in eng.OPEN_ALL: out.append((eng.OPEN_ALL[q["name"]], 0)); continue
         rid, n = E.find_target(q["name"]), max(1, int(q.get("qty") or 1))
         out.append((rid, n if E.by_kg(rid) else n * E.REC[rid]["outputs_per_run"][0]["per_run"]))
@@ -609,7 +610,7 @@ def run(kind, fn):
             work["last"] = {"text": f"{kind} failed: {e}"[:140], "cls": "bad"}
         finally:
             if kind not in ("plan", "max"): E.snap = None; view["t"] = 0     # what it used is off the hold: count from a new read
-            work["running"] = None; work["item"] = None
+            work["ended"] = work.get("ended", 0) + 1; work["running"] = None; work["item"] = None
     threading.Thread(target=go, daemon=True).start()
     return {"started": kind}
 
@@ -619,12 +620,36 @@ def fresh():
     return ensure_loaded(force=bool(work["loaded"] and E.moved()))
 
 
+def not_here(names):
+    """{name: what it needs} for the ones no facility on this ship makes."""
+    out = {}
+    for n in names:
+        if n in eng.OPEN_ALL: continue
+        try: E.find_target(n)
+        except ValueError:
+            f = BOOK.made_in(n) if BOOK else []
+            out[n] = f"needs a {' or '.join(f)}, and this ship has none" if f else "no facility on this ship makes it"
+    return out
+
+
 def do_plan():
     who()
     if not fresh(): raise RuntimeError(view["error"])
-    P = E.plan_queue(queue_rids(), queue_goals(), queue_opens()); E.progs = {}
+    names = [q["name"] for q in settings["queue"]]; cant = not_here(names)
+    if names and len(cant) == len(names): raise RuntimeError("this ship can't make anything in the queue. " + "; ".join(f"{n} {w}" for n, w in cant.items()))
+    at = [i for i, n in enumerate(names) if n not in cant]; goals, opens = queue_goals(), queue_opens()      # plan the rest: one lens must not cost you the whole list
+    E.on_plan = lambda n: work.update(item=at[n])
+    try: P = E.plan_queue(queue_rids(cant), [goals[i] for i in at], [n for n, i in enumerate(at) if i in opens])
+    finally: E.on_plan = None
+    E.progs = {}
+    for i, n in enumerate(names):
+        if n in cant: P["items"].insert(i, {"name": n, "cant": cant[n], "qty": 0, "per": 1, "unit": "", "steps": [], "missing": [], "goals": {}, "better": [], "mixed": [], "made": [], "have": []})
+    P["shopping"]["left_out"] = [{"name": n, "why": w} for n, w in cant.items()]
     work["plan"], work["shopping"] = P, P["shopping"]; can.update(key=None, t=0)      # it learned about the stacks: count again
-    log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
+    ores = f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"
+    log(f"planned {len(at)} item(s); {ores}")
+    for n, w in cant.items(): log(f"   left out {n}: {w}")
+    if cant: return {"text": f"planned {len(at)} of {len(names)}, {ores}. Not on this ship: {', '.join(cant)}", "cls": "warn"}
 
 
 def do_max(i, name):
@@ -713,6 +738,8 @@ def still_to_make(queue, q, running):
 def do_build():
     if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
     if E.all_offline(): raise RuntimeError(POWER_OFF)
+    cant = not_here(q["name"] for q in settings["queue"])
+    if cant: raise RuntimeError("; ".join(f"{n} {w}" for n, w in cant.items()) + ". Take it off the queue to build the rest")
     q, goals, opens = queue_rids(), queue_goals(), queue_opens()
     if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
     P = E.plan_queue(q, goals, opens)        # the Plan tab's checklist for this build, against the hold as it is now
@@ -827,7 +854,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/state":
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "ship": aboard["name"], "character": client["name"], "t": view["t"],
-                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
+                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "ended": work.get("ended", 0), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),

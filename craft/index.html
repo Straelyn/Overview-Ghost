@@ -284,7 +284,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (n, d=0) => Number(n).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:d});
 const tons = kg => kg >= 1000 ? fmt(kg/1000, 1) + ' t' : fmt(kg) ;
-let S = null, prevRun = null, targets = [], tab = 'shop', queue = [], qDirty = 0, openQ = -1, replan = 0;
+let S = null, prevRun = null, prevEnd = null, targets = [], tab = 'shop', queue = [], qDirty = 0, openQ = -1, replan = 0;
 
 async function act(body){
   try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
@@ -462,8 +462,9 @@ function drawTabs(){
 function shopHTML(){
   const sh = S.shopping;
   if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
-  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: ${(sh.fetch || []).length ? 'what you carry and what waits in your base cover' : 'you carry enough for'} the whole queue.</div>` + storesHTML(sh) + upgradesHTML();
-  let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
+  const out = (sh.left_out || []).length ? `<div class="note warn" style="margin:6px 0">Not counted here: ${sh.left_out.map(x => `<b>${esc(x.name)}</b> (${esc(x.why)})`).join('; ')}.</div>` : '';
+  if (!sh.ores.length && !sh.cant.length) return out + `<div class="ok" style="margin:6px 0">Nothing to mine: ${(sh.fetch || []).length ? 'what you carry and what waits in your base cover' : 'you carry enough for'} ${out ? 'the rest of the queue' : 'the whole queue'}.</div>` + storesHTML(sh) + upgradesHTML();
+  let h = out + `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
   for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
     <td>${esc(o.rocks)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
     ${lootHTML(o.loot)}</td></tr>` + o.alts.map(a => `<tr class="opt"><td class="r">or ${fmt(a.units)}</td><td class="ore">${esc(a.ore)}</td><td class="r">${a.m3 ? fmt(a.m3) : '–'}</td>
@@ -504,6 +505,7 @@ function mixedHTML(it){      // what the hold can't do in the best material thro
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
+    if (it.cant) return `<div class="item"><h4><span class="no">${i+1}.</span><span>${esc(it.name)}</span><span class="cnt">left out</span></h4><div class="note" style="margin:5px 0 0">${esc(it.name)} ${esc(it.cant)}. Plan it on a ship or base that has one.</div></div>`;
     if (it.open) return `<div class="item"><h4><span class="no">${i+1}.</span><span><span class="x">∞</span> ${esc(it.name)}</span><span class="cnt">open-ended</span></h4>
       ${it.steps.map(stepHTML).join('') || '<div class="note" style="margin:5px 0 0">Uses what the other items leave over, for as long as there is time.</div>'}
       ${it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('')}</div>`;
@@ -562,8 +564,9 @@ $('chars').onclick = async e => {
 async function poll(){
   try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
   const run = S.running;
-  if (prevRun && !run) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended: say how, not "building…"
-  prevRun = run;
+  if (!run && (prevRun || prevEnd != null && S.ended !== prevEnd)) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended, maybe between two looks: say how, not "building…"
+  prevRun = run; if (!run) prevEnd = S.ended;
+  if (run === 'plan') msg('planning…' + (S.item != null && queue[S.item] ? ` ${S.item + 1} of ${queue.length}: ${queue[S.item].name}` : ''));
   if (run === 'build') msg(S.waiting === 'waiting for materials' ? 'waiting for materials: mine or loot what the Shopping tab shows' : S.waiting ? S.waiting : 'building…', S.waiting ? 'warn' : 'good');
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
   $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}${S.waiting === 'waiting for materials' ? ': see Shopping' : ''}</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
@@ -636,6 +639,7 @@ function drawHome(){
       + top.slice(0, 8).map(([n, x]) => `<div class="ln"><span>${esc(n)}</span><span class="alts">${qty(x.q, x.u)}</span><span class="r">${m3(x.m)}</span></div>`).join('') + `<div class="btns"><button class="btn" data-go="cargo">Open cargo</button></div>`)}
     ${C && C.others.length ? card('Other ships and bases', fmt(C.others.length), C.others.slice(0, 6).map(o => `<div class="ln"><span>${esc(o.name)} <span class="alts">${esc(o.system || '')}</span></span><span class="r">${many(o.items.length, 'type')}</span></div>`).join('')) : ''}</div>
   <div class="colm">${card('Still to mine', sh ? many(sh.ores.length, 'ore') : '', (!sh ? '<div class="in note">Plan the queue to see what it needs.</div>' : sh.ores.map(o => `<div class="ln"><span>${esc(o.ore)} <span class="alts">${esc(o.rocks)}</span></span><span class="r">${fmt(o.units)}</span></div>`).join('') || '<div class="in ok">Nothing: you carry enough.</div>')
+      + (sh && (sh.left_out || []).length ? `<div class="in warn">Not counted: ${sh.left_out.map(x => `${esc(x.name)} (${esc(x.why)})`).join('; ')}.</div>` : '')
       + `<div class="btns">${window.mineBtn ? window.mineBtn() : ''}${queue.length && !S.running ? '<button class="btn" data-h="plan">Plan</button>' : ''}</div>`)}
     ${card('Ship', esc(S.ship || ''), (fuel && fuel.cap ? `<div class="in">Fuel ${fmt(fuel.fuel / fuel.cap * 100)}%${fillBar(fuel.fuel, fuel.cap)}</div>` : '') + `<div class="btns"><button class="btn" data-h="refuel" ${S.running ? 'disabled' : ''}>Refuel all</button>${window.OV_URL ? '<button class="btn" data-go="set">Set torches</button>' : ''}</div>`)}
     ${card('Latest', '', `<div class="in log" style="font-size:11px">${S.log.slice(-6).reverse().map(l => esc(l.length > 110 ? l.slice(0, 110) + '…' : l)).join('\n') || 'nothing yet'}</div>`)}</div></div>`);

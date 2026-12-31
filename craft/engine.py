@@ -252,6 +252,8 @@ class Engine:
     def say(self, *a):
         self.log(" ".join(str(x) for x in a))
 
+    on_plan = None      # told which queue entry is being planned
+
     def ask(self, cmd, **args):
         """A read, asked again (3 times in all) when the game gives no answer in time: no answer must not pass for 'nothing'."""
         for n in range(3):
@@ -986,6 +988,7 @@ class Engine:
         items, have = self.read_cargo(); J = self.read_jobs()
         avail, all_missing, out = None, [], []
         for n, (rid, qty) in enumerate(queue):
+            if self.on_plan: self.on_plan(n)
             if n in opens:      # open-ended: made from whatever is left, so there is nothing to plan or shop for
                 out.append({"rid": rid, "qty": 0, "per": 1, "unit": "", "name": self.label(rid), "recipe": self.label(rid), "open": True,
                             "steps": [], "missing": [], "goals": {}, "better": [], "judged": False, "mixed": [], "made": [], "have": []}); continue

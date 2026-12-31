@@ -35,6 +35,10 @@ class StatBook:
         self.first = dict(self.by_out)
         self._stats, self._typ = {}, {}
 
+    def made_in(self, name):
+        """The kinds of facility that make this, by the guide's data. [] when it isn't in there."""
+        return sorted({f for r in self.R.values() if any(o["n"] == name for o in r["o"]) for f in r.get("f") or []})
+
     def use(self, recipes):
         """Go by the recipes this ship really uses: {output name: recipe id}."""
         self.by_out = dict(self.first)
