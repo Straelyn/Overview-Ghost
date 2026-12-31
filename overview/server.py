@@ -3599,6 +3599,26 @@ def weapons():
     return out
 
 
+BEAM_TRACK_S = 3.5        # a beam follows turns: only the newest readings count
+BEAM_TICK = 0.05          # hardly a pause while the target slides out from under the beam (2026-12-31: a Dowser took one graze per aim)
+BEAM_MOVES_M = 10.0       # it moves less than this between two aims: straight at it is fine, at the calm pace
+
+
+def beam_aim(track, hold, lag):
+    """Where to point a beam that then stays put for hold seconds: (unit direction, metres of lead). The middle of the way it goes until then."""
+    new = [s for s in track if track[-1][0] - s[0] <= BEAM_TRACK_S]
+    last = track[-1][1]
+    if len(new) < 2 or new[-1][0] - new[0][0] < 0.5:
+        return _norm(last), 0.0
+    tm, at, v = track_fit(new)
+    ahead = time.time() + lag / 2 + SEND_S + hold / 2 - tm
+    p = [at[i] + v[i] * ahead for i in range(3)]
+    u, w = _norm(p), _norm(last)
+    lead = math.dist(u, w) * math.hypot(*last)
+    side = math.sqrt(max(0.0, _dot(v, v) - _dot(v, w) ** 2))      # how fast it crosses
+    return (u, lead) if side * (hold + FIRE_TICK) > BEAM_MOVES_M else (w, 0.0)
+
+
 TOOLS = ("extractor", "analyzer")         # they fire like guns, but pull crude and read rocks: never at an enemy
 
 
@@ -3658,13 +3678,14 @@ def fire_loop():
     rest = {}                                     # beam -> time it may fire again after the game dropped it
     track, tracked = [], None                     # recent (time, offset) of the target, and whose they are
     lag = 0.2                                     # how long a fire call takes
+    stay, aimed = 0.8, {}                         # how long a beam stays on one aim, and when each was last aimed
     sight, sight_t, axes = (None, ""), 0, {}      # is the way clear, when we looked, and how the ship lies
     try:
         guns, guns_t = arms(), time.time()
         if not guns:
             fire["status"] = "fire: no weapon fitted"; return
         last_ok = time.time()
-        name = "target"
+        name, crossing = "target", False
         while not fire["stop"]:
             viewed = getattr(_tls, "pid", None) == client["pid"]
             # the overview already reads the selected client's targets; another character's are read here
@@ -3681,6 +3702,13 @@ def fire_loop():
             if no and no[0] == "unknown":
                 fire["ask"] = (str(act), time.time())
                 fire["status"] = f"NOT firing: the game doesn't say whose {no[1]} is, it may be a tribemate's. Press Fire again to shoot it anyway"; break
+            if crossing and act == tracked:           # between two looks, by its path alone: twice the aims for the same reads
+                for mid in list(held):
+                    aim, lead = beam_aim(track, stay, lag)
+                    if fire["stop"] or guard.line(act, aim, d.get("centre_distance") or dist, guns.get(mid, {}).get("reach"), led=lead > BEAM_MOVES_M):
+                        break                            # the next look deals with it
+                    gp.call("aim_weapon", module_id=mid, x=aim[0], y=aim[1], z=aim[2])
+                    now = time.time(); stay += 0.3 * (min(now - aimed.get(mid, now - stay), 1.5) - stay); aimed[mid] = now
             if time.time() - guns_t >= GUNS_S:
                 fresh = arms()
                 if fresh:
@@ -3704,9 +3732,11 @@ def fire_loop():
                                                         for g in guns.values()):
                 sight, sight_t = line_of_sight(act, dist), time.time()
                 axes = gp.call("get_flight_input")
+            crossing = False
             for mid, g in guns.items():
                 if fire["stop"]:
                     break
+                ax, ay, az = x, y, z
                 if g.get("reach") and dist > g["reach"]:
                     if mid in held:
                         gp.call("stop_weapon", module_id=mid); held.discard(mid)
@@ -3714,13 +3744,17 @@ def fire_loop():
                     last_ok = time.time()                    # not a failure: it fires once the target is close enough
                     continue
                 if not g.get("speed"):
-                    risk = guard.line(act, (x, y, z), d.get("centre_distance") or dist, g.get("reach"))
+                    (ax, ay, az), lead = beam_aim(track, stay, lag)
+                    crossing = crossing or lead > 0
+                    risk = guard.line(act, (ax, ay, az), d.get("centre_distance") or dist, g.get("reach"), led=lead > BEAM_MOVES_M)
                     if risk:
                         if mid in held:
                             gp.call("stop_weapon", module_id=mid); held.discard(mid); rest[mid] = time.time() + REFIRE_GAP_S
                         waiting[mid] = "HOLDING: " + hold_why(risk); last_ok = time.time(); continue
                 if g["mode"] == "beam" and mid in held:
-                    r = gp.call("aim_weapon", module_id=mid, x=x, y=y, z=z)
+                    r = gp.call("aim_weapon", module_id=mid, x=ax, y=ay, z=az)
+                    now = time.time()
+                    stay += 0.3 * (min(now - aimed.get(mid, now - stay), 1.5) - stay); aimed[mid] = now
                     if r.get("code") == "not_firing":
                         # the game let go: a straight refire doesn't take, so stop it and fire fresh after a pause
                         held.discard(mid); gp.call("stop_weapon", module_id=mid); rest[mid] = time.time() + REFIRE_GAP_S
@@ -3731,7 +3765,6 @@ def fire_loop():
                     continue
                 if g["why"] in ("empty", "offline"):
                     waiting[mid] = g["why"]; continue      # rejoins once the re-read says it can fire
-                ax, ay, az = x, y, z
                 if g.get("speed"):
                     if sight[0] == "blocked":
                         waiting[mid] = f"holding: {sight[1]} is in the way"; last_ok = time.time(); continue
@@ -3763,7 +3796,7 @@ def fire_loop():
                 if not code:
                     last_ok = time.time()
                     if g["mode"] == "beam":
-                        held.add(mid)
+                        held.add(mid); aimed[mid] = time.time()
                 elif code == "cooldown":
                     last_ok = time.time()                    # firing, just between shots
                 elif code in ("not_a_weapon", "unknown_module"):
@@ -3785,6 +3818,8 @@ def fire_loop():
             hold = next((w for w in waiting.values() if str(w).startswith("HOLDING")), None)
             if hold:                             # the warning goes first: the page's line is short
                 fire["status"] = f"{hold} · {firing}/{len(guns)} guns firing at {name}"
+            if crossing and held:
+                nap(fire, BEAM_TICK); continue
             nap(fire, SLUG_TICK if any(g.get("speed") and not g["why"] for g in guns.values()) else FIRE_TICK)
     except Exception as e:
         fire["status"] = f"fire stopped on error: {e}"
