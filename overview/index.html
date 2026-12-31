@@ -544,6 +544,7 @@ const RECS = [['Saved places','Places'],['Signatures','Sigs',1],['Rocks and mini
 const isRock = o => o.group_name==='Asteroid' && !o.ghost;
 const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
 const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
+const CAST_M = 4e5;      // Go to casts beyond this; server.py has it too, as CAST_MIN_M
 const RANGES = [['All',Infinity],['100',1e5],['1,000',1e6],['10,000 km',1e7]];
 const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
 const MINES = [['One rock',0],['Keep going',1]];
@@ -1057,7 +1058,7 @@ function drawRockMemory(q, maxd){
   const btn = (k,label,title,off,x2) => `<button class="pb ${kSure===k?'sure':''} ${x2?'x2':''}" data-r="${esc(k)}" title="${title}" ${off?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
   const line = (e,here) => `<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}" data-kind="${e.kind}" data-holds="${esc(e.holds)}" ${here?'data-here="1"':''}><td class="ic">${icon({group_name:e.kind==='rift'?'Rift':'Asteroid'})}</td><td class="r md"></td>`+
     `<td class="nm" title="${esc([e.name, e.holds && 'scanned: '+e.holds, 'last seen '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.name)}</b> <span class="gt">${ago(e.seen)}</span></td>`+
-    `<td class="gk" colspan="2" title="${esc(e.holds)}">${esc(e.holds)}</td><td class="mb" colspan="3">${here ? btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 1,000 km away (shows the fuel first), Leaps when it is over 20 km',jobOn)+(e.kind==='rock' ? btn('mine|'+e.id,'Mine','Go back to it and mine it',jobOn) : '')+btn('point|'+e.id,'Point at','Draw a line toward it',false,1) : ''}${btn('spot|'+e.id,'Save','Save its spot to Places',false,here)}${btn('forget|'+e.id,'Forget','Forget this rock',false,here)}</td></tr>`+
+    `<td class="gk" colspan="2" title="${esc(e.holds)}">${esc(e.holds)}</td><td class="mb" colspan="3">${here ? btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 400 km away (shows the fuel first), Leaps when it is over 20 km',jobOn)+(e.kind==='rock' ? btn('mine|'+e.id,'Mine','Go back to it and mine it',jobOn) : '')+btn('point|'+e.id,'Point at','Draw a line toward it',false,1) : ''}${btn('spot|'+e.id,'Save','Save its spot to Places',false,here)}${btn('forget|'+e.id,'Forget','Forget this rock',false,here)}</td></tr>`+
     (kNote && kSure==='goto|'+e.id ? `<tr><td class="kt" colspan="8"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : '');
   const here = M.here.filter(e=>!e.live).map(e=>({e, d:placeDist(e)})).filter(x=>hit(x.e) && (x.d==null || x.d<=maxd));
   here.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity));
@@ -1099,7 +1100,7 @@ async function rockMemBtn(k){
   if ((a==='clear' || a==='forget') && kSure!==k){ ask('Sure?', 3000); return; }
   if (a==='goto' && kSure!==k){
     const e = data.rockmem.here.find(x=>x.id===id), d = e ? placeDist(e) : 0;
-    if (d>1e6){                                  // a cast burns fuel: show the game's quote before going
+    if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('rmem_quote', {id}); if (r.code) return;
       const q = r.quote, bad = q.risks.slice(); if (q.arrival!=null && q.arrival<.995) bad.push(`only ${nf0.format(q.arrival*100)}% to arrive whole`);
@@ -1132,7 +1133,7 @@ function drawPlaces(P, q){
     const here = d!=null;
     return `<tr class="${here?'':'away'}${p.tribe?' ptribe':''}"><td class="ic" title="${p.tribe?'from the tribe list':'yours'}">${p.tribe?'◆':'◇'}</td><td class="r pd"></td>`+
       `<td class="nm">${esc(p.name)}</td><td>${esc(p.sys_name||p.sys)}</td><td title="${esc(p.note)}">${esc(p.note)}</td><td style="max-width:none">`+
-      (here ? btn(p,'goto','Go to',d>1e6?'Cast there, then fly the last bit':d>2e4?'Leap there, then fly the last bit':'Fly there',jobOn)+btn(p,'point','Point at','Draw a line toward it')
+      (here ? btn(p,'goto','Go to',d>CAST_M?'Cast there, then fly the last bit':d>2e4?'Leap there, then fly the last bit':'Fly there',jobOn)+btn(p,'point','Point at','Draw a line toward it')
             : btn(p,'toward','Cast toward','Cast as far as your ship can along the straight line to its system. Shows the distance and cost first; press again to go',jobOn)+btn(p,'route','Add to route','Add its system to the end of your route'))+
       btn(p,'code','Copy','Copy its code to paste to a tribemate')+
       (p.tribe ? '' : btn(p,'edit','Edit','Change the name or note')+btn(p,'remove','Delete','Delete this place'))+'</td></tr>';
@@ -1182,7 +1183,7 @@ async function placeBtn(b){
   if ((a==='goto' || a==='remove' || a==='toward') && pSure!==k){
     let text = 'Sure?', ms = 3000;
     const p = a==='goto' && data.places.own.concat(data.places.tribe).find(x=>x.id===id), d = p ? placeDist(p) : 0;
-    if (d>1e6){                                  // a cast burns fuel: show the game's quote before going
+    if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('place_quote', {id}); if (r.code) return;
       const q = r.quote; ms = 6000;

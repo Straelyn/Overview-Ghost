@@ -2223,7 +2223,8 @@ def point_at(ball, pos=None):
 
 
 # ---------- saved places ----------
-CAST_MIN_M = 1000000      # Go to: Leap up to here, cast (the game's hop) beyond
+CAST_MIN_M = 400000       # Go to: Leap up to here, cast (the game's hop) beyond (the user's rule); index.html has it too, as CAST_M
+GATE_MIN_M = 1000000      # Cast to gate: only from this far
 GOTO_MAX_M = 2000000      # when a cast isn't possible, Leap this far at most (~7 minutes)
 CAST_SHORT_M = 2000       # land this far short, so a cast never aims into what stands at the place
 ALIGN_S = 120             # give a heavy ship this long to turn onto the plot
@@ -2394,7 +2395,7 @@ def gate_place(ball):
     d = gp.call("get_direction", ball_id=str(ball))
     if not me or "direction" not in d:
         raise ValueError("can't see it right now: try again")
-    if d["distance"] < CAST_MIN_M:
+    if d["distance"] < GATE_MIN_M:
         raise ValueError(f"only {d['distance'] / 1000:,.0f} km away: use Leap to instead")
     cd = d.get("centre_distance") or d["distance"]
     return {"name": o.get("name") or "the stargate", "ball": str(ball), "target": o["item_id"],
@@ -3333,7 +3334,7 @@ def gtfo_set_auto(on):
 
 
 def goto_place(p):
-    """Cast to a saved place over 1,000 km away, Leap when it's over 20 km, then fly the rest."""
+    """Cast to a saved place over 400 km away, Leap when it's over 20 km, then fly the rest."""
     job.update(running=True, stop=False)
     try:
         def ship_at():

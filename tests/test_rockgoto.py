@@ -40,5 +40,18 @@ class RockGoto(unittest.TestCase):
 
     def test_other_system(self): self.assertEqual(self.ask("rmem_goto", [], sys_=5)["code"], "other_system"); self.assertEqual(self.went, [])
 
+    def test_casts_over_400_km(self):
+        """The user's rule, 2026-12-31. A gate keeps its own 1,000 km, and the page asks for the go-ahead at the same distance."""
+        for km, want in ((410, ["cast"]), (390, ["leap"]), (15, [])):
+            did, at = [], [[0.0, 0.0, 0.0]]; p = {"name": "Core Ingot", "sys": 30001, "pos": [km * 1000.0, 0.0, 0.0]}
+            def go(what, r=None): did.append(what); at[0] = [p["pos"][0] - 2000, 0.0, 0.0]; return r
+            call = lambda c, **a: {"get_ship_state": {"position": at[0], "solar_system_id": 30001}, "get_flight_input": {"guided": {"flight": None, "last_end": "arrived"}}}.get(c, {})
+            with mock.patch.object(ov, "gp", SimpleNamespace(call=call)), mock.patch.object(ov, "job", {"running": False, "stop": False, "status": ""}), mock.patch.object(ov, "jlog", lambda *a, **k: None), \
+                 mock.patch.object(ov, "cast_to", lambda p: go("cast", "")), mock.patch.object(ov, "leap_point", lambda *a: go("leap")), mock.patch.object(ov, "time", mock.Mock(time=lambda: 0.0)):
+                ov.goto_place(p)
+            self.assertEqual(did, want, km)
+        page = open(os.path.join(os.path.dirname(ov.__file__), "index.html"), encoding="utf-8").read()
+        self.assertIn("const CAST_M = 4e5;", page); self.assertEqual((ov.CAST_MIN_M, ov.GATE_MIN_M, page.count("if (d>CAST_M){")), (400000, 1000000, 2))
+
 
 if __name__ == "__main__": unittest.main()
