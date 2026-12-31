@@ -22,6 +22,9 @@ SCOPES = "observe,industry,cargo,nav,ship"     # ship: Refuel all (load fuel int
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 PORT = int(os.environ.get("GHOST_CRAFT_PORT") or 8775)
 IDLE_S = 30
+# list_industry stops the whole game for a moment, longer with a full hold (2.6 s with 15 facilities and 428 stacks, 2026-12-30)
+JOBS_SHARE = 0.01     # so while nothing runs it may take this part of the time at most
+JOBS_MAX_S = 600      # but is never older than this
 
 
 def find_exe():
@@ -498,8 +501,21 @@ work = {"running": None, "item": None, "plan": None, "shopping": None, "msg": ""
 wlock = threading.Lock()
 
 
+load_lock, load_done = threading.Lock(), [0.0]
+
+
 def ensure_loaded(force=False):
+    """Read the recipes (stops the game for 1-2 s per kind of facility): the page and the idle loop asking together share one read."""
     if work["loaded"] and not force: return True
+    asked = time.time()
+    with load_lock:
+        if work["loaded"] and load_done[0] >= asked: return True
+        ok = load_now()
+        if ok: load_done[0] = time.time()
+        return ok
+
+
+def load_now():
     if not work["running"]: E.stop.clear()     # a Stop (or picking a character) from before must not end this read
     E.skip = {int(s) for s in settings["skip"]}
     try:
@@ -606,7 +622,7 @@ def do_plan():
     who()
     if not fresh(): raise RuntimeError(view["error"])
     P = E.plan_queue(queue_rids(), queue_goals(), queue_opens()); E.progs = {}
-    work["plan"], work["shopping"] = P, P["shopping"]
+    work["plan"], work["shopping"] = P, P["shopping"]; can.update(key=None, t=0)      # it learned about the stacks: count again
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
 
 
@@ -645,8 +661,7 @@ def can_drop(keep=False):
 
 
 def can_step():
-    """Count again when the queue, its stats or the hold changed. Goes by the app's own regular reads; the game is only asked
-    what it hasn't said yet about a stack."""
+    """Count again when the queue, its stats or the hold changed. Goes by the app's own regular reads and never asks the game."""
     snap = E.snap
     if work["running"] or not work["loaded"] or not snap or not settings["queue"]: return
     J = {m.get("module_id"): m.get("job") for m in view["jobs"]}
@@ -660,7 +675,9 @@ def can_step():
     try:
         names = {t["name"] for t in E.targets()}
         if any(x["name"] not in names for x in settings["queue"]): rows = None      # this ship can't make one of them: no telling what is left for the rest
-        else: rows = c.counts(queue_rids(), queue_goals(), queue_opens(), J)
+        else:
+            rows = c.counts(queue_rids(), queue_goals(), queue_opens(), J)
+            if c.guessed: rows = [r and dict(r, about=True) for r in rows]
     except eng.Stopped: return
     except Exception as e:
         log(f"could not count what the hold is good for: {e}"); rows = None
@@ -727,6 +744,16 @@ def due():
     return ago >= (4 if fresh_ship else IDLE_S)
 
 
+seen_jobs = {"ship": None, "t": 0.0, "took": 0.0, "error": None}       # the last look at the facilities while nothing ran
+
+
+def jobs_due(ship, now):
+    """Is it worth asking what the facilities do? In another ship, when a job we know of has ended since, or after a while."""
+    if ship != seen_jobs["ship"] or any(seen_jobs["t"] < e <= now for e in ENDS.values()):
+        return True
+    return now - seen_jobs["t"] >= min(JOBS_MAX_S, max(IDLE_S, seen_jobs["took"] / JOBS_SHARE))
+
+
 def idle_poll():
     """While nothing runs, refresh cargo + jobs every IDLE_S (the engine feeds them while it works)."""
     while True:
@@ -737,14 +764,21 @@ def idle_poll():
                 if sh.get("solar_system_id"):
                     view["system"] = system_name(sh["solar_system_id"])
                 if sh.get("ship_item_id"): who(sh)
-                r = gp.call("list_industry")
-                if r.get("code"):
-                    if aboard["id"]: E.read_cargo()       # no facilities here, but it may still have a hold worth remembering
-                    view["error"] = r.get("message") or r["code"]; view["t"] = time.time()
+                ship, t0 = sh.get("ship_item_id"), time.time()
+                if not jobs_due(ship, t0):
+                    if aboard["id"]: E.read_cargo()
+                    view["error"] = seen_jobs["error"]; view["t"] = time.time()
                 else:
-                    on_read(jobs=r.get("modules", []))
-                    E.read_cargo()
-                    if not work["loaded"] or view["warn"]: ensure_loaded(force=True)   # notice a power-up
+                    r = gp.call("list_industry")
+                    if r.get("code"):
+                        seen_jobs.update(ship=ship, t=t0, took=time.time() - t0, error=r.get("message") or r["code"])
+                        if aboard["id"]: E.read_cargo()       # no facilities here, but it may still have a hold worth remembering
+                        view["error"] = seen_jobs["error"]; view["t"] = time.time()
+                    else:
+                        on_read(jobs=r.get("modules", []))
+                        E.read_cargo()
+                        if not work["loaded"] or view["warn"]: ensure_loaded(force=True)   # notice a power-up
+                        seen_jobs.update(ship=ship, t=time.time(), took=time.time() - t0, error=view["error"])
             except Exception as e:
                 view["error"] = str(e); view["t"] = time.time()
         time.sleep(2)

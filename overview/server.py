@@ -4,7 +4,7 @@ One persistent `ghostprotocol mcp` connection (no exe spawn per read), polled ev
 list_overview + list_targets + get_ship_state = 3 light reads per pass.
 Serves the page on http://127.0.0.1:8765  (run: py server.py)
 """
-import json, math, re, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
+import collections, json, math, re, subprocess, threading, time, os, sys, glob, hashlib, urllib.request, difflib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from version import VERSION
 import places as pl
@@ -407,7 +407,7 @@ main_gp = GP()
 action_gps = set()
 
 
-FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "scoop", "dock_at", "mine", "autopilot"}
+FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "scoop", "scoop_one", "dock_at", "mine", "autopilot"}
 MOVES = {"fly_to", "approach", "activate_module", "set_throttle", "dock", "berth", "cast_plot", "cast_commit", "start_mining", "aim_mining"}
 
 
@@ -2609,6 +2609,8 @@ def cast_toward(p, accepted):
 
 # ---------- Set torches: move three Cast Torches to their best spots ----------
 TORCH_FILE = os.path.join(DATA, "torches-before.json")      # where they were before the last move
+HEAVY_ORE_T = 7.683        # tons in a cubic meter of Noble, the heaviest ore (show_info, 2026-12-30; Bloom 7.4, most 1 to 4)
+FULL_SPARE = 1.02          # a full hold can't get heavier, only the fuel can
 torch_plans = {}                                            # client pid -> the plan last shown
 
 
@@ -2677,8 +2679,16 @@ def torch_busy():
     return ""
 
 
-def torch_plan():
-    """Work out the best spots. {ok, why | note, moves, ...}; the plan itself is kept for the second press. Changes nothing."""
+def hold_room():
+    """Cubic meters still free in the hold, or None when the game doesn't say."""
+    r = gp.call("list_cargo")
+    c = r.get("containers")
+    return None if r.get("code") or not isinstance(c, list) else sum(max(0, x.get("free") or 0) for x in c)
+
+
+def torch_plan(full_hold=False):
+    """Work out the best spots. {ok, why | note, moves, ...}; the plan itself is kept for the second press. Changes nothing.
+    full_hold: for what the ship weighs once the room left in its hold is filled with the heaviest ore, not for what it weighs now."""
     pid = client["pid"]
     torch_plans.pop(pid, None)
     no = lambda why: {"ok": False, "why": why}
@@ -2700,6 +2710,14 @@ def torch_plan():
     if not mass:
         return no("the game doesn't say how heavy the ship is")
     mass /= 1000
+    if full_hold:
+        room = hold_room()
+        if room is None:
+            return no("the game doesn't say how much room is left in your hold")
+        heavy = mass + room * HEAVY_ORE_T
+        need = max(mass, heavy * FULL_SPARE / torchfit.SPARE)       # best() adds SPARE itself
+    else:
+        heavy = need = mass
     now = torch_quote() if fitted else {}
     try:
         ship = torchfit.Ship(secs["sections"], mods)
@@ -2707,7 +2725,7 @@ def torch_plan():
                                 math.dist(ship.anchor(s, k)[0], (ship.anchor(s, torch_key(m)) or ((9e9,) * 3,))[0]) < 6 for m in fitted.values())
         only, best = {}, None
         for turn in range(3):
-            best = torchfit.best(ship, mass, False, budget=9 if turn == 0 else 6, only=only, seed=turn + 1)
+            best = torchfit.best(ship, need, False, budget=9 if turn == 0 else 6, only=only, seed=turn + 1)
             if not best or full or not loose or best["section_id"] in only:
                 break
             s, want = best["section_id"], [k for k, _ in best["picks"]]
@@ -2720,15 +2738,16 @@ def torch_plan():
     except ValueError as e:
         return no(str(e))
     if not best:
-        return no("found no spot for three Torches that keeps the whole ship inside the bubble")
+        return no(f"found no spot for three Torches that carries a full hold ({heavy:,.0f} t): try it with Now" if full_hold
+                  else "found no spot for three Torches that keeps the whole ship inside the bubble")
     fuel, cap = torchfit.fuel_kg(best["cap"]), (now.get("capacity_kg") or 0) / 1000
     card = next(s for s in secs["sections"] if s["section_id"] == best["section_id"])
     plan = {"ship": gp.call("get_ship_state").get("ship_item_id"), "section_id": best["section_id"], "section": card["name"], "picks": best["picks"],
-            "cap": best["cap"], "mass": mass, "fitted": sorted(fitted), "ship_obj": ship}
-    out = {"ok": True, "where": torch_where(plan), "fuel_kg": round(fuel), "cap_t": round(best["cap"]), "mass_t": round(mass),
+            "cap": best["cap"], "mass": heavy, "full": bool(full_hold), "fitted": sorted(fitted), "ship_obj": ship}
+    out = {"ok": True, "where": torch_where(plan), "fuel_kg": round(fuel), "cap_t": round(best["cap"]), "mass_t": round(heavy), "full": bool(full_hold),
            "off": len(fitted), "stow": max(0, len(fitted) - 3), "now_kg": round(torchfit.fuel_kg(cap, len(fitted))) if cap else None,
            "now_ok": bool(now.get("castable"))}
-    if now.get("castable") and mass * torchfit.SPARE <= cap * 1.02 and cap <= best["cap"] * 1.06 and len(fitted) == 3:
+    if now.get("castable") and need * torchfit.SPARE <= cap * 1.02 and cap <= best["cap"] * 1.06 and len(fitted) == 3:
         return dict(out, best=True)
     torch_plans[pid] = plan
     return out
@@ -2831,7 +2850,7 @@ def set_torches():
             return jlog("torches set, but the game gives no cast quote yet: check that they and the Torchlighter are online")
         if abs(cap / plan["cap"] - 1) < 0.03 and not q.get("over_capacity"):
             note = "" if q.get("castable") else f", can't cast right now: {q.get('why_not') or 'see the cast card'}"
-            return jlog(f"torches set: {cap:,.0f} t bubble for {plan['mass']:,.0f} t of ship, about {torchfit.fuel_kg(cap):.0f} kg to open a cast{note}")
+            return jlog(f"torches set: {cap:,.0f} t bubble for {plan['mass']:,.0f} t {'with a full hold' if plan['full'] else 'of ship'}, about {torchfit.fuel_kg(cap):.0f} kg to open a cast{note}")
         seen = torchfit.lobes_seen(ship, sec, keys, cap)
         flip = [n for n, o in enumerate(seen) if o] if seen else []
         jlog(f"torches set, but the bubble is {cap:,.0f} t instead of {plan['cap']:,.0f}: " +
@@ -3837,6 +3856,219 @@ def reload_turrets(mods):
            (" · " + "; ".join(notes) if notes else "")
 
 
+def top_up(mid, ch, got, why):
+    """Propellant and Coolant for a rack's bay. Adds to got and why, returns the charges read afterwards."""
+    bulk = [x for x in ch.get("available") or [] if is_bulk(x) and (x.get("quantity") or 0) > 0]
+    bulk.sort(key=lambda x: "coolant" in x["type_name"].lower())     # propellant first: without it nothing fires
+    for x in bulk:
+        ch, n, err = load_and_wait(mid, ch, x)
+        if n:
+            got.append(f"{n:g} {x['type_name']}")
+        else:
+            why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
+    if not any("coolant" in x["type_name"].lower() for x in bulk):
+        why.append("no Coolant in cargo")
+    return ch
+
+
+def ammo_places():
+    """Everything aboard that takes lenses or ammo: online Charge Racks with the Handling Rooms they supply, and online
+    guns no rack feeds. Returns (places, notes); a place is {id, name, ch, rooms: {room: what get_room_ammo says}} (rooms None for a gun)."""
+    r = gp.call("list_modules")
+    if "modules" not in r:
+        raise ValueError(r.get("message") or r.get("code") or "the game doesn't list your modules")
+    links = rack_rooms()
+    if links is None:
+        raise ValueError("the game doesn't say what your racks feed, try again")
+    mods, places, notes = {m["module_id"]: m for m in r["modules"]}, [], []
+    racks = [m for m in r["modules"] if (m.get("type_name") or "").endswith(" Rack")]
+    fed = {gun for m in racks for room in links.get(m["module_id"], []) for gun in links.get(room, [])}     # a rack's guns load themselves
+    for m in r["modules"]:
+        mid, name = m["module_id"], m.get("type_name") or "gun"
+        rack = m in racks
+        if name == "Handling Room" or not rack and (m.get("group_name") not in ("Weapon", "Extractor") or mid in fed):
+            continue
+        if not m.get("online"):
+            if rack:
+                notes.append(f"{name} is offline")
+            continue
+        ch = gp.call("list_charges", module_id=mid)
+        if rack and ch.get("rack"):
+            rooms = {x: gp.call("get_room_ammo", module_id=x) for x in links.get(mid, []) if (mods.get(x) or {}).get("type_name") == "Handling Room"}
+            places.append({"id": mid, "name": name, "ch": ch, "rooms": rooms})
+        elif not rack and "available" in ch:
+            places.append({"id": mid, "name": name, "ch": ch, "rooms": None})
+        elif ch.get("code") not in (None, "no_charges"):
+            notes.append(f"{name}: {ch.get('message') or ch['code']}")
+    return places, notes
+
+
+def room_takes(a, t):
+    """Can this Handling Room be set to ammo type t (or is it already)?"""
+    return t in [(a.get("current") or {}).get("type_id")] + [c.get("type_id") for c in a.get("choices") or []]
+
+
+def ammo_list():
+    """The Reload menu: every lens and ammo type aboard that something on the ship can use, and where it goes."""
+    places, notes = ammo_places()
+    types = {}
+    for p in places:
+        rack, here = p["ch"].get("rack"), {}
+        for a in p["ch"].get("available") or []:
+            if not is_bulk(a) and (a.get("quantity") or 0) > 0:
+                here[a["type_id"]] = (a.get("type_name"), a["quantity"], 0)
+        for u in (rack or {}).get("units") or []:
+            if not u.get("spent"):
+                n, cargo, in_rack = here.get(u["type_id"], (u.get("type_name"), 0, 0))
+                here[u["type_id"]] = (n, cargo, in_rack + 1)
+        for t, (name, cargo, in_rack) in here.items():
+            if p["rooms"] and not any(room_takes(a, t) for a in p["rooms"].values()):
+                continue
+            e = types.setdefault(t, {"type_id": t, "name": name or str(t), "cargo": 0, "racked": 0, "into": {}, "set": False})
+            e["cargo"] = max(e["cargo"], cargo)               # every place sees the same cargo
+            e["racked"] += in_rack
+            e["into"][p["name"]] = e["into"].get(p["name"], 0) + 1
+            now = [(a.get("current") or {}).get("type_id") for a in p["rooms"].values()] if p["rooms"] else [(p["ch"].get("loaded") or {}).get("type_id")]
+            e["set"] = e["set"] or t in now
+    out = sorted(types.values(), key=lambda e: e["name"])
+    for e in out:
+        e["into"] = [f"{n} x{k}" if k > 1 else n for n, k in e["into"].items()]
+    return {"types": out, "notes": notes, "places": len(places)}
+
+
+def other_spares(ch, t):
+    return any(not u.get("turret_id") and not u.get("spent") and u["type_id"] != t for u in ch["rack"].get("units") or [])
+
+
+def switch_rack(p, t, name):
+    """Put type t in a rack whatever it was set to: its rooms are set to t, spares of other types go back to cargo, then
+    it is filled, and guns still holding something else get t. Returns (what was done, what was wrong)."""
+    mid, ch, got, why, free = p["id"], p["ch"], [], [], None
+    ok = [x for x, a in p["rooms"].items() if room_takes(a, t)]
+    for x in ok:
+        a = p["rooms"][x]
+        if (a.get("current") or {}).get("type_id") == t:
+            continue
+        r = gp.call("set_room_ammo", module_id=x, type_id=t)
+        if r.get("code") and r["code"] != "already_set":
+            return got, [f"its Handling Room won't switch to {name}: {r.get('message') or r['code']}"]
+        got.append(f"set to {name}")
+        if next((c.get("cannot_fire") for c in a.get("choices") or [] if c.get("type_id") == t), None):
+            why.append(f"some of its guns can't fire {name}")
+    if p["rooms"] and not ok:
+        return got, [f"its Handling Room can't feed {name}"]
+
+    def read():
+        c = gp.call("list_charges", module_id=mid)
+        if not c.get("rack"):
+            raise ValueError(f"{p['name']}: {c.get('message') or c.get('code')}")
+        return c
+    had = sum(u["type_id"] == t and not u.get("spent") for u in ch["rack"].get("units") or [])
+    for _ in range(3):                                           # the guns' old lenses come back as spares once the new ones are in
+        ch = read()
+        new = next((a for a in ch.get("available") or [] if a["type_id"] == t and (a.get("quantity") or 0) > 0), None)
+        if other_spares(ch, t):
+            r = gp.call("unload_charge", module_id=mid)           # takes out t's spares too: they go back in below
+            if r.get("code") and r["code"] != "empty":
+                free = f"the old ones can't go to cargo: {r.get('message') or r['code']}"
+            else:
+                end = time.time() + RELOAD_WAIT_S
+                while time.time() < end:
+                    time.sleep(0.5)
+                    ch = read()
+                    if not other_spares(ch, t):
+                        break
+            new = next((a for a in ch.get("available") or [] if a["type_id"] == t and (a.get("quantity") or 0) > 0), None)
+        if not new or not rack_room(ch["rack"]):
+            break
+        ch, k, err = load_and_wait(mid, ch, new)
+        if err or not k:
+            free = err or free
+            break
+    ch = read()
+    for u in ch["rack"].get("units") or []:                      # a gun that kept its old lens: out with it, and one of the new ones in
+        if u.get("turret_id") and u["type_id"] != t and any(x["type_id"] == t and not x.get("turret_id") and not x.get("spent") for x in ch["rack"]["units"]):
+            r = gp.call("unload_charge", module_id=u["turret_id"])
+            if not r.get("code"):
+                time.sleep(1)
+                r = gp.call("load_turret_from_rack", module_id=u["turret_id"])
+            if r.get("code") and r["code"] != "not_held_empty":
+                why.append(f"a gun still has {u.get('type_name') or 'the old one'}: {r.get('message') or r['code']}")
+    ch = read()
+    good = [u for u in ch["rack"].get("units") or [] if u["type_id"] == t and not u.get("spent")]
+    if len(good) > had:
+        got.append(f"{len(good) - had} {name}")
+    if not good:
+        why.append(f"no {name} went in" + (f": {free}" if free else ""))
+    elif free:
+        why.append(free)
+    elif rack_room(ch["rack"]):
+        k = rack_room(ch["rack"])
+        why.append(f"{k} slot{'' if k == 1 else 's'} unfilled, no more {name} in cargo")
+    if not got and good and not why:
+        got.append(f"{name} was in already")
+    top_up(mid, ch, got, why)
+    return got, why
+
+
+def reload_with(t):
+    """The Reload menu's pick: this type into every rack and gun aboard that takes it."""
+    done, notes = [], []
+    try:
+        places, notes = ammo_places()
+        name, hit = "", False
+        for p in places:
+            p["ch"] = ch = gp.call("list_charges", module_id=p["id"])      # the one before may have used up the cargo
+            rack = ch.get("rack")
+            x = next((a for a in (ch.get("available") or []) + ((rack or {}).get("units") or []) if a["type_id"] == t and a.get("quantity") != 0), None)
+            if not x or not rack and p["rooms"] is not None:
+                continue
+            name = x.get("type_name") or name
+            if rack:
+                if p["rooms"] and not any(room_takes(a, t) for a in p["rooms"].values()):
+                    continue
+                hit = True
+                reload_job["status"] = f"reloading {p['name']} with {name}"
+                got, why = switch_rack(p, t, name)
+            else:
+                hit = True
+                reload_job["status"] = f"reloading {p['name']} with {name}"
+                cur = ch.get("loaded") or {}
+                if cur.get("type_id") == t and (cur.get("health") or 0) > 0:
+                    got, why = [f"{name} was in already ({cur['health'] * 100:.0f}%)"], []
+                else:
+                    _, k, err = load_and_wait_gun(p["id"], ch, t)
+                    got, why = ([name], []) if k else ([], [err or f"{name} didn't load"])
+            if got:
+                done.append(f"{p['name']} (" + ", ".join(got) + ")")
+            if why:
+                notes.append(f"{p['name']}: " + ", ".join(why))
+        if not hit:
+            notes.insert(0, "that ammo isn't aboard any more, or nothing online takes it")
+        reload_job["status"] = ("reloaded: " + "; ".join(done) if done else "nothing loaded") + (" · " + "; ".join(notes) if notes else "")
+    except Exception as e:
+        reload_job["status"] = f"reload stopped on error: {e}"
+    finally:
+        reload_job["on"] = False
+
+
+def load_and_wait_gun(mid, ch, t):
+    """Load a gun no rack feeds. Returns (charges read afterwards, did it load, the game's refusal)."""
+    was = ch.get("loaded") or {}
+    r = gp.call("load_charge", module_id=mid, type_id=t)
+    if r.get("code"):
+        return ch, False, r.get("message") or r["code"]
+    end = time.time() + RELOAD_WAIT_S
+    while time.time() < end:
+        time.sleep(0.5)
+        ch = gp.call("list_charges", module_id=mid)
+        now = ch.get("loaded") or {}
+        if now.get("type_id") == t and now.get("health") != 0 and (was.get("type_id") != t or was.get("health") == 0 or (now.get("quantity") or 0) > (was.get("quantity") or 0)):
+            return ch, True, None
+    full = was.get("type_id") == t and was.get("health") is None       # rounds that didn't grow: it was full
+    return ch, full, None
+
+
 def reload_guns():
     done, notes = [], []
     try:
@@ -3890,16 +4122,7 @@ def reload_guns():
                 other = [x["type_name"] for x in ch.get("available") or [] if not is_bulk(x) and x["type_id"] not in mine]
                 why.append(f"{n} slot{'' if n == 1 else 's'} unfilled, no {'more ' if types else ''}{' or '.join(names) or 'lens or ammo for it'} in cargo"
                            + (f" (you have {', '.join(other)}: set the Handling Room to it)" if mine and other and not types else ""))
-            bulk = [x for x in ch.get("available") or [] if is_bulk(x) and (x.get("quantity") or 0) > 0]
-            bulk.sort(key=lambda x: "coolant" in x["type_name"].lower())     # propellant first: without it nothing fires
-            for x in bulk:
-                ch, n, err = load_and_wait(mid, ch, x)
-                if n:
-                    got.append(f"{n:g} {x['type_name']}")
-                else:
-                    why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
-            if not any("coolant" in x["type_name"].lower() for x in bulk):
-                why.append("no Coolant in cargo")
+            top_up(mid, ch, got, why)
             if got:
                 done.append(f"{name} +" + " +".join(got))
             if why:
@@ -3932,12 +4155,31 @@ def is_pile(o):
     cat, grp = o.get("category_name"), o.get("group_name")
     if grp == CUTTABLE or (o.get("type_name") or "").lower().startswith("salvageable"):
         return False                    # must be cut first: take refuses it, only the pieces come aboard
+    if cat in ("Module", "Charge", "Material"):
+        return True                     # a fitted part has no place of its own in space: this one floats free
     if cat in ("Asteroid", "Commodity") and grp not in ("Asteroid", "Cuttable Container Debris", "Rift"):
         return True
     return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
 
 
-def list_piles(rng, skip=None):
+def is_turret(o):
+    """A deployed gun: Cycle 8's Field Sentry, older turrets."""
+    return bool(re.search(r"sentry|turret", f"{o.get('type_name') or ''} {o.get('group_name') or ''}".lower())) and "drone" not in (o.get("group_name") or "").lower()
+
+
+def my_turrets(rng):
+    """Ball ids of your own deployed guns. Scoop goes for these only: flying up to somebody else's is a good way to get shot."""
+    r = gp.call("list_nearby", distance=rng, mine=True)
+    return {str(o["ball_id"]) for o in r.get("objects") or [] if is_turret(o)}
+
+
+def left_alone():
+    """What the last look saw and Scoop doesn't take, for its message: "2 Field Sentry (not listed as yours), Can"."""
+    out = [f"{f'{n} ' if n > 1 else ''}{t}" for t, n in list_piles.left.most_common(3)]
+    return ", ".join(out) + (", ..." if len(list_piles.left) > 3 else "")
+
+
+def list_piles(rng, skip=None, own=()):
     """Every loose pile within rng. A reply holds 100 objects at most: when more are around, ask again without
     the groups that hold no piles (whole rocks, ships...). skip: a set that remembers those groups for the next time."""
     skip = set() if skip is None else skip
@@ -3946,19 +4188,25 @@ def list_piles(rng, skip=None):
         if "objects" not in r:
             raise RuntimeError(r.get("message") or r.get("code") or "can't read what's around")
         objs = r["objects"]
-        piles = [o for o in objs if is_pile(o)]
-        more = {o["group_id"] for o in objs if o.get("group_id")} - {o.get("group_id") for o in piles} - skip
+        piles = [o for o in objs if is_pile(o) or str(o["ball_id"]) in own]
+        if not skip:
+            list_piles.left = collections.Counter((o.get("type_name") or "something unnamed") + (" (not listed as yours)" if is_turret(o) else "")
+                                                  for o in objs if o not in piles and o.get("distance", 1e18) <= rng)
+        more = {o["group_id"] for o in objs if o.get("group_id") and not (own and is_turret(o))} - {o.get("group_id") for o in piles} - skip
         if not r.get("truncated") or not more:
             break
         skip |= more
     return [o for o in piles if o.get("distance", 1e18) <= rng]
 
 
-def scoop_piles(rng, skip=None):
+list_piles.left = collections.Counter()
+
+
+def scoop_piles(rng, skip=None, own=()):
     """list_piles, tried again when the game doesn't answer for a moment."""
     for n in range(1, SCOOP_READS + 1):
         try:
-            return list_piles(rng, skip)
+            return list_piles(rng, skip, own)
         except RuntimeError as e:
             if n == SCOOP_READS or job["stop"]:
                 raise
@@ -4033,6 +4281,7 @@ def scoop(rng, part=None):
         if not start and not job["stop"]:
             end = "the game doesn't say where your ship is"; return
         first = None
+        own = set() if part is not None else my_turrets(rng)      # Mine leaves the guns you put out to guard you
         while not job["stop"]:
             if part and part.get("watch"):
                 part["watch"]()                        # Mine: who is around. Raises when it has to hide or get out
@@ -4040,7 +4289,7 @@ def scoop(rng, part=None):
             t0 = time.time()
             me = gp.call("get_ship_state").get("position") or me
             moved = math.dist(me, start)
-            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved, groups)}
+            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved, groups, own)}
             now = time.time(); spent = now - t0
             if first is None:
                 first = set(piles)
@@ -4129,7 +4378,7 @@ def scoop(rng, part=None):
         if why:
             text = f"Scoop stopped: {why} · {counts}"
         elif not n and not skipped:
-            text = f"Scoop: nothing loose within {rng/1000:g} km"
+            text = f"Scoop: nothing to take within {rng/1000:g} km" + (f". Left alone: {left_alone()}" if list_piles.left else "")
         else:
             text = f"Scoop done: nothing more to take within {rng/1000:g} km · {counts}"
         jlog(text)
@@ -4139,6 +4388,51 @@ def scoop(rng, part=None):
             job["running"] = False
         else:
             part.update(why=why, n=n)
+
+
+def scoop_one(ball):
+    """Right-click > Scoop: this one thing, whoever's it is. The harpoon for loose things and turrets, Take All for cans and wrecks."""
+    job.update(running=True, stop=False, why="", tells=True)
+    name, end, good = "it", "", ""
+    try:
+        r = gp.call("list_overview", ball_id=int(ball)); o = next(iter(r.get("objects") or []), None)
+        if not o:
+            end = r.get("message") or "it's gone"; return
+        name = o.get("type_name") or o.get("name") or "it"
+        jlog(f"scoop: {name}")
+        if o.get("distance", 0) > SCOOP_MAX_M:
+            end = f"it is more than {SCOOP_MAX_M/1000:g} km away"; return
+        for n in (1, 2):
+            if (gp.call("get_direction", ball_id=ball).get("distance") or 0) > TAKE_M:
+                why = fly_to_pile(ball, name)
+                if job["stop"] or why:
+                    end = "" if why == "stopped" else why; return
+            r = gp.call("loot" if o.get("lootable") else "take", ball_id=ball)
+            if r.get("code") == "not_takeable" and not o.get("lootable"):
+                end = "the game doesn't let you take it"; return
+            if r.get("code"):
+                end = str(r.get("message") or r["code"]); return
+            if o.get("lootable"):
+                good = f"Scoop: emptied {name}" if not r.get("cargo_full") else ""
+                end = "" if good else f"hold full, {name} still has some left"; return
+            t0, gone = time.time(), 0
+            while time.time() - t0 < (REEL_S if n == 1 else REEL_S * 2) and not job["stop"]:
+                nap(job, 1.5)
+                gone = gone + 1 if "distance" not in gp.call("get_direction", ball_id=ball) else 0
+                if gone >= 2:                      # one read can miss it by chance
+                    good = f"Scoop: {name} is aboard"; return
+            if job["stop"]:
+                return
+        end = f"{name} didn't come aboard (hold full?)"
+    except Exception as e:
+        end = f"error, {e}"
+    finally:
+        if job["stop"]:
+            good = ""; end = job["why"] or end or "told to stop"
+        text = good or f"Scoop stopped: {end}"
+        jlog(text)
+        job["end"] = {"id": time.time(), "at": time.strftime("%H:%M"), "text": text, "bad": not good}
+        job["tells"] = False; job["running"] = False
 
 
 # ---------- Mine: fly to a rock, cut it, take the ore, go on to the next (mining.py) ----------
@@ -4784,11 +5078,17 @@ class H(BaseHTTPRequestHandler):
             cut.update(on=True, stop=False, status="salvage lasers on")
             threading.Thread(target=on_own_client(cut_loop), args=(ball,), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd == "ammo_list":
+            try:
+                return self._send(200, json.dumps(ammo_list()))
+            except ValueError as e:
+                return self._send(200, json.dumps({"code": "no_ammo_list", "message": str(e)}))
         if cmd == "reload":
             if reload_job["on"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "already reloading"}))
             reload_job.update(on=True, status="reloading guns")
-            threading.Thread(target=on_own_client(reload_guns), daemon=True).start()
+            t = req.get("type_id")
+            threading.Thread(target=on_own_client(reload_with if t else reload_guns), args=(int(t),) if t else (), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "point_at":
             return self._send(200, json.dumps(point_at(req.get("ball_id"))))
@@ -4819,7 +5119,7 @@ class H(BaseHTTPRequestHandler):
             if job["running"]:
                 return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
             try:
-                p = torch_plan()
+                p = torch_plan(req.get("full") is True)
                 jlog("torches: " + ("can't: " + str(p.get("why")) if not p["ok"] else "fine where they are" if p.get("best") else f"plan ready, {p['where']}, waiting for the second press"), show=False)
                 return self._send(200, json.dumps({"plan": p}))
             except Exception as e:
@@ -4853,6 +5153,15 @@ class H(BaseHTTPRequestHandler):
             if not SCOOP_MIN_M <= rng <= SCOOP_MAX_M:     # also refuses NaN
                 return self._send(200, json.dumps({"code": "bad_range", "message": "type a range from 0.1 to 100 km"}))
             threading.Thread(target=on_own_client(scoop), args=(rng,), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "scoop_one":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "already travelling: Stop first"}))
+            ball = str(req.get("ball_id") or "")
+            if not ball.isdigit():
+                return self._send(200, json.dumps({"code": "no_target", "message": "pick something in the list first"}))
+            job.update(running=True, stop=False, status="scoop: on it")
+            threading.Thread(target=on_own_client(scoop_one), args=(ball,), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "leap_to":
             if job["running"]:

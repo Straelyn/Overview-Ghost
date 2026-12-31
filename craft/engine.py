@@ -17,6 +17,8 @@ import copy, json, math, re, time, threading, zlib
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
 ROUND_S = 30
+SLOW_SHARE = 0.05       # looking at the facilities stops the game for a moment: when that takes long, look this rarely...
+ROUND_MAX_S = 120       # ... but at least this often. A job that ends still gets its look on time
 MIN_JOB_S = 45          # don't spread runs so thin over the facilities that a job is shorter than this
 LEND_S = 10             # a facility lent to a later queue item is back at least this long before the current one can need it
 STACK_CAP = 64        # a job counts at most this many stacks of one input (the game ignores the smallest past it)
@@ -451,8 +453,12 @@ class Engine:
                 + (f" ({', '.join(names[:6])}{'…' if len(names) > 6 else ''})" if names else "") + ". Free up "
                 + (f"at least {math.ceil(m3)} m3" if m3 else "some room"))
 
+    def round_s(self): return min(ROUND_MAX_S, max(ROUND_S, self.jobs_took / SLOW_SHARE))
+
+    jobs_took = 0.0
+
     def read_jobs(self):
-        mods = self.call("list_industry").get("modules", [])
+        t0 = time.time(); mods = self.call("list_industry").get("modules", []); self.jobs_took = time.time() - t0
         self.on_read(jobs=mods)
         J = {m["module_id"]: m.get("job") for m in mods}
         self._job.update({m: j for m, j in J.items() if j})
@@ -492,6 +498,10 @@ class Engine:
         c = self._ore.get(key)
         if c and (self.settled_ore or all(q.get(k, 0) <= v + 1e-6 for k, v in c["q"].items())) and (c["out"] is not None or time.time() - c["t"] < 300):
             return c["out"]
+        if self.offhand:      # the answer for the most alike set of stacks, if there is one
+            self.guessed = True
+            near = [(len(k[1] & key[1]), n, v["out"]) for n, (k, v) in enumerate(self._ore.items()) if k[0] == rid and v["out"] is not None and k[1] & key[1]]
+            return max(near, key=lambda x: x[:2])[2] if near else None
         mods = [m for ft in self.REC[rid]["facs"] for m in self.FAC.get(ft, [])]
         out = None
         for mod in sorted(mods, key=lambda m: (m in self.OFF, m in self.far)):
@@ -748,6 +758,7 @@ class Engine:
         quals = {t["type_name"] for t in inp.get("qualifying_types", [])}
         now = {i["item_id"]: i for i in self.items if i["type_name"] in quals}
         key = (rid, inp["name"]); c = self._elig.get(key)
+        if c is None and not now: return set()      # nothing aboard that could fit: no need to ask (a question stops the game for over a second)
         if c is None or set(now) - c["seen"]:
             mod = next((self.FAC[ft][0] for ft in self.REC[rid]["facs"] if self.FAC.get(ft)), None)
             ok = set()
@@ -756,10 +767,15 @@ class Engine:
                 if not full:      # no answer: go by what was known before, else by the material's name, and ask again next time
                     self.say(f"{self.REC[rid]['name']}: the game didn't say which stacks qualify, going by {'the last answer' if c else 'their type'} for now")
                     return c["ok"] if c else set(now)
-                for i2 in (full[0] if full else {}).get("inputs_per_run", []):
-                    if i2.get("name") != inp["name"]: continue
-                    ok |= {s["item_id"] for s in i2.get("stacks", [])}
-                    if inp.get("guess") and i2.get("per_run"): inp["per_run"] = i2["per_run"]; inp["guess"] = False      # the real kg
+                fits = {}                 # one answer tells it for every input of the recipe: remember them all
+                for i2 in full[0].get("inputs_per_run", []):
+                    fits.setdefault(i2.get("name"), set()).update(s["item_id"] for s in i2.get("stacks", []))
+                    if i2.get("name") == inp["name"] and inp.get("guess") and i2.get("per_run"): inp["per_run"] = i2["per_run"]; inp["guess"] = False      # the real kg
+                ok = fits.get(inp["name"], set())
+                for other in self.REC[rid]["inputs_per_run"]:
+                    if other.get("type_id") or other["name"] == inp["name"] or other.get("guess"): continue
+                    q2 = {t["type_name"] for t in other.get("qualifying_types", [])}
+                    self._elig[(rid, other["name"])] = {"seen": {i["item_id"] for i in self.items if i["type_name"] in q2}, "ok": fits.get(other["name"], set())}
             else: ok = set(now)
             c = self._elig[key] = {"seen": set(now), "ok": ok}
         return c["ok"]
@@ -1017,13 +1033,14 @@ class Engine:
         c = copy.copy(self)
         c.items, c.hold = [dict(i) for i in self.snap[0]], dict(self.snap[1])
         c.stop, c.settled_ore, c.log, c._pend_lost = threading.Event(), True, lambda *a: None, []
-        told = {}
-        def ask(cmd, **args):      # each question goes to the game once per count, answered or not: a count plans dozens of times
-            k = cmd + json.dumps(args, sort_keys=True)
-            if k not in told: told[k] = Engine.ask(c, cmd, **args)
-            return told[k]
+        # The game is not asked anything: each of these questions stops it for 1-2 s, and one queue took 26 of them (2026-12-30).
+        # What a plan or build learned about the stacks is used, the rest goes by the recipe: then the count is an "about".
+        c._ore, c._elig, c.offhand = dict(self._ore), dict(self._elig), True
+        def ask(cmd, **args): c.guessed = True; return {}
         c.ask = ask
         return c
+
+    offhand = guessed = False      # a counter goes by what is known / had to guess something
 
     def counts(self, queue, goals=None, opens=(), J=None):
         """Per queue item, how many the hold covers after what the items before it take: refining and printing parts included,
@@ -1565,7 +1582,7 @@ class Engine:
                 now = self.full_text() or "waiting for more to come in"
                 if self.waiting != now: self.say(self.full_text() or "nothing to work on right now: carries on when more comes into the hold")
                 self.waiting = now
-            self.wait(max(5, min(ROUND_S, (min(busy) + 2) if busy else ROUND_S)))
+            self.wait(max(5, min(self.round_s(), (min(busy) + 2) if busy else ROUND_S)))
 
     def idle_of(self, J):
         """Facilities free for a new job: never an offline one, nor one whose new job the game doesn't show yet."""
@@ -1649,7 +1666,7 @@ class Engine:
             if again: continue
             if started or started_ahead: J = self.read_jobs()     # the Facilities tab shows the new jobs now, not next round
             left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
-            self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
+            self.wait(max(5, min(self.round_s(), (min(left) + 2) if left else ROUND_S)))
 
     def run_queue(self, queue, minutes=240, keep=False, on_item=None, goals=None, opens=()):
         """queue = [(rid, qty)], built in order, with idle facilities already working on the next ones (ahead); stops at the

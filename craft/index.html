@@ -302,8 +302,9 @@ function canHTML(q, i){      // how many the hold is good for, at the stats pick
   const tip = [c.picked ? `At the stats you picked, made from ${(c.use || []).join(', ') || 'any material'}.` : statsOf(q.name).length ? 'With any material that will do: no stats are picked.' : '',
     c.picked && c.any > c.n ? `${amt(c.any)}${u} in all when any material will do.` : '',
     stop && (c.lacks.length ? 'The next run is ' + stop : 'The next run would use ' + stop) + '.',
-    'Counts refining and printing the parts from what is on board, running jobs, and what the items above it in the queue take first. Goes by material: every stack still rolls its own stats.'].filter(Boolean).join('\n');
-  return `<div class="gets can ${c.n < q.qty * per ? 'no' : ''}" title="${esc(tip)}">on board: enough for <b>${amt(c.n)}${c.top ? '+' : ''}${u}</b>${c.picked ? ' at these stats' + (c.any > c.n ? ` · ${amt(c.any)}${u} in any material` : '') : ''}${stop ? ' · next: ' + esc(stop) : ''}</div>`;
+    'Counts refining and printing the parts from what is on board, running jobs, and what the items above it in the queue take first. Goes by material: every stack still rolls its own stats.',
+    c.about ? 'About: the game was not asked what each of your stacks gives, because that makes it stutter. Press Plan for closer numbers.' : ''].filter(Boolean).join('\n');
+  return `<div class="gets can ${c.n < q.qty * per ? 'no' : ''}" title="${esc(tip)}">on board: enough for ${c.about ? 'about ' : ''}<b>${amt(c.n)}${c.top ? '+' : ''}${u}</b>${c.picked ? ' at these stats' + (c.any > c.n ? ` · ${amt(c.any)}${u} in any material` : '') : ''}${stop ? ' · next: ' + esc(stop) : ''}</div>`;
 }
 function wantHTML(q, i){      // which stats this item should be good at
   const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
