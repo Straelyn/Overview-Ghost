@@ -244,7 +244,7 @@
         <div id="slist"></div>
       </div>
       <div class="queue" id="queue"></div>
-      <div id="eta" style="margin:8px 0"></div>
+      <div id="eta" style="padding:6px 12px"></div>
       <div class="acts opts">
         <div class="row" style="justify-content:flex-start">
           <button class="btn" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan</button>
@@ -509,10 +509,10 @@ function etaHTML(){      // how long the queue takes with what this ship has fit
   const e = S && S.eta; if (!e) return S && queue.length && !S.plan && !S.running ? '<span class="alts">Press Plan to see how long the queue takes on this ship.</span>' : '';
   if (e.why) return `<span class="alts">${esc(e.why)}.</span>`;
   const left = Math.max(0, e.secs - (e.live ? Date.now() / 1000 - e.t : 0)), on = e.facs.map(([f, n]) => `${n} ${f}${n === 1 ? '' : 's'}`).join(', ');
-  return `<span title="Worked out for ${esc(on)}, with the time it takes to set up and collect every job">${e.short ? 'At least' : e.live ? 'Done in about' : 'Takes about'} <b class="acc">${long(left)}</b>${e.live ? `${e.short ? ' left' : ''}, around ${new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : ' on this ship'}${e.short ? ', plus getting what is short' : ''}</span>`
+  return `<span title="Worked out for ${esc(on)}, with the time it takes to set up and collect every job">${e.short ? 'At least' : e.live ? 'Done in about' : 'Takes about'} <b class="acc">${long(left)}</b>${e.live ? e.short ? ' left' : `, around ${new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : ' on this ship'}${e.short ? ', plus getting what is short' : ''}</span>`
     + (e.slow ? `<div class="warn">${esc(e.slow)} alone takes longer than the time limit you set, so the build would stop before it is done. Pick a longer one.</div>` : '');
 }
-const etaOf = i => { const e = S.eta, s = e && e.items && e.items[i]; return s == null ? '' : `${e.short ? 'at least ' : '~'}${long(Math.max(0, s - (e.live ? Date.now() / 1000 - e.t : 0)))} · `; };
+const etaOf = i => { const e = S.eta, s = e && e.items && e.items[i]; return s == null ? '' : `${S.plan.items.slice(0, i + 1).some(x => (x.missing || []).length) ? 'at least ' : '~'}${long(Math.max(0, s - (e.live ? Date.now() / 1000 - e.t : 0)))} · `; };
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
