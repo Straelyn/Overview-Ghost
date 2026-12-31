@@ -3867,12 +3867,23 @@ def cut_target(ball):
     return min(near)[1]
 
 
-def cut_empty(held):
-    """Did the game just say there is nothing left in what these lasers are on? One read serves them all."""
-    if not held:
-        return False
-    b = gp.call("get_beam_state", module_id=next(iter(held)))
-    return any(f.get("reason") == CUT_DONE and f.get("module_id") in held and f.get("at", 0) > held[f["module_id"]] for f in b.get("failures") or [])
+def cut_look(held, ball, far):
+    """What one read says of the cut: "done" (the game says nothing is left), "on" (the beam ends on the piece), "through" (it goes past
+    where the piece is) or ""."""
+    b = gp.call("get_beam_state", module_id=max(held, key=held.get))
+    if any(f.get("reason") == CUT_DONE and f.get("module_id") in held and f.get("at", 0) > held[f["module_id"]] for f in b.get("failures") or []):
+        return "done"
+    if str(b.get("hit_ball_id")) == str(ball):
+        return "on"
+    return "through" if b.get("firing") and not b.get("hit_ball_id") and (b.get("reach") or 0) > far + 1000 else ""
+
+
+def cut_gone(ball, dist):
+    """Is the piece off the grid? get_direction still answers for one that has just been cut up (2026-12-31), the list doesn't."""
+    r = gp.call("list_nearby", distance=dist + 2000)
+    if r.get("truncated"):
+        r = gp.call("list_nearby", distance=dist + 2000, skip_group_ids=sorted({o["group_id"] for o in r.get("objects") or [] if o.get("group_id") and o.get("group_name") != CUTTABLE})[:50])
+    return "objects" in r and not r.get("truncated") and all(str(o.get("ball_id")) != str(ball) for o in r["objects"])
 
 
 def cut_loop(ball):
@@ -3888,15 +3899,18 @@ def cut_loop(ball):
         if all(g["why"] == "offline" for g in guns.values()):
             cut["status"] = "salvage: your Cutting Lasers are offline, bring them online first"; return
         me = (gp.call("get_ship_state").get("radius") or 0)
-        last_ok, checked, seen = time.time(), time.time(), False
+        last_ok, checked, seen, dropped_one = time.time(), time.time(), False, False
         while not cut["stop"]:
             d = gp.call("get_direction", ball_id=ball)
             if "direction" not in d:
                 cut["status"] = "salvage: all cut up, Scoop picks up the pieces" if seen else "salvage: it's no longer there"; return
-            if cut_empty(held):                      # every laser goes off at once, no second try
-                cut_out[str(ball)] = time.time()
-                cut["status"] = "salvage: all cut up, Scoop picks up the pieces"; return
             now, dist = time.time(), d.get("distance") or 0
+            look = cut_look(held, ball, d.get("centre_distance") or dist) if held else ""
+            seen = seen or look == "on"
+            if look == "done" or (look == "through" or dropped_one) and cut_gone(ball, dist):      # every laser goes off at once, no second try
+                cut_out[str(ball)] = now
+                cut["status"] = "salvage: all cut up, Scoop picks up the pieces" if seen or look == "done" else "salvage: it's no longer there"; return
+            dropped_one = False
             if dist > REACH_M["Cutting Laser"]:
                 for m in list(held):
                     gp.call("stop_weapon", module_id=m)
@@ -3936,9 +3950,10 @@ def cut_loop(ball):
                         b = gp.call("get_beam_state", module_id=m)
                         fails = [CUT_WHY.get(f["reason"], f["reason"]) for f in b.get("failures") or []
                                  if f.get("module_id") == m and f.get("at", 0) > now - CUT_CHECK_S - 1]
+                        on = str(b.get("hit_ball_id")) == str(ball)      # "hitting" flickers while the beam still lies on it
                         if b.get("hitting") and str(b.get("hit_ball_id") or ball) != ball:
                             note[m] = "something is in the way"
-                        elif b.get("hitting") or (b.get("last_damage_at") or 0) > now - CUT_CHECK_S:
+                        elif on or b.get("hitting") or (b.get("last_damage_at") or 0) > now - CUT_CHECK_S:
                             note.pop(m, None); tries[m] = 0; last_ok = now; seen = True; continue
                         else:
                             note[m] = fails[-1] if fails else "beam isn't biting, trying again"
@@ -3948,6 +3963,7 @@ def cut_loop(ball):
                             tries[m] = tries.get(m, 0) + 1
                         lost = True
                     if lost:
+                        dropped_one = True               # is there anything left? Looked up before it fires again
                         held.pop(m); gp.call("stop_weapon", module_id=m); rest[m] = max(rest.get(m, 0), now + REFIRE_GAP_S)
                     continue
                 if now < rest.get(m, 0):
@@ -4365,6 +4381,7 @@ GAME_SHARE = 0.25         # so when looks are slow, they come further apart: at 
 SCOOP_REST_MAX_S = 10.0
 HOLD_EVERY_S = 30.0       # reading a hold with many stacks is slow too: this often, and when a pile doesn't come
 REEL_MAX_S = 30.0         # and one still on its way gets this long in all
+NO_SHOW = "didn't come aboard"
 SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
 SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
 SCOOP_EMPTY = 3           # done only after this many reads in a row with nothing left: a single read can come back short
@@ -4482,6 +4499,7 @@ def scoop(rng, part=None):
     groups, hold_t, spent = set(), -1e9, 0.0       # groups without piles; when the hold was read; seconds the last look took
     rest = lambda: nap(job, min(SCOOP_REST_MAX_S, max(SCOOP_TICK_S, spent * (1 / GAME_SHARE - 1))))
     fails = {}                                     # pile -> flights or takes that failed: one more try each
+    alone = False                                  # the last round: only the ones that didn't come, one at a time
     end = ""
 
     def failed(b, name, why):
@@ -4527,7 +4545,7 @@ def scoop(rng, part=None):
                         f.update(t=now, d=d); continue      # slow, but still being reeled in
                     del sent[b]; hold_t = -1e9     # is it the hold?
                     if tries[b] >= 2:
-                        skipped[b] = "didn't come aboard"; misses += 1
+                        skipped[b] = NO_SHOW; misses += 1
             if misses >= SCOOP_MISSES:
                 end = f"{misses} piles in a row didn't come aboard (hold full?)"; break
             # what was in range at the start, plus new ones that surely are: the ship moves, the circle doesn't
@@ -4537,12 +4555,18 @@ def scoop(rng, part=None):
                 if sent:
                     jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
                     empty = 0; rest(); continue
+                late = [b for b, w in skipped.items() if w == NO_SHOW and b in piles]
+                if late and not alone:                 # their order got lost: pressing Scoop again always got them (2026-12-31)
+                    alone, misses = True, 0
+                    for b in late:
+                        del skipped[b]; tries[b] = 0
+                    jlog(f"scoop: going back for {len(late)} that didn't come aboard"); continue
                 empty += 1
                 if empty < SCOOP_EMPTY:
                     rest(); continue
                 break
             empty = 0
-            if sum(not f["gone"] for f in sent.values()) >= IN_REEL:
+            if sum(not f["gone"] for f in sent.values()) >= (1 if alone else IN_REEL):
                 jlog(f"scoop: reeling in ({n} aboard, {len(todo) + len(sent)} to go)", keep=False)
                 rest(); continue
             if now - hold_t >= HOLD_EVERY_S:
@@ -4576,7 +4600,7 @@ def scoop(rng, part=None):
             now = time.time()
             sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
             more = [o for o in todo if o is not p and o["distance"] <= TAKE_M - 200]
-            if more and sum(not f["gone"] for f in sent.values()) < IN_REEL:      # a second one from the same look
+            if more and not alone and sum(not f["gone"] for f in sent.values()) < IN_REEL:      # a second one from the same look
                 p = min(more, key=lambda o: o["distance"]); b = str(p["ball_id"])
                 if not gp.call("take", ball_id=b).get("code"):
                     jlog(f"scoop: taking {p.get('type_name') or 'pile'} ({n} aboard, {len(todo) + len(sent) - 1} to go)")
