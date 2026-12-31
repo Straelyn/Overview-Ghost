@@ -4653,6 +4653,8 @@ def scoop(rng, part=None):
             me = gp.call("get_ship_state").get("position") or me
             moved = math.dist(me, start)
             piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved, groups, own)}
+            if wanted and part.get("only"):
+                piles = {b: o for b, o in piles.items() if o.get("type_name") in wanted}
             now = time.time(); spent = now - t0
             if first is None:
                 first = set(piles)
@@ -5022,9 +5024,9 @@ class MineTools:
                 jlog("mining: out of reach, but it's hot here and no cold spot worked: " + bad)
         return ""
 
-    wanted = ()                                           # ore types Scoop takes first
+    wanted, only = (), False                              # ore types Scoop takes first, or takes alone
     def scoop(self, rng, watch=None):
-        part = {"watch": watch, "wanted": self.wanted}
+        part = {"watch": watch, "wanted": self.wanted, "only": self.only}
         scoop(rng, part)
         return part["why"], bool(part["why"])
 

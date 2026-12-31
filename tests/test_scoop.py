@@ -74,6 +74,10 @@ class Scoop(unittest.TestCase):
         with mock.patch.object(ov, "gp", f), mock.patch.object(ov, "time", mock.Mock(time=f.time, sleep=f.sleep, strftime=lambda *a: "")), mock.patch.object(ov, "LOG", os.devnull):
             ov.job.update(running=True, stop=False, why="", end=None); ov.scoop(5000, part); ov.job.update(running=False)
         self.assertEqual((took[:3], f.aboard, part["why"]), (["6", "7", "0"], 8, ""))
+        f = Field(piles=8); real = f.call; f.call = call; took.clear(); part = {"wanted": {"Brimstone"}, "only": True}
+        with mock.patch.object(ov, "gp", f), mock.patch.object(ov, "time", mock.Mock(time=f.time, sleep=f.sleep, strftime=lambda *a: "")), mock.patch.object(ov, "LOG", os.devnull):
+            ov.job.update(running=True, stop=False, why="", end=None); ov.scoop(5000, part); ov.job.update(running=False)
+        self.assertEqual((took, f.aboard, part["why"]), (["6", "7"], 2, ""))      # the rest stays out there
 
     def test_stop_ends_the_rest_at_once(self):
         f = Field(wrecks=2000, stacks=4000); sleep = f.sleep; asked = []

@@ -48,8 +48,10 @@ SITES = 6                  # new sites without a rock before giving up
 AGAIN_S = 1.5              # between letting a beam go and firing it at another spot
 MAP_HOLD_S = 4.0           # the analyzer needs 3 s on a spot to lock on
 MAP_MORE_S = 2.0           # and gets more while it is still finding new rock there
-DRY_M3 = 20                # cutting for one ore: at least this much rock without any before giving up on that spot
-DRY_SPOTS = 3              # and after so many such spots, on this side of the rock
+DIG_M = 150                # cutting for one ore: the analyzer reads this deep, so dig that far at a spot, whatever the outer layers are
+DIG_ON_M = 60              # and from there on as long as some turned up within this many metres
+DIG_S = 300                # so long at one spot without any, where the depth can't be read
+DRY_SPOTS = 3              # give up this side of the rock after so many spots that had none
 STUCK_S = 75               # no pile aboard for this long, with orders out: it isn't working
 POOR = 0.05                # Craft: a rock with less than this of the wanted ore is left once half of it, or all of the side we see, is analyzed
 MAP_MOST = 150             # patches on one side of a rock
@@ -922,7 +924,7 @@ class Miner:
 
     def collect(self, rng):
         """Every loose pile around, with an eye on who comes near. Returns (why it stopped, whether that ends the job)."""
-        self.x.wanted = self.ores() or set()              # these come first
+        self.x.wanted, self.x.only = self.ores() or set(), bool(self.plan.get("ore"))      # these come first; cutting for one ore, nothing else comes aboard
         while True:
             try:
                 return self.x.scoop(rng, self.attacked)
@@ -933,6 +935,8 @@ class Miner:
         """Take the piles in reach. The ship reels them in one at a time, 5 to 8 s each (measured), and drops orders beyond two."""
         n, piles = 0, {str(o["ball_id"]): o for o in self.x.piles(2400 if self.shade else 4000)}
         self.around |= {o["type_name"] for o in piles.values() if o.get("type_name")}
+        if self.plan.get("ore"):                          # the rest stays out there (the user's rule)
+            piles = {b: o for b, o in piles.items() if o.get("type_name") == self.plan["ore"]}
         if any(b not in piles for b in self.takes) or not self.takes:
             self.came = now                               # one of those we asked for is in
         for b in [b for b in self.takes if b not in piles]:
@@ -983,10 +987,11 @@ class Miner:
             self.rec["lasers"] = len(st)
         low, tick, hit_any = False, 0, False
         rockmap, ores = self.x.memory.map_of(ball), self.ores()
-        got_at, spent = None, []                          # (wanted ore so far, its piles so far, everything so far) when the last of it turned up; spots that had none
+        ore, spent = self.plan.get("ore"), []             # cutting for one ore; the spots that are dug out
+        dig = {"at": None, "top": None, "deep": 0.0, "found": None, "s": 0.0, "last": 0.0, "any": False}      # the hole we are in: its aim, where it began, how deep it is, when ore last turned up
         self.scan_start()
         mapped = bool(rockmap)                            # known from before: then only the spots that hold what we want
-        missed, dry = [], 0                               # spots that didn't bite; rounds without a spot for the ore we want
+        missed, dry, dry_spots = [], 0, 0                               # spots that didn't bite; rounds without a spot for the ore we want
         one = {"at": None, "by_shape": False, "bad": 0, "close": CLOSE_TRIES}   # the user's rule: every laser on the same spot. bad: how often one missed where another cuts
 
         def move_on():
@@ -1032,7 +1037,7 @@ class Miner:
                             if risk:                      # another spot may have a free line
                                 move_on()
                             continue
-                        if rockmap and ores and self.shape["front"] and s.get("by_shape"):
+                        if rockmap and ores and not ore and self.shape["front"] and s.get("by_shape"):      # for one ore: down to where it lies
                             left = rs.share(rockmap, rs.under(self.shape["front"], aim, u, cd), ores) or 0
                             if left < min(rs.RICH, rich / 2):            # cut through what we want: there are better spots than this
                                 move_on(); continue
@@ -1077,7 +1082,9 @@ class Miner:
                     front, aim = self.look(ball, d, now, bool(missed and s["tries"])), one["at"]
                     front = front and rs.fresh(front, spent, u, cd)
                     if aim and not any(k in st for k in self.x.held):      # all of them rested: is that spot still worth it?
-                        if front:
+                        if ore and self.shape_points():
+                            gone = rs.bottom(self.shape_points(), aim, u, cd) is None
+                        elif front:
                             p = rs.under(front, aim, u, cd)
                             gone = rs.beside(p, aim, u, cd) > rs.GONE_M or rockmap and ores and one["by_shape"] and (rs.share(rockmap, p, ores) or 0) < min(rs.RICH, rich / 2)
                         else:
@@ -1133,20 +1140,17 @@ class Miner:
                         self.x.say(f"mining: {full}, picking up the {sum(self.loose.values())} piles that float around")
                         self.enough = True
                         return full
-                    if self.plan.get("ore") and rockmap and rich and self.rec:
-                        n, every = self.rec["ore"].get(self.plan["ore"], {}).get("n", 0), sum(g["m3"] for g in self.rec["ore"].values())
-                        piles = self.came_in.get(self.plan["ore"], 0) + self.loose.get(self.plan["ore"], 0)      # cut, but maybe still floating
-                        if got_at is None or n > got_at[0] or piles > got_at[1]:
-                            got_at = (n, piles, every)
-                        elif every - got_at[2] > max(DRY_M3, 4 / rich):    # four times what it should have taken to meet some: not at this spot
-                            spent.append(one["at"] or [0, 0, 0]); got_at = (n, piles, every)
-                            if len(spent) >= DRY_SPOTS:
-                                return f"no more {self.plan['ore']} in reach from here, {DRY_SPOTS} spots had none"
-                            self.x.say(f"mining {name}: no {self.plan['ore']} at this spot, on to the next best")
-                            move_on()
+                if ore and rockmap and one["at"] and self.dug_out(dig, one["at"], ore, u, cd, bool(lit)):
+                    spent.append(one["at"])
+                    dry_spots = 0 if dig["any"] else dry_spots + 1
+                    if dry_spots >= DRY_SPOTS:
+                        return f"no more {ore} in reach from here, {DRY_SPOTS} spots had none"
+                    self.x.say(f"mining {name}: {'that was all the' if dig['any'] else 'no'} {ore} at this spot, on to the next best")
+                    move_on()
                 on = len(lit)
                 self.x.say(f"mining {name} · {on}/{len(st)} lasers · {self.used:,.0f} m³ in the hold" + (f" · {self.eye['share']:.0%} analyzed" if self.eye else "") + (
-                    self.holding(risk) if risk else self.resting(v, now) if low else f" · best spot {rich:.1%} {' or '.join(sorted(ores))}" if rich else
+                    self.holding(risk) if risk else self.resting(v, now) if low else f" · {dig['deep']:,.0f} m deep, {'cutting' if dig['any'] else 'digging for'} {ore}" if ore and rockmap and dig["at"] else
+                    f" · best spot {rich:.1%} {' or '.join(sorted(ores))}" if rich else
                     " · cooling down" if not on and any(s["hot"] for s in st.values()) else ""))
                 self.x.sleep(TICK_S / 2)
                 self.attacked()                           # one light look in between: every second counts then
@@ -1154,6 +1158,20 @@ class Miner:
         finally:
             for m in list(self.x.held):
                 self.let_go(m)
+
+    def dug_out(self, dig, aim, ore, u, cd, lit):
+        """Is this hole deep enough? The ore can lie under several layers of something else (the user, 2026-12-31), and the map only says
+        it is somewhere in the 150 m under a spot: so what comes out first doesn't count."""
+        found = (self.rec or {}).get("ore", {}).get(ore, {}).get("n", 0), self.came_in.get(ore, 0) + self.loose.get(ore, 0)      # aboard; cut, but maybe still floating
+        b = rs.bottom(self.shape_points(), aim, u, cd)
+        if dig["at"] != aim:
+            dig.update(at=aim, top=b, deep=0.0, found=found, s=0.0, last=0.0, any=False)
+        if b is not None and dig["top"] is not None:
+            dig["deep"] = max(dig["deep"], b - dig["top"])
+        dig["s"] += TICK_S if lit else 0
+        if any(a > c for a, c in zip(found, dig["found"])):
+            dig.update(found=found, last=dig["deep"], s=0.0, any=True)
+        return dig["s"] > DIG_S or dig["deep"] >= DIG_M and dig["deep"] - dig["last"] >= DIG_ON_M
 
     # ---------- mapping ----------
     def counts(self, ball):

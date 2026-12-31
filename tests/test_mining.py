@@ -189,6 +189,7 @@ class Blocks(Game):
         self.gives = {"Bloom": "Bloom", "Clinker": "Clinker"}
         self.v = {(x, y, z): "Bloom" if y > 60 else "Clinker" for x in range(-240, 241, 40) for y in range(-240, 241, 40) for z in range(-240, 241, 40)
                   if x * x + y * y + z * z <= 240 ** 2}
+        self.out = {}                                     # what was cut, aboard or not
         self.known, self.aim, self.hits = set(), {}, {1: False, 2: False, 3: False}
     def c_get_direction(self, ball_id):
         d = super().c_get_direction(ball_id)
@@ -218,7 +219,7 @@ class Blocks(Game):
                     u = mining.unit([self.rocks["1"]["pos"][i] - self.pos[i] for i in range(3)])
                     deep = lambda q: sum((q[i] - p[i]) * u[i] for i in range(3))
                     self.known |= {q for q in self.v if -1 <= deep(q) <= 150 and math.dist(q, [p[i] + deep(q) * u[i] for i in range(3)]) <= 50}
-                elif p: self.n += 1; self.piles[f"p{self.n}"] = (self.v.pop(p), 1, list(self.rocks["1"]["pos"]))
+                elif p: self.n += 1; self.out[self.v[p]] = self.out.get(self.v[p], 0) + 1; self.piles[f"p{self.n}"] = (self.v.pop(p), 1, list(self.rocks["1"]["pos"]))
     def c_get_rock_analysis(self, ball_id):
         n = {}
         for p in self.known & set(self.v): n[self.v[p]] = n.get(self.v[p], 0) + 1
@@ -242,7 +243,8 @@ class Mine(unittest.TestCase):
         def scoop(rng, watch=None):
             if watch: watch()
             g.scooping = True
-            for p in near(rng)[getattr(g, "lose", 0):]: g.c_take(p["ball_id"])
+            for p in near(rng)[getattr(g, "lose", 0):]:
+                if not getattr(x, "only", False) or p["type_name"] in x.wanted: g.c_take(p["ball_id"])
             g.scooping = False
             return "", False
         x = SimpleNamespace(call=g.call, stopped=lambda: g.stop, say=self.said.append, sleep=g.pass_time, piles=near, scoop=scoop, memory=mem, held={},
@@ -403,7 +405,7 @@ class Mine(unittest.TestCase):
         whole = sum(k == "Bloom" for k in g.v.values()) / len(g.v)
         g.at[g.t + 500] = lambda: setattr(g, "stop", True)
         self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bloom"}, memory=mem)
-        part = g.ore["Bloom"] / sum(g.ore.values())
+        part = g.out["Bloom"] / sum(g.out.values()); self.assertEqual(set(g.ore), {"Bloom"})
         self.assertGreater(g.ore["Bloom"], 40); self.assertGreater(part, .8, g.ore); self.assertLess(whole, .4)
 
     def test_hot_site_is_worked_from_shade(self):
@@ -597,7 +599,7 @@ class Mine(unittest.TestCase):
         self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
         g.at[g.t + 3000] = lambda: setattr(g, "stop", True)
         self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bitumen"}, memory=mem)
-        return part, g.ore.get("Bitumen", 0) / sum(g.ore.values()), g.ore
+        self.assertEqual(set(g.ore) - {"Bitumen"}, set()); return part, g.out.get("Bitumen", 0) / sum(g.out.values()), g.out
 
     def test_a_rare_ore_in_a_clump_is_gone_for(self):
         part, cut, ore = self.rare(lambda v: sorted((p for p in v if p[0] < -100), key=lambda p: math.dist(p, (-160, -80, 80)))[:8])
@@ -614,8 +616,21 @@ class Mine(unittest.TestCase):
         self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
         for p in lumps[0]: g.v[p] = "Clinker"             # the map is wrong there
         g.at[g.t + 4000] = lambda: setattr(g, "stop", True)
-        with mock.patch.object(mining, "DRY_M3", 4), mock.patch.object(mining.rs, "best_share", lambda *a: 1.0): self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bitumen"}, memory=mem)
-        print("dry spot", g.ore, self.logged[-1]["end"]); self.assertGreaterEqual(g.ore.get("Bitumen", 0), 6); self.assertLess(g.t, 6000)
+        with mock.patch.object(mining, "DIG_S", 400): self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Bitumen"}, memory=mem)
+        print("dry spot", g.ore, g.out, self.logged[-1]["end"]); self.assertGreaterEqual(g.ore.get("Bitumen", 0), 6); self.assertLess(g.t, 6000)
+
+    def test_it_digs_through_the_outer_layers(self):
+        """The user, 2026-12-31: the good stuff is hidden below several layers. And nothing else comes aboard."""
+        g, got = Blocks(), {}
+        deep = {p for p in g.v if -120 <= p[0] <= -80 and abs(p[1]) <= 40 and abs(p[2]) <= 40}
+        for p in g.v: g.v[p] = "Brimstone" if p in deep else "Bloom" if p[0] < -120 else "Clinker"
+        g.gives = {k: k for k in ("Brimstone", "Bloom", "Clinker")}
+        mem = SimpleNamespace(ball_of=lambda i: None, of_system=lambda s: [], map_of=lambda b: got.get("m", []), scanned=lambda b, a: None, set_map=lambda b, m: got.update(m=m))
+        self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem); self.assertGreater(len(deep), 10)
+        g.at[g.t + 4000] = lambda: setattr(g, "stop", True)
+        self.run_it(g, {"ball": "1", "name": "Ingot", "ore": "Brimstone"}, memory=mem)
+        print("layers", len(deep), g.ore, g.out, self.logged[-1]["end"]); self.assertEqual(set(g.ore), {"Brimstone"}); self.assertGreater(g.ore["Brimstone"], len(deep) / 2)
+        self.assertTrue(any("m deep" in s for s in self.said))
 
     def test_the_wanted_ore_is_taken_first(self):
         g, mem, _ = self.mapped(); order, take, pending = [], g.c_take, []
@@ -685,7 +700,7 @@ class Mine(unittest.TestCase):
         self.assertTrue(good, why); self.assertGreaterEqual(sum(g.ore.values()), 400); self.assertLess(sum("enough cut" in s for s in self.said), 6)
 
     def test_npc_during_the_last_pickup(self):           # hides, then goes back for the rest
-        m, n = mining.Miner.__new__(mining.Miner), []
+        m, n = mining.Miner.__new__(mining.Miner), []; m.plan, m.families = {}, None
         def scoop(rng, watch):
             n.append(rng); watch()
             if len(n) == 1: raise mining.Moved("hid")

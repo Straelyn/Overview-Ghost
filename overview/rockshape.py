@@ -9,6 +9,7 @@ import math
 HIDDEN_M = 120             # a piece this much farther away than its neighbours in view is behind them
 CELL_M = 25                # of the pieces behind each other on one line of sight only the nearest can be hit
 AGAIN_M = 20               # a new try after a miss stays this far from the old one
+HOLE_M = 25               # rock this close to a beam's line is what it cuts next
 GONE_M = 40                # no rock this close to a beam's line: that spot is cut through
 PATCH_M = 50               # the analyzer's Scan Radius
 RICH = 0.15                # a patch with this much of the wanted ore is always worth cutting; a rarer ore is judged against the rock itself
@@ -101,6 +102,11 @@ def beside(p, aim, u, far=None):
 def under(points, aim, u, far=None):
     """The piece a beam at aim meets now."""
     return min(points, key=lambda p: beside(p, aim, u, far))
+
+
+def bottom(points, aim, u, far):
+    """How far off the first rock on a beam's line is, down whatever hole is there; None when nothing is left on it."""
+    return min((math.dist(p, [-far * c for c in u]) for p in points if beside(p, aim, u, far) <= HOLE_M), default=None)
 
 
 def disc(u, r, step):
