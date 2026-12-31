@@ -256,6 +256,8 @@ def system_name(sysid):
 
 PORT = int(os.environ.get("GHOST_OVERVIEW_PORT") or 8765)
 POLL_S = 2.0
+SCOOP_POLL_S = 4.0        # while Scoop reads what is around as well
+POLL_REST_MAX_S = 5.0
 COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
 COLL_REACH = 20000.0
 ACTIONS = {"approach", "lock_target", "unlock_target", "select_target"}
@@ -1185,6 +1187,12 @@ def sig_cmd(cmd, req):
     return {"code": "not_allowed"}
 
 
+def poll_rest(took, scooping):
+    """How long to leave the game alone after a pass. A site full of wrecks makes a pass slow, and going on at once made it
+    stutter (a tribemate's report, 2026-12-30): then a pass may take a third of the time at most. Never blind for long, though."""
+    return max(0.2, (SCOOP_POLL_S if scooping else POLL_S) - took, min(POLL_REST_MAX_S, 2 * took))
+
+
 def poll():
     global prev
     threading.Thread(target=follow_loop, daemon=True).start()
@@ -1254,7 +1262,7 @@ def poll():
             state.update(ok=False, t=time.time(), ship=ship, objects=[], targets=None, kos=[],
                          need_pair=ship.get("code") == "not_paired",
                          error=ship.get("message") or ("docked / not in space" if "in_space" in ship else "no game"))
-        wake_poll.wait(max(0.2, POLL_S - (time.time() - t0)))
+        wake_poll.wait(poll_rest(time.time() - t0, client["pid"] in job.by and job.by[client["pid"]]["running"] and job["status"].startswith("scoop")))
 
 
 # ---------- Leap travel (Cycle 8 has no warp) ----------
@@ -3674,7 +3682,12 @@ def reload_guns():
 # ---------- Scoop: pick up everything loose around the ship ----------
 TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
 SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
-REEL_S = 5.0              # a pile that hasn't come closer for this long after a take isn't coming aboard
+REEL_S = 9.0              # a pile that hasn't come closer for this long after a take isn't coming aboard
+IN_REEL = 2               # orders open at a time: the harpoon brings in one after the other and drops what is more (2026-12-30: 16 orders, 10 piles)
+SCOOP_TICK_S = 3.0        # between two looks at what is around; each look costs the game more the more lies there
+GAME_SHARE = 0.25         # so when looks are slow, they come further apart: at most this part of the time goes into them
+SCOOP_REST_MAX_S = 10.0
+HOLD_EVERY_S = 30.0       # reading a hold with many stacks is slow too: this often, and when a pile doesn't come
 REEL_MAX_S = 30.0         # and one still on its way gets this long in all
 SCOOP_MISSES = 5          # this many piles in a row that never came aboard: something is wrong, stop
 SCOOP_READS = 5           # a failed read of what's around is tried this often before giving up
@@ -3691,10 +3704,10 @@ def is_pile(o):
     return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
 
 
-def list_piles(rng):
+def list_piles(rng, skip=None):
     """Every loose pile within rng. A reply holds 100 objects at most: when more are around, ask again without
-    the groups that hold no piles (whole rocks, ships...)."""
-    skip = set()
+    the groups that hold no piles (whole rocks, ships...). skip: a set that remembers those groups for the next time."""
+    skip = set() if skip is None else skip
     for _ in range(4):
         r = gp.call("list_nearby", distance=rng, **({"skip_group_ids": sorted(skip)[:50]} if skip else {}))
         if "objects" not in r:
@@ -3708,11 +3721,11 @@ def list_piles(rng):
     return [o for o in piles if o.get("distance", 1e18) <= rng]
 
 
-def scoop_piles(rng):
+def scoop_piles(rng, skip=None):
     """list_piles, tried again when the game doesn't answer for a moment."""
     for n in range(1, SCOOP_READS + 1):
         try:
-            return list_piles(rng)
+            return list_piles(rng, skip)
         except RuntimeError as e:
             if n == SCOOP_READS or job["stop"]:
                 raise
@@ -3762,6 +3775,8 @@ def scoop(rng, part=None):
     if part is None:
         job.update(running=True, stop=False, why="", tells=True)
     n, skipped, tries, sent, misses, empty = 0, {}, {}, {}, 0, 0
+    groups, hold_t, spent = set(), -1e9, 0.0       # groups without piles; when the hold was read; seconds the last look took
+    rest = lambda: nap(job, min(SCOOP_REST_MAX_S, max(SCOOP_TICK_S, spent * (1 / GAME_SHARE - 1))))
     fails = {}                                     # pile -> flights or takes that failed: one more try each
     end = ""
 
@@ -3784,10 +3799,11 @@ def scoop(rng, part=None):
         first = None
         while not job["stop"]:
             # a missed read keeps the last known place: taking it for "not moved" shrinks the circle and drops piles
+            t0 = time.time()
             me = gp.call("get_ship_state").get("position") or me
             moved = math.dist(me, start)
-            now = time.time()
-            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved)}
+            piles = {str(o["ball_id"]): o for o in scoop_piles(rng + moved, groups)}
+            now = time.time(); spent = now - t0
             if first is None:
                 first = set(piles)
             for b in list(sent):                       # what became of the ones we fired at
@@ -3802,7 +3818,7 @@ def scoop(rng, part=None):
                 if now - f["t"] > REEL_S:
                     if d < f["d"] - 50 and now - f["t0"] < REEL_MAX_S:
                         f.update(t=now, d=d); continue      # slow, but still being reeled in
-                    del sent[b]
+                    del sent[b]; hold_t = -1e9     # is it the hold?
                     if tries[b] >= 2:
                         skipped[b] = "didn't come aboard"; misses += 1
             if misses >= SCOOP_MISSES:
@@ -3813,15 +3829,19 @@ def scoop(rng, part=None):
             if not todo:
                 if sent:
                     jlog(f"scoop: reeling in the last ones ({n} aboard, {len(sent)} to go)", keep=False)
-                    empty = 0; time.sleep(1.5); continue
+                    empty = 0; rest(); continue
                 empty += 1
                 if empty < SCOOP_EMPTY:
-                    time.sleep(1.5); continue
+                    rest(); continue
                 break
             empty = 0
-            room = gp.call("list_cargo").get("containers")
-            if room and sum(max(0, c.get("free") or 0) for c in room) < 1:
-                end = "hold full"; break
+            if sum(not f["gone"] for f in sent.values()) >= IN_REEL:
+                jlog(f"scoop: reeling in ({n} aboard, {len(todo) + len(sent)} to go)", keep=False)
+                rest(); continue
+            if now - hold_t >= HOLD_EVERY_S:
+                room, hold_t = gp.call("list_cargo").get("containers"), now
+                if room and sum(max(0, c.get("free") or 0) for c in room) < 1:
+                    end = "hold full"; break
             p = min(todo, key=lambda o: o["distance"])
             b, name = str(p["ball_id"]), p.get("type_name") or p.get("name") or "pile"
             if p["distance"] > TAKE_M:
@@ -3848,7 +3868,13 @@ def scoop(rng, part=None):
             jlog(f"scoop: taking {name} ({n} aboard, {len(todo) + len(sent)} to go)")
             now = time.time()
             sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
-            time.sleep(1.5)
+            more = [o for o in todo if o is not p and o["distance"] <= TAKE_M - 200]
+            if more and sum(not f["gone"] for f in sent.values()) < IN_REEL:      # a second one from the same look
+                p = min(more, key=lambda o: o["distance"]); b = str(p["ball_id"])
+                if not gp.call("take", ball_id=b).get("code"):
+                    jlog(f"scoop: taking {p.get('type_name') or 'pile'} ({n} aboard, {len(todo) + len(sent) - 1} to go)")
+                    sent[b] = {"t0": now, "t": now, "d": p["distance"], "gone": 0}; tries[b] = tries.get(b, 0) + 1
+            rest()
     except Exception as e:
         end = f"error, {e}"
     finally:
