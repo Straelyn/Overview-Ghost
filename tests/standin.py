@@ -13,6 +13,7 @@ class World:
     items = [st(1, 11, "Feldspar", 12400.0, "kg", 310, 501), st(2, 12, "Olivine", 900.0, "kg", 225, 501), st(3, 13, "Reinforced Alloys", 64, "units", 96, 502), st(4, 14, "EU-40 Fuel", 400.0, "kg", 80, 503, True),
              st(5, 15, "Carbon Weave", 22, "units", 33, 502), st(6, 16, "M-Lens", 12, "units", 2, 502), st(7, 11, "Feldspar", 800.0, "kg", 20, 502), st(8, 17, "Nickel-iron", 5200.0, "kg", 41, 503)] + [st(20 + k, 40 + k, f"Salvage part {k} <b>", 3 + k, "units", 1.5, 502) for k in range(14)]
     boxes = {501: ("Ore Hold", 600, True), 502: ("Cargo Bin", 400, False), 503: ("Cargo Bin", 400, False), 504: ("Cargo Container", 1000, False)}
+    items += [st(200 + k, 13 if k % 3 else 11, "Reinforced Alloys" if k % 3 else "Feldspar", 5 + k, "units" if k % 3 else "kg", 1, 504) for k in range(130)]      # a hold full of small stacks
     store = [st(90, 11, "Feldspar", 300.0, "kg", 7, 0), st(91, 18, "Thermal Composites", 40, "units", 60, 0)]
     now = time.time()
     jobs = {701: dict(job_id=1, recipe="Cast Torch", recipe_id=2, state="running", runs=3, runs_done=1, end=now + 760, makes=[dict(quantity=3, type_name="Cast Torch")]),

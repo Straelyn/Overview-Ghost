@@ -371,7 +371,7 @@
   <div class="tabs" id="tabs"></div>
   <div class="tools">
     <div class="seg" id="views"></div>
-    <button class="btn thrub" id="filtb" title="Filter by name and range">Filter</button>
+    <button class="btn thrub" id="filtb" title="Show only rows with this text in the name or type, or within a range. Press again to show everything">Filter</button>
     <input id="q" placeholder="Filter name / type / group" autocomplete="off">
     <span class="lbl">Range</span>
     <div class="seg" id="range"></div>
@@ -534,10 +534,10 @@ const TABS = [
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
 ];
-// six tabs; a tab with more than one view shows them as buttons under it: [label, the list it opens, remembered ones?]
+// Places always comes first (the player's rule); a tab with more than one view shows them as buttons under it: [label, the list it opens, remembered ones?]
 const PANEL = new URLSearchParams(location.search).get('panel');      // 'rec' or 'set': this page is a panel inside the hub
-const GROUPS = [['All',[['Everything','General'],['Can hit','Collidable']]], ['Combat',[['All','Combat'],['Players','PvP'],['Hostiles','Hostiles']]], ['Mining',[['Around you','Mining'],['Remembered','Mining',1]]],
-  ['Loot',[['','Loot']]], ['Sigs',[['Around you','Sigs'],['Remembered','Sigs',1]]], ['Travel',[['Structures','Structures'],['Saved places','Places']]]];
+const GROUPS = [['Places',[['','Places']]], ['All',[['Everything','General'],['Can hit','Collidable']]], ['Combat',[['All','Combat'],['Players','PvP'],['Hostiles','Hostiles']]], ['Mining',[['Around you','Mining'],['Remembered','Mining',1]]],
+  ['Loot',[['','Loot']]], ['Sigs',[['Around you','Sigs'],['Remembered','Sigs',1]]], ['Structures',[['','Structures']]]];
 const RECS = [['Saved places','Places'],['Signatures','Sigs',1],['Rocks and mining log','Mining',1]];
 const isRock = o => o.group_name==='Asteroid' && !o.ghost;
 const PLACE_TAB = TABS.findIndex(t=>t[0]==='Places');
@@ -571,7 +571,7 @@ document.body.classList.add(...(PANEL ? ['inhub','p-'+PANEL] : ['lean']));
 const save = () => { const o = {...ui}; if (PANEL){ const was = JSON.parse(localStorage.getItem('gp-overview') || '{}'); for (const k of MINE) if (k in was) o[k] = was[k]; else delete o[k]; }
   localStorage.setItem('gp-overview', JSON.stringify(o)); };
 addEventListener('storage', e => { if (e.key!=='gp-overview' || !e.newValue) return; const n = JSON.parse(e.newValue); for (const k of MINE) delete n[k]; Object.assign(ui, n); drawSegs(); if (document.activeElement!==$('scoopkm')) $('scoopkm').value = ui.scoop || '5'; drawVol(); drawSnd(); render(); });
-const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS[0]; return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
+const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS[1]; return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
 function openView(v){ ui.tabName = v[1]; ui.mem = v[2] ? 1 : 0; ui.tab = TABS.findIndex(t=>t[0]===v[1]); save(); render(); }
 let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
 

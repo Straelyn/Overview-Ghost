@@ -192,6 +192,9 @@
   .ctools{position:sticky;top:-12px;z-index:5;margin:-12px -12px 12px;padding:10px 12px;background:#050809;border-bottom:1px solid #5ad8d333;display:grid;gap:8px} .ctools .row input{width:220px} .ctools .row input.amt{width:92px;text-align:right}
   .boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;align-items:start} .box2 .stk{max-height:330px;overflow:auto}
   .st2{display:flex;gap:8px;padding:5px 11px;border-bottom:1px solid var(--line);cursor:pointer;user-select:none} .st2:hover{background:#5ad8d30d} .st2.on{background:#5ad8d326;color:var(--hi)} .st2:focus-visible{outline:1px solid var(--cyan);outline-offset:-1px}
+  .xp{flex:none;width:22px;margin:-4px -4px -4px -8px;padding:4px 0;background:none;border:0;color:var(--cyan);font:13px/1 var(--data);cursor:pointer} .xp:hover{color:var(--hi)}
+  .st2.grp{align-items:center;padding-top:4px;padding-bottom:4px} .cnt{display:block;font-size:11px;line-height:1.2}
+  .st2.some{box-shadow:inset 2px 0 0 var(--cyan)} .kids{margin-left:14px;border-left:1px solid #5ad8d344} .kids .st2{color:var(--silver)}
   .st2 .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .st2 .q2{color:var(--amber-pale);white-space:nowrap} .st2 .v2{color:var(--dim);width:66px;text-align:right;white-space:nowrap}
   .card.drop{border-color:var(--cyan);box-shadow:inset 0 0 0 1px var(--cyan)} .card.off{opacity:.75} .hsub{grid-column:1/-1;margin:6px 0 0}
   .indw{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start} .indw.two{grid-template-columns:minmax(0,1fr) minmax(330px,430px)} .facs{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;align-items:start}
@@ -642,16 +645,25 @@ $('p-home').onclick = e => { const b = e.target.closest('[data-h]'); if (!b) ret
 // ---------- cargo ----------
 const hit = i => !filt || i.name.toLowerCase().includes(filt);
 const stackRow = (i, src, can=true) => `<div class="st2 ${picked.has(i.id) && from === src ? 'on' : ''}" data-id="${esc(i.id)}" data-src="${esc(src || '')}" ${can ? 'draggable="true" tabindex="0"' : 'style="cursor:default"'} role="${can ? 'button' : 'listitem'}" ${can ? `aria-pressed="${picked.has(i.id) && from === src}"` : ''} title="${esc(i.name)}"><span class="nm">${esc(i.name)}</span><span class="q2">${qty(i.q, i.unit)}</span><span class="v2">${i.m3 ? m3(i.m3) : ''}</span></div>`;
+// stacks of the same item in one container show as one row; its arrow opens the single stacks
+const opened = new Set();
+function stackRows(items, src, box, can=true){
+  const by = new Map(); for (const i of items) by.has(i.name) ? by.get(i.name).push(i) : by.set(i.name, [i]);
+  return [...by].map(([name, L]) => { if (L.length === 1) return stackRow(L[0], src, can);
+    const key = box + '|' + name, op = opened.has(key), n = from === src ? L.filter(i => picked.has(i.id)).length : 0, add = k => L.reduce((a, i) => a + i[k], 0);
+    return `<div class="st2 grp ${n === L.length ? 'on' : n ? 'some' : ''}" data-ids="${esc(L.map(i => i.id).join(' '))}" data-src="${esc(src || '')}" ${can ? `draggable="true" tabindex="0" role="button" aria-pressed="${n === L.length}"` : 'style="cursor:default"'} title="${esc(name)}"><button class="xp" data-xp="${esc(key)}" aria-expanded="${op}" title="${op ? 'Hide' : 'Show'} the single stacks">${op ? '▾' : '▸'}</button><span class="nm">${esc(name)}<span class="alts cnt">${n && n < L.length ? n + ' of ' : ''}${L.length} stacks</span></span><span class="q2">${qty(add('q'), L[0].unit)}</span><span class="v2">${m3(add('m3'))}</span></div>`
+      + (op ? `<div class="kids">${L.map(i => stackRow(i, src, can)).join('')}</div>` : ''); }).join('');
+}
 function drawCargo(){
   if (page !== 'cargo' || drag) return;
   if (!C) return put($('boxes'), '<div class="note">reading the hold…</div>');
   drawTools();
   const box = b => { const it = b.items.filter(hit); return `<div class="card box2" data-box="${esc(b.id)}"><h3><span>${esc(b.name)}</span><span class="v">${b.capacity ? m3(b.free) + ' free' : ''}</span></h3>
     <div class="in" style="padding-bottom:5px"><span class="alts">${m3(b.used)} of ${m3(b.capacity)} · ${many(b.items.length, 'stack')}${b.only ? ' · takes only certain types' : ''}</span>${fillBar(b.used, b.capacity)}</div>
-    <div class="stk">${it.map(i => stackRow(i, null)).join('') || `<div class="in alts">${b.items.length ? 'nothing matches' : 'empty'}</div>`}</div>${it.length > 1 ? `<div class="btns"><button class="btn sm" data-all="${esc(b.id)}">Pick all ${fmt(it.length)}</button></div>` : ''}</div>`; };
+    <div class="stk">${stackRows(it, null, b.id) || `<div class="in alts">${b.items.length ? 'nothing matches' : 'empty'}</div>`}</div>${it.length > 1 ? `<div class="btns"><button class="btn sm" data-all="${esc(b.id)}">Pick all ${fmt(it.length)}</button></div>` : ''}</div>`; };
   const nearBox = p => { const can = p.kind !== 'smart' && p.kind !== 'closed', it = p.items.filter(hit); return `<div class="card box2 ${can ? '' : 'off'}" ${p.kind === 'storage' ? `data-box="near:${esc(p.id)}"` : ''}><h3><span>${esc(p.name)}</span><span class="v">${p.d ? fmt(p.d) + ' m' : ''}</span></h3>
     <div class="in alts">${{smart: 'Smart Storage Unit: look only. Moving things needs your wallet, so do that in the game.', closed: esc(p.why || ''), loot: 'You can take from it, not put into it.', dock: 'Take only, whole stacks.', storage: many(p.items.length, 'stack')}[p.kind]}</div>
-    <div class="stk">${it.map(i => stackRow(i, p.id, can)).join('') || (p.kind === 'closed' ? '' : '<div class="in alts">empty</div>')}</div>
+    <div class="stk">${stackRows(it, p.id, 'near' + p.id, can) || (p.kind === 'closed' ? '' : '<div class="in alts">empty</div>')}</div>
     ${can && it.length ? `<div class="btns"><button class="btn sm" data-allnear="${esc(p.id)}">Pick all ${fmt(it.length)}</button>${p.kind === 'storage' ? `<button class="btn sm" data-mergenear="${esc(p.id)}">Merge stacks</button>` : ''}</div>` : ''}</div>`; };
   const tops = [...$('boxes').querySelectorAll('.stk')].map(e => e.scrollTop);
   put($('boxes'), C.boxes.map(box).join('') + (C.near.t ? `<div class="sub hsub">Nearby</div>` + (C.near.places.map(nearBox).join('') || `<div class="note hsub">${esc(C.near.error || 'No storage, can or wreck you can open from here.')}</div>`) : '')
@@ -661,7 +673,7 @@ function drawCargo(){
 }
 function drawTools(){
   const t = $('ctools');
-  if (!t.firstChild) t.innerHTML = `<div class="row"><input type="text" id="cfilt" placeholder="Filter items" autocomplete="off"><button class="btn sm" data-c="merge" title="Merge stacks of the same type, as Stack All does">Merge stacks</button><button class="btn sm" data-c="near" title="Storage, cans and wrecks within reach, and the hold of the dock you are at">Look nearby</button><button class="btn sm" data-c="read">Read again</button><span class="alts" id="cwhen"></span></div><div class="row" id="csel"></div>`,
+  if (!t.firstChild) t.innerHTML = `<div class="row"><input type="text" id="cfilt" placeholder="Show only items named…" title="Type part of a name: every container then shows only the items that match" autocomplete="off"><button class="btn sm" data-c="merge" title="Merge stacks of the same type, as Stack All does">Merge stacks</button><button class="btn sm" data-c="near" title="Storage, cans and wrecks within reach, and the hold of the dock you are at">Look nearby</button><button class="btn sm" data-c="read">Read again</button><span class="alts" id="cwhen"></span></div><div class="row" id="csel"></div>`,
     $('cfilt').oninput = () => { filt = $('cfilt').value.trim().toLowerCase(); drawCargo(); };
   const P = stacksOf(from).filter(i => picked.has(i.id)), src = from && C.near.places.find(p => p.id === from), one = P.length === 1 ? P[0] : null, el = $('csel');
   const at = one && !from ? (C.boxes.find(b => b.items.some(i => i.id === one.id)) || {}).id : null;
@@ -688,16 +700,18 @@ $('ctools').onclick = async e => { const b = e.target.closest('button'); if (!b)
   if (c === 'merge') return cargoDo('merge', {}, 'merging stacks…');
   if (c === 'near') return cargoDo('near', {}, 'looking around…');
   if (c === 'read') return cargoDo('read', {}, 'reading the hold…'); };
-function pick(id, src){ src = src || null; if (from !== src) { picked.clear(); from = src; } picked.has(id) ? picked.delete(id) : picked.add(id); drawCargo(); }
+const idsOf = e => e.dataset.ids ? e.dataset.ids.split(' ') : [e.dataset.id];
+function pick(ids, src){ src = src || null; if (from !== src) { picked.clear(); from = src; } const all = ids.every(i => picked.has(i)); ids.forEach(i => all ? picked.delete(i) : picked.add(i)); drawCargo(); }
 $('boxes').onclick = e => { const b = e.target.closest('button'), s = e.target.closest('.st2[draggable]');
   if (b && b.dataset.all != null) { if (from) picked.clear(); from = null; (C.boxes.find(x => x.id === b.dataset.all) || {items:[]}).items.filter(hit).forEach(i => picked.add(i.id)); return drawCargo(); }
   if (b && b.dataset.allnear) { picked.clear(); from = b.dataset.allnear; stacksOf(from).filter(hit).forEach(i => picked.add(i.id)); return drawCargo(); }
   if (b && b.dataset.mergenear) return cargoDo('merge', {near: b.dataset.mergenear}, 'merging stacks…');
   if (b && b.dataset.other) { openOther = openOther === b.dataset.other ? '' : b.dataset.other; return drawCargo(); }
-  if (s) pick(s.dataset.id, s.dataset.src); };
-$('boxes').onkeydown = e => { const s = e.target.closest('.st2[draggable]'); if (s && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); const id = s.dataset.id; pick(id, s.dataset.src); const n = $('boxes').querySelector(`.st2[data-id="${id}"]`); if (n) n.focus(); } };
+  if (b && b.dataset.xp) { const k = b.dataset.xp; opened.has(k) ? opened.delete(k) : opened.add(k); return drawCargo(); }
+  if (s) pick(idsOf(s), s.dataset.src); };
+$('boxes').onkeydown = e => { if (e.target.closest('button')) return; const s = e.target.closest('.st2[draggable]'); if (s && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); const at = s.dataset.ids ? `.st2[data-ids="${s.dataset.ids}"]` : `.st2[data-id="${s.dataset.id}"]`; pick(idsOf(s), s.dataset.src); const n = $('boxes').querySelector(at); if (n) n.focus(); } };
 $('boxes').addEventListener('dragstart', e => { const s = e.target.closest('.st2[draggable]'); if (!s) return; const src = s.dataset.src || null;
-  if (!(picked.has(s.dataset.id) && from === src)) { picked = new Set([s.dataset.id]); from = src; }
+  const ids = idsOf(s); if (!(from === src && ids.every(i => picked.has(i)))) { picked = new Set(ids); from = src; }
   drag = true; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s.title); });
 const dropOn = e => { const c = drag && e.target.closest('[data-box]'); return c && c.dataset.box && !(from && c.dataset.box.startsWith('near:')) ? c : null; };
 $('boxes').addEventListener('dragover', e => { const c = dropOn(e); $('boxes').querySelectorAll('.drop').forEach(x => x !== c && x.classList.remove('drop')); if (c) { e.preventDefault(); c.classList.add('drop'); } });
