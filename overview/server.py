@@ -449,12 +449,99 @@ class Urgent:
 urgent = Urgent()
 
 
+TOOK = "you took the controls"
+HELM = {"fly_to", "approach", "activate_module", "set_throttle", "set_flight_input", "dock", "berth", "cast_plot", "cast_commit", "stop"}      # orders that move the ship
+HANDS_S = 0.5             # how often a flight looks whether you are flying
+KEY_MIN = 0.2             # a flight key held at least this far, in two looks running, is you
+
+
+class Hands:
+    """One flight's watch on the pilot. The moment you fly yourself the flight is over: no more orders, not even a Stop, which
+    would brake the ship in your hands."""
+    def __init__(self, ask, let_go):
+        self.ask, self.let_go = ask, let_go
+        self.taken = self.flying = self.turning = self.sent = self.mine = False
+        self.off = None           # while a cast turns the ship: the closest it came to the plot
+        self.armed = None         # when our last fly_to was accepted: how it ends then says something about you
+        self.quiet = time.time() + 1; self.seen = 0.0; self.n = 0; self.lock = threading.Lock()
+
+    def take(self):
+        if not self.taken:
+            self.taken = True; self.let_go()
+
+    def look(self, docking=False):
+        t = time.time(); fi = self.ask("get_flight_input")
+        if isinstance(fi, dict) and not fi.get("code"):
+            with self.lock:
+                self.read(fi, t, docking)
+
+    def read(self, fi, t, docking=False):
+        self.seen = max(self.seen, t)
+        g = fi.get("guided") or {}
+        was, self.flying = self.flying, bool(g.get("flight"))
+        if self.flying:
+            self.n = 0; return
+        if self.armed and t > self.armed + 0.3 and str(g.get("last_end") or "").startswith("pilot took"):
+            return self.take()
+        if was:
+            self.quiet = max(self.quiet, t + 1.5)         # the keys the flight itself held spring back
+        if docking or self.turning or t < self.quiet:     # the game turns the ship: its keys are not yours
+            self.n = 0; return
+        v = lambda k: fi.get(k) or 0.0
+        keys = max(abs(v("roll")), abs(v("horizontal_strafe")), abs(v("vertical_strafe")))
+        if self.sent:                                     # Orbit holds pitch and yaw itself: yours replace them
+            keys = max(keys, abs(v("yaw") - self.sent[0]) - 0.4, abs(v("pitch") - self.sent[1]) - 0.4)
+        elif fi.get("assisted_flight") is False:
+            keys = max(keys, abs(v("yaw")), abs(v("pitch")))
+        self.n = self.n + 1 if keys > KEY_MIN else 0
+        if self.n >= 2:
+            self.take()
+
+    def ordered(self, cmd, args, r):
+        """What our own orders do to the readings."""
+        r = r if isinstance(r, dict) else {}
+        if "flightkeysheld" in (str(r.get("code")) + str(r.get("message"))).lower():
+            return self.take()                            # refused because you hold a flight key
+        with self.lock:
+            if cmd == "get_cast_status":
+                p = r.get("plot") or {}; on = r.get("aligning", p.get("aligning")); off = p.get("off_rad")
+                away = off is not None and self.off is not None and off > self.off + 0.15      # turning away from the plot again
+                self.off = off if self.off is None else self.off if off is None else min(self.off, off)
+                if self.turning and p.get("aligned") is False and r.get("plotted") and (away or self.turning == "seen" and on is False):
+                    self.turning = False; self.quiet = time.time() + 1; self.take()       # flying takes the helm back
+                elif self.turning and on:
+                    self.turning = "seen"
+            elif cmd in HELM or cmd in ("cast_abort", "deploy_cast", "deactivate_module", "set_flight_mode", "jump"):
+                now = time.time()
+                self.quiet, self.n = max(self.quiet, now + 1.5) if cmd != "set_flight_input" else self.quiet, 0 if cmd != "set_flight_input" else self.n
+                self.armed = now if cmd == "fly_to" and not r.get("code") else None
+                self.turning, self.off = cmd == "cast_plot" and not r.get("code"), None
+                self.sent = (args.get("yaw") or 0.0, args.get("pitch") or 0.0) if cmd == "set_flight_input" else False
+
+
+def watch_hands(h, over, *mine):
+    """Beside a flight, on its connection: a flight that is busy with something else lets go just as fast."""
+    _tls.gp, _tls.pid, _tls.who = mine
+    while not over.wait(HANDS_S) and not h.taken:
+        if not job["stop"] and time.time() - h.seen > HANDS_S / 2:
+            h.look(job["docking"])
+
+
 class Router:
     """gp.call goes to the calling action's own connection, else to the selected client's."""
     def call(self, cmd, **args):
+        to, h = (getattr(_tls, "gp", None) or main_gp), getattr(_tls, "hands", None)
+        if h and cmd in HELM:
+            if not h.taken and not job["stop"] and (cmd in ("fly_to", "stop") or time.time() - h.seen > 0.3):
+                h.look(job["docking"])                    # just before an order: never on top of you
+            if h.taken:
+                return {"code": "stopped", "message": TOOK}
         if cmd in MOVES and getattr(_tls, "flight", False) and job["stop"]:
             return {"code": "stopped", "message": "stopped"}      # Stop came first: this flight gives no more orders
-        return (getattr(_tls, "gp", None) or main_gp).call(cmd, **args)
+        r = to.call(cmd, **args)
+        if h:
+            h.ordered(cmd, args, r)
+        return r
 
     def restart(self):
         """Let go of every ghostprotocol.exe (game closed, app closing)."""
@@ -489,10 +576,18 @@ def on_own_client(fn):
         if own:
             action_gps.add(own)
         _tls.gp, _tls.pid, _tls.who, _tls.flight = own, pid, name, fn.__name__ in FLIGHTS
+        over, h = threading.Event(), None
+        if _tls.flight:
+            d = job.d(pid); d["why"] = ""
+            h = _tls.hands = Hands((own or main_gp).call, lambda: d.update(why=TOOK, stop=True)); h.mine = fn.__name__ == "mine"
+            threading.Thread(target=watch_hands, args=(h, over, own, pid, name), daemon=True).start()
         try:
             return fn(*a)
         finally:
-            _tls.gp = _tls.pid = _tls.who = None; _tls.flight = False
+            over.set()
+            if h and h.taken and TOOK not in str(job["status"]):
+                jlog(f"{TOOK}: the app let go")
+            _tls.gp = _tls.pid = _tls.who = _tls.hands = None; _tls.flight = False
             if own:
                 action_gps.discard(own)
                 own.restart()
@@ -1395,6 +1490,8 @@ def settle(brake, v0, p0):
     sh = {}
     for _ in range(90):
         sh = gp.call("get_ship_state")
+        if job["stop"]:                      # Stop, or you are flying: this coast teaches nothing
+            return
         if (sh.get("speed") or 0) < 100:
             break
         time.sleep(0.5)
@@ -1472,6 +1569,26 @@ def clear_way(turn, far, target=None):
     return "something is in the way, not leaping"
 
 
+def leap_dropped(leap, sh, st):
+    """The Leap isn't on. Press it (again) while it never got going, or when the energy ran out. Else you let go of it, so it stays
+    off and the flight ends; only Mine, which flies while you are away, tries once more. True: the flight is over."""
+    if (sh.get("max_speed") or 0) >= 500:
+        st["on"] = True; return False
+    if st.get("on"):
+        v = gp.call("get_vitals"); cap = v.get("capacitor_capacity") or 0
+        dry = cap and (v.get("capacitor") or 0) < 0.05 * cap
+        h = getattr(_tls, "hands", None)
+        if not dry and (not (h and h.mine) or st.get("again")):
+            if h:
+                h.take()
+            else:
+                job.update(stop=True, why=TOOK)
+            return True
+        st["again"] = not dry or st.get("again")
+    gp.call("activate_module", module_id=leap)
+    return False
+
+
 def leap_to(ball, gap):
     """Turn onto the target, hold Leap, let go BRAKE_M + LEAD_S of travel before gap, brake, fly the rest."""
     job.update(running=True, stop=False)
@@ -1515,7 +1632,7 @@ def leap_to(ball, gap):
         d0 = gp.call("get_direction", ball_id=ball).get("distance", dist)
         deadline = time.time() + d0 / 2000 + 30
         last = d0
-        brake, v, p_rel = Brake(gp.call("get_ship_state")), 0, None
+        brake, v, p_rel, held = Brake(gp.call("get_ship_state")), 0, None, {}
         while time.time() < deadline and not job["stop"]:
             time.sleep(LEAP_TICK)
             at = gp.call("get_direction", ball_id=ball); d = at.get("distance")
@@ -1536,8 +1653,8 @@ def leap_to(ball, gap):
             if d > last + 200:
                 jlog("gap opening (passed it): letting go"); break
             last = d
-            if (sh.get("max_speed") or 0) < 500:   # Leap dropped: press again
-                gp.call("activate_module", module_id=leap)
+            if leap_dropped(leap, sh, held):
+                break
         gp.call("deactivate_module", module_id=leap)
         leap = None
         gp.call("stop")
@@ -1594,6 +1711,7 @@ def orbit(ball, gap):
     job.update(running=True, stop=False)
     axis = None
     manual = False            # we switched Assisted Flight off to steer with keys
+    had = True                # what it was before
     try:
         jlog(f"orbiting at {gap/1000:,.0f} km")
         while not job["stop"]:
@@ -1625,7 +1743,7 @@ def orbit(ball, gap):
                 break
             if not leaping:
                 if manual:                                      # Leap let go: release keys, Assisted Flight back
-                    _keys(); gp.call("set_flight_mode", assisted=True); manual = False
+                    _keys(); gp.call("set_flight_mode", assisted=had); manual = False
                 res = gp.call("fly_to", ball_id=0, x=way[0], y=way[1], z=way[2], distance=100, go_around=True)
                 if "leap" in (str(res.get("code", "")) + str(res.get("message", ""))).lower():
                     leaping = True
@@ -1633,6 +1751,7 @@ def orbit(ball, gap):
                     jlog("orbit refused: " + res.get("message", res["code"])); break
             if leaping:
                 if not manual:
+                    had = gp.call("get_flight_input").get("assisted_flight") is not False
                     m = gp.call("set_flight_mode", assisted=False)
                     if m.get("code"):
                         jlog("can't steer under Leap: " + m.get("message", m["code"])); break
@@ -1658,7 +1777,7 @@ def orbit(ball, gap):
     finally:
         if manual:
             _keys()
-            gp.call("set_flight_mode", assisted=True)
+            gp.call("set_flight_mode", assisted=had)
         if job["stop"]:
             gp.call("stop")   # a re-aim may have gone out just as Stop was pressed
             jlog("stopped")
@@ -1831,7 +1950,7 @@ def _leap_point(p):
         sh = gp.call("get_ship_state")
         far = math.dist(sh["position"], p) if "position" in sh else 0
         last, deadline = 1e30, time.time() + max(120, far / 2000 + 30)
-        brake, v, p_rel = Brake(sh), 0, None
+        brake, v, p_rel, held = Brake(sh), 0, None, {}
         while time.time() < deadline and not job["stop"]:
             time.sleep(LEAP_TICK)
             sh = gp.call("get_ship_state")
@@ -1849,8 +1968,8 @@ def _leap_point(p):
             if d > last + 200:
                 break
             last = d
-            if (sh.get("max_speed") or 0) < 500:
-                gp.call("activate_module", module_id=leap)
+            if leap_dropped(leap, sh, held):
+                break
     finally:
         gp.call("deactivate_module", module_id=leap)
         gp.call("stop")
@@ -4861,6 +4980,7 @@ def dock_at(ball, name, refuge):
                 if why != "blocked":            # only a pair that can't close is worth another pair
                     break
                 gp.call("cancel_docking")
+                job["docking"] = False; nap(job, 1.6)      # flying it in yourself? Then there is no next try
         if done:
             jlog(f"docked at {name}")
         elif not job["stop"]:
