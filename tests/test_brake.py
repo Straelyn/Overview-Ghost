@@ -23,7 +23,7 @@ class Brake(unittest.TestCase):
                 if wait is not None: break
             fly(wait, top); v0, x0 = v, x; fly(.25, top)
             while v > 100: fly(.1, 0)
-            b.learn(v0, x - x0)
+            b.learn(v0, x - x0); fly(60, 0)
         return far - x
 
     def test_on_the_spot_with_the_real_file(self): self.assertTrue(-300 < self.leap({"1": copy.deepcopy(OLD)}, 5.2, 115000) < 900)

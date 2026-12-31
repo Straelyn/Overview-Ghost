@@ -1504,7 +1504,7 @@ class Brake:
 
     def coast(self, v):
         if self.slope():
-            return self.slope() * max(0.0, v - 100) + LET_GO_S * v
+            return (self.slope() + LET_GO_S) * v          # to a standstill: under 100 m/s it still drifts tau * 100 m
         if self.line:
             return max(0.0, self.line[0] * max(0.0, v - 100) + self.line[1])
         return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M + v * (LEAP_TICK + 0.3)   # + travel until the next read
@@ -1681,7 +1681,9 @@ def leap_to(ball, gap):
         brake, v, p_rel, held = Brake(gp.call("get_ship_state")), 0, None, {}
         while time.time() < deadline and not job["stop"]:
             time.sleep(LEAP_TICK)
+            t_ask = time.time()
             at = gp.call("get_direction", ball_id=ball); d = at.get("distance")
+            t_read = (t_ask + time.time()) / 2
             sh = gp.call("get_ship_state")
             v = sh.get("speed") or 0
             brake.sample(v, sh.get("max_speed") or 0)
@@ -1689,7 +1691,7 @@ def leap_to(ball, gap):
                 jlog("target lost: letting go"); break
             jlog(f"leaping: {d/1000:,.0f} km to go at {v:,.0f} m/s (coast ~{brake.coast(v)/1000:,.0f} km)")
             p_rel = sh.get("position")
-            hold = brake.let_go(d - gap, v)
+            hold = brake.let_go(d - gap - v * (time.time() - t_read), v)      # it flew on since the distance was read
             if hold is not None:
                 time.sleep(hold)
                 p_rel = [p_rel[i] + (sh.get("velocity") or [0, 0, 0])[i] * hold for i in range(3)] if p_rel else None
