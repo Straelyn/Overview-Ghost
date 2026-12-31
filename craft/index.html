@@ -244,6 +244,7 @@
         <div id="slist"></div>
       </div>
       <div class="queue" id="queue"></div>
+      <div id="eta" style="margin:8px 0"></div>
       <div class="acts opts">
         <div class="row" style="justify-content:flex-start">
           <button class="btn" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan</button>
@@ -365,6 +366,7 @@ function progHTML(i){
 }
 let lastProg = '';
 function drawQ(){
+  put($('eta'), etaHTML());
   if (document.activeElement && document.activeElement.matches('#queue input')) return;   // someone is typing an amount
   const known = new Set(targets.map(t => t.name));
   const cur = S && S.running === 'build' ? S.item : null;
@@ -502,6 +504,15 @@ function mixedHTML(it){      // what the hold can't do in the best material thro
   return (it.mixed || []).map(m => `<div class="note" style="margin:5px 0 0">${esc(m.part)}: ${esc(m.use)} for ${fmt(m.runs)} of ${fmt(m.of)} runs, then ${esc(m.rest)}. There isn't enough ${esc(m.use)} for all.</div>`).join('')
     + ((it.made || []).length ? `<div class="note" style="margin:5px 0 0">Already made, used as they are: ${it.made.map(esc).join(', ')}. For better ones, take the old ones out of the hold and plan again.</div>` : '');
 }
+const long = s => s < 90 ? 'a minute' : s < 3570 ? Math.round(s / 60) + ' min' : `${Math.floor(Math.round(s / 60) / 60)} h ${Math.round(s / 60) % 60} min`;
+function etaHTML(){      // how long the queue takes with what this ship has fitted
+  const e = S && S.eta; if (!e) return S && queue.length && !S.plan && !S.running ? '<span class="alts">Press Plan to see how long the queue takes on this ship.</span>' : '';
+  if (e.why) return `<span class="alts">${esc(e.why)}.</span>`;
+  const left = Math.max(0, e.secs - (e.live ? Date.now() / 1000 - e.t : 0)), on = e.facs.map(([f, n]) => `${n} ${f}${n === 1 ? '' : 's'}`).join(', ');
+  return `<span title="Worked out for ${esc(on)}, with the time it takes to set up and collect every job">${e.short ? 'At least' : e.live ? 'Done in about' : 'Takes about'} <b class="acc">${long(left)}</b>${e.live ? `${e.short ? ' left' : ''}, around ${new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : ' on this ship'}${e.short ? ', plus getting what is short' : ''}</span>`
+    + (e.slow ? `<div class="warn">${esc(e.slow)} alone takes longer than the time limit you set, so the build would stop before it is done. Pick a longer one.</div>` : '');
+}
+const etaOf = i => { const e = S.eta, s = e && e.items && e.items[i]; return s == null ? '' : `${e.short ? 'at least ' : '~'}${long(Math.max(0, s - (e.live ? Date.now() / 1000 - e.t : 0)))} · `; };
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
@@ -511,7 +522,7 @@ function planHTML(){
       ${it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('')}</div>`;
     const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
     return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : amt(it.qty) + ' ×'}</span> ${esc(it.name)}</span>
-      <span class="cnt">${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
+      <span class="cnt" title="The time counts from now until this one is made, with everything before it in the queue">${fin ? '' : etaOf(i)}${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
     ${it.steps.map(stepHTML).join('')}
     ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
     ${fin ? '' : betterHTML(it) + mixedHTML(it)}
@@ -633,7 +644,7 @@ function drawHome(){
   put($('p-home'), `<div class="cards"><div class="colm">
     ${card('Industry', S.jobs.length ? `${S.jobs.filter(j => !isReady(j) && j.state !== 'idle').length} running · ${rd} ready` : '', (J.slice(0, 9).map(j => `<div class="ln" style="border:0;padding-bottom:0"><span title="${esc(j.name)}">${esc(j.name)} <span class="alts">${esc(j.makes || (j.state === 'idle' ? '' : j.recipe || ''))}</span></span>${j.state === 'idle' ? `<span class="alts">${stateOf(j)}</span>` : timeOf(j)}</div><div class="in" style="padding-top:0;padding-bottom:3px">${fillBar(Math.round(jobPct(j)), 100)}</div>`).join('') || `<div class="in note">${esc(S.error || 'reading facilities…')}</div>`)
       + `<div class="btns">${rd ? `<button class="btn go" data-h="collect">Collect ${fmt(rd)}</button>` : ''}<button class="btn" data-go="ind">Open industry</button></div>`)}
-    ${card('Build queue', queue.length ? many(queue.length, 'item') : 'empty', queue.slice(0, 6).map((q, i) => `<div class="ln"><span class="${i === bi ? 'acc' : ''}">${esc(q.name)}</span><span class="r">${q.open ? '∞' : '×' + fmt(q.qty)}</span></div>`).join('')
+    ${card('Build queue', queue.length ? many(queue.length, 'item') : 'empty', (etaHTML() ? `<div class="in">${etaHTML()}</div>` : '') + queue.slice(0, 6).map((q, i) => `<div class="ln"><span class="${i === bi ? 'acc' : ''}">${esc(q.name)}</span><span class="r">${q.open ? '∞' : '×' + fmt(q.qty)}</span></div>`).join('')
       + `<div class="btns">${S.running ? '' : queue.length ? '<button class="btn go" data-h="build">Build queue</button>' : ''}<button class="btn" data-go="build">${queue.length ? 'Edit queue' : 'Add something'}</button></div>`)}</div>
   <div class="colm">${card('Cargo', S.cargo ? m3(S.cargo.free) + ' free' : '', (S.cargo ? `<div class="in">${m3(S.cargo.capacity - S.cargo.free)} of ${m3(S.cargo.capacity)}${fillBar(S.cargo.capacity - S.cargo.free, S.cargo.capacity)}</div>` : '')
       + top.slice(0, 8).map(([n, x]) => `<div class="ln"><span>${esc(n)}</span><span class="alts">${qty(x.q, x.u)}</span><span class="r">${m3(x.m)}</span></div>`).join('') + `<div class="btns"><button class="btn" data-go="cargo">Open cargo</button></div>`)}
@@ -732,7 +743,7 @@ function drawInd(){
   if (!$('facs')) { $('p-ind').innerHTML = '<div class="row" id="indt" style="margin-bottom:12px"></div><div class="indw" id="indw"><div class="facs" id="facs"></div><div class="card edj" id="edj" hidden></div></div>'; }
   const rd = S.jobs.filter(j => isReady(j) && !held(j)).length;
   put($('indt'), `${rd ? `<button class="btn go" data-i="all">Collect ${fmt(rd)} ready</button>` : ''}<button class="btn sm" data-i="look" title="On a big ship this stops the game for a second or two, so it isn't done all the time">Read facilities again</button>
-    <span class="alts">${S.running === 'build' ? 'The queue is building: only facilities set to Leave alone are yours to use here.' : ''}</span>`);
+    <span class="alts">${S.running === 'build' ? 'The queue is building: only facilities set to Leave alone are yours to use here.' : ''}</span>${S.eta && S.eta.live ? `<span>${etaHTML()}</span>` : ''}`);
   put($('facs'), S.jobs.map(j => { const id = esc(j.module_id), h = held(j), act = j.state !== 'idle' && !isReady(j), dis = h ? 'disabled title="The queue is using it"' : '';
     return `<div class="card ${ed && ed.mod == j.module_id ? 'pick2' : ''}" data-m="${id}"><h3><span>${esc(j.name)}</span><span class="v state-${isReady(j) ? 'ready' : esc(j.state)}">${stateOf(j)}</span></h3>
     <div class="in">${j.state === 'idle' ? `<span class="alts">${j.online === false ? 'Offline: power it up in the game to use it.' : 'Nothing in it.'}</span>` : `<div class="ln" style="padding:0;border:0"><span title="${esc(j.makes)}">${esc(j.makes || j.recipe)}</span>${timeOf(j)}</div>${fillBar(Math.round(jobPct(j)), 100)}<span class="alts">${j.runs ? `${j.runs_done ? fmt(j.runs_done) + ' of ' : ''}${many(j.runs, 'run')}` : ''}${j.paused_by ? ' · paused' + (/offline/.test(j.paused_by) ? ': it went offline' : '') : ''}</span>`}</div>

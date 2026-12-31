@@ -7,6 +7,7 @@ Light on the game: while idle it reads cargo + industry once every 30 s; while b
 import json, math, subprocess, threading, time, os, sys, glob, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import engine as eng
+import eta
 import updater
 from hub import Hub
 from stats import StatBook
@@ -437,6 +438,34 @@ def count_stores():
     E.base = base if aboard["id"] else {}
 
 
+def hold_boxes():
+    """{container: {item: amount}} of the hold just read, the empty ones too. None when the game didn't list them."""
+    if not E.hold: return None
+    items, cs, _ = E.hold; out, sums = {str(c["container_id"]): {} for c in cs if c.get("container_id")}, {}
+    for i in items:
+        b = out.setdefault(str(i.get("container_id") or ""), {}); n = i["type_name"]
+        b[n] = b.get(n, 0) + i["quantity"]; sums[n] = sums.get(n, 0) + i["quantity"]
+    return out if sums == E.last_have else None
+
+
+def moved_here(boxes):
+    """Docking or detaching an assembly gives both halves a new id and name, but a Cargo Hold keeps its own. What is aboard now is
+    not in the other ships any more; one with nothing left was this ship under its old name. Returns whether those were counted."""
+    was = []
+    for i, s in list(stores.items()):
+        old = s.get("boxes")
+        if i == aboard["id"] or not old: continue
+        rest = {b: g for b, g in old.items() if b and b not in boxes}
+        if len(rest) == sum(1 for b in old if b): continue      # none of them is here
+        if not rest:
+            stores.pop(i); was.append(s.get("on", True)); log(f"{s.get('name')} is part of {aboard['name']} now: no longer listed as another ship"); continue
+        sums = {}
+        for g in rest.values():
+            for n, q in g.items(): sums[n] = sums.get(n, 0) + q
+        s.update(boxes=rest, items=sums)
+    return was
+
+
 def keep_hold():
     """Remember the hold just read. Only when you were aboard the same ship before and after the read."""
     try:
@@ -444,10 +473,15 @@ def keep_hold():
         old = stores.get(aboard["id"]) or {}; items = {n: q for n, q in E.last_have.items() if q > 0}
         if not items and time.time() - aboard["since"] < 20: return      # just boarded: the game may not have the hold up yet
         new = {"name": aboard["name"], "system": system_name(aboard["sys"]) or old.get("system"), "t": time.time(), "items": items, "on": old.get("on", True)}
+        boxes = hold_boxes()
+        if boxes is not None:
+            new["boxes"], was = boxes, moved_here(boxes)
+            count_stores()                                # part of another ship may have come along
+            if was and not old: new["on"] = any(was)
         stale = time.time() - old.get("t", 0) > 300
         stores[aboard["id"]] = new
         if not old: log(f"remembering what {aboard['name']} holds: {len(items)} kinds of items")
-        if stale or any(old.get(k) != new[k] for k in ("items", "name", "system")): save_stores()
+        if stale or any(old.get(k) != new[k] for k in ("items", "name", "system", "boxes")): save_stores()
     except Exception as e:
         log(f"couldn't remember this hold: {e}")
 
@@ -824,6 +858,37 @@ def plan_view():
     return {"t": P["t"], "items": items}
 
 
+def eta_view():
+    """How long the queue still takes on this ship: {ends or secs, items: the same per queue entry, facs, short, slow} or {why}."""
+    P, building = work["plan"], work["running"] == "build"
+    if not P or not work["loaded"] or work["running"] == "plan" or not settings["queue"]: return None
+    if not building:      # the plan is of an older queue
+        amount = lambda q: (q["name"], bool(q.get("open")), 0 if q.get("open") else int(q.get("qty") or 1))
+        planned = [(it.get("name"), bool(it.get("open")), 0 if it.get("open") else None if it.get("cant") else round(it["qty"] / (1 if it.get("unit") else it["per"]))) for it in P["items"]]
+        now_q = [amount(q) for q in settings["queue"]]
+        if len(planned) != len(now_q) or any(a[:2] != b[:2] or a[2] not in (None, b[2]) for a, b in zip(planned, now_q)): return {"why": "The queue changed: press Plan for the time it takes"}
+    now = time.time()
+    if eta_last["plan"] is P and eta_last["building"] == building and now - eta_last["t"] < 10: return eta_last["r"]
+    try:
+        items = plan_view()["items"]
+        at, rows, facs, busy = eta.from_engine(E, items, view["jobs"], ENDS, now)
+        if not rows: r = None
+        else:
+            took = eta.simulate(rows, facs, busy, eng.BATCH, eng.MIN_JOB_S, eng.LEND_S)
+            limit, slow = float(settings["minutes"]) * 60, None
+            for k, s in enumerate(took):
+                if slow is None and s - (took[k - 1] if k else 0) > limit: slow = items[at[k]]["name"]
+            r = {"t": now, "secs": round(took[-1]), "items": {str(n): round(s) for n, s in zip(at, took)}, "live": building, "slow": slow,
+                 "short": any(items[n]["missing"] for n in at), "facs": [[f, len(ms)] for f, ms in facs.items()]}
+    except ValueError as e: r = {"why": f"No time to give: {e}"}
+    except (KeyError, TypeError, RuntimeError): r = None      # the ship or the plan changed under it: next time
+    eta_last.update(plan=P, building=building, t=now, r=r)
+    return r
+
+
+eta_last = {"plan": None, "building": False, "t": 0.0, "r": None}
+
+
 def jobs_view():
     out = []
     for m in view["jobs"]:
@@ -856,7 +921,7 @@ class H(BaseHTTPRequestHandler):
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "ship": aboard["name"], "character": client["name"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "ended": work.get("ended", 0), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
-                "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
+                "plan": plan_view(), "eta": eta_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
         if path == "/fuel":
