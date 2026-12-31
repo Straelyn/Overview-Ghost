@@ -16,6 +16,7 @@ REACH_M = 12500            # what the guard assumes a beam can hit
 TOO_CLOSE_M = 200          # beams missed from 59 m: back off, but try them meanwhile (the user's rule)
 CLOSE_TRIES = 6            # misses from that close don't count against the rock, up to so many
 CLEAR_N, CLEAR_S = 2, 2.0  # the NPC is gone when so many looks in a row, this far apart, don't show it
+CLOSE_NPC_M = 15000        # an NPC this near counts as coming for us, wherever it flies
 RAT_M = 50000              # hide from NPC ships closer than this
 HIDE_M = 5000              # fly at most this far to get behind something
 HIDE_S = 600               # and wait there this long for them to go
@@ -102,6 +103,7 @@ class Miner:
         self.came = 0.0                                   # when a pile we asked for last came aboard
         self.healed, self.group, self.kin = 0, [], set()  # group: where the asteroid being mined has its pieces; kin: their balls
         self.shade, self.travelled, self.been, self.dry_sites = False, False, set(), 0
+        self.first = {}
         self.there, self.hides = None, 0                  # players who were around before Mine started; times hidden
         self.hull0, self.sent, self.rocks, self.used = None, {}, 0, 0.0
         self.items, self.families, self.like = {}, None, plan.get("like")
@@ -145,7 +147,10 @@ class Miner:
         rats, players = [], {str(s.get("pilot_id") or s["pilot_name"]) for s in ships["ships"] if s.get("pilot_name") and not s.get("npc")}
         if self.there is None:
             self.there = players
+        here = {str(s.get("ball_id")): s.get("distance") for s in ships["ships"] if s.get("distance") is not None}
+        self.first = {b: max(self.first.get(b, 0), d) for b, d in here.items()}      # the farthest each was seen: nearer now is coming
         for s in ships["ships"]:
+            coming = s.get("targeting_me") or s.get("distance") is not None and (s["distance"] < CLOSE_NPC_M or s["distance"] < self.first[str(s.get("ball_id"))] - 200)
             who, km = s.get("pilot_name") or s.get("type_name") or "something", (s.get("distance") or 0) / 1000
             if s.get("attacking_me"):
                 raise Stop(f"{who} is attacking you, {km:,.0f} km")
@@ -156,8 +161,8 @@ class Miner:
                     raise Stop(f"{who} is locking you, {km:,.0f} km")
                 if str(s.get("pilot_id") or s["pilot_name"]) not in self.there:
                     raise Stop(f"another player is on grid: {who}, {km:,.0f} km")
-            elif s.get("targeting_me") or s.get("npc") and s.get("distance") is not None and s["distance"] < RAT_M:
-                rats.append(dict(s, who=who, km=km))
+            elif s.get("targeting_me") or s.get("distance") is not None and s["distance"] < RAT_M and (s.get("npc") or s.get("resolved") is False and coming):
+                rats.append(dict(s, who=who if s.get("type_name") else "something unknown", km=km, coming=coming))      # not resolved yet, but on its way here
         self.there &= players                             # one who left and comes back is new
         return ships["ships"], rats
 
@@ -170,7 +175,7 @@ class Miner:
         suns, me = self.x.suns(), self.x.call("get_ship_state").get("position")
         if suns and me and (self.x.sun_k(me) or 0) > self.hot:   # near a star it has to be shade as well
             views += [ss.Shadows(pieces, u) for u in ss.toward(me, suns)[1]]
-        spots = [p for n in range(len(dirs)) for p in [views[n].best(r, most=HIDE_M, also=[v for k, v in enumerate(views) if k != n])] if p]
+        spots = [p for off in (ss.CLEAR_M, ss.CLOSE_M) for n in range(len(dirs)) for p in [views[n].best(r, most=HIDE_M, also=[v for k, v in enumerate(views) if k != n], off=off)] if p]
         return min(spots, key=lambda p: math.hypot(*p)) if spots else None
 
     def hide(self, rats):
@@ -202,6 +207,8 @@ class Miner:
                         if p and math.hypot(*p) > 1:
                             flying = not self.x.call("fly_to", ball_id=0, x=here[0] + p[0], y=here[1] + p[1], z=here[2] + p[2], distance=20, go_around=True).get("code")
                             state = f"{math.hypot(*p):,.0f} m to cover" if flying else "in the open: can't fly to cover"
+                if state.startswith("in the open") and any(s.get("coming") for s in rats):      # no waiting for the first shot (2026-12-31: 37 s in the open, then too hot to cast)
+                    raise Stop(f"{who} (NPC) is coming, {km:,.0f} km, and there is nothing to hide behind" + ("" if self.cutting or self.travelled else ". Not starting here"))
                 self.x.say(f"mining: lasers off, {who} (NPC) at {km:,.0f} km: {state}")
             else:
                 clear += 1
@@ -1164,7 +1171,7 @@ class Miner:
             except Moved:                                 # hid from an NPC, and it's gone: go on with what is left
                 continue
             except Stop as e:
-                return self.leave(str(e), rock) if self.shade else str(e), e.good
+                return self.leave(str(e), rock), e.good
 
     def sweep(self, rock, done):
         """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added, then fly round to the
@@ -1333,11 +1340,14 @@ class Miner:
             self.halted()
             if n % 2 == 0:
                 self.danger()
+            else:
+                self.attacked()                           # a light look at every spot: seconds count
             self.x.say(f"mapping {name} · side {side}, spot {n + 1} of {len(spots)} · {share:.0%} analyzed")
             q = self.eye_on(m, ball, p)
             if q.get("code"):
                 raise Stop("" if q["code"] == "stopped" else "the analyzer won't start: " + str(q.get("message") or q["code"]))
-            self.x.sleep(MAP_HOLD_S)
+            self.cutting = True                           # from here on it is ours to get the ship out
+            self.x.sleep(MAP_HOLD_S / 2); self.attacked(); self.x.sleep(MAP_HOLD_S / 2)
             got = {}
             for _ in range(4):
                 now_has, a = self.analysis(ball)
@@ -1456,7 +1466,7 @@ class Miner:
 
     def leave(self, why, rock=None):
         """Never end a job parked in the sun, unless you took over."""
-        trouble = "attacking" in why or "locking" in why or "taking damage" in why or "another player" in why or "hostile" in why and (self.travelled or self.cutting)
+        trouble = "attacking" in why or "locking" in why or "taking damage" in why or "another player" in why or ("hostile" in why or "nothing to hide behind" in why) and (self.travelled or self.cutting)
         if self.x.stopped() or "you took" in why or "take over" in why or "moved away" in why or not (self.travelled or trouble):
             return why
         if not trouble and (self.temp()[1] > self.hot or self.shade):

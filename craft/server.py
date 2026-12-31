@@ -602,7 +602,7 @@ def run(kind, fn):
         except eng.ShipChanged:
             work["last"] = {"text": f"{kind} stopped: you changed ship. Go back to the one it was started in to carry on", "cls": "bad"}
         except eng.Stopped:
-            log("stopped"); gp.call("stop") if kind == "scoop" else None
+            log("stopped"); gp.call("stop") if kind == "scoop" and not E.took else None
             work["last"] = {"text": f"{kind} stopped", "cls": ""}
         except Exception as e:
             log(f"{kind} failed: {e}")

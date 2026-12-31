@@ -453,6 +453,17 @@ TOOK = "you took the controls"
 HELM = {"fly_to", "approach", "activate_module", "set_throttle", "set_flight_input", "dock", "berth", "cast_plot", "cast_commit", "stop"}      # orders that move the ship
 HANDS_S = 0.5             # how often a flight looks whether you are flying
 KEY_MIN = 0.2             # a flight key held at least this far, in two looks running, is you
+KEY_SURE = 0.6            # and this far, in one
+STEP_MIN = 0.05           # the throttle going up by this much without an order of ours is you, or your Leap
+
+
+def keys_held(fi, sent=None):
+    """How far the pilot holds a flight key (0 to 1). sent: the (yaw, pitch) Orbit holds itself."""
+    v = lambda k: fi.get(k) or 0.0
+    keys = max(abs(v("roll")), abs(v("horizontal_strafe")), abs(v("vertical_strafe")))
+    if sent:                                              # yours replace them
+        return max(keys, abs(v("yaw") - sent[0]) - 0.4, abs(v("pitch") - sent[1]) - 0.4)
+    return max(keys, abs(v("yaw")), abs(v("pitch"))) if fi.get("assisted_flight") is False else keys
 
 
 class Hands:
@@ -460,10 +471,12 @@ class Hands:
     would brake the ship in your hands."""
     def __init__(self, ask, let_go):
         self.ask, self.let_go = ask, let_go
-        self.taken = self.flying = self.turning = self.sent = self.mine = False
+        self.taken = self.flying = self.turning = self.sent = False
         self.off = None           # while a cast turns the ship: the closest it came to the plot
         self.armed = None         # when our last fly_to was accepted: how it ends then says something about you
         self.quiet = time.time() + 1; self.seen = 0.0; self.n = 0; self.lock = threading.Lock()
+        self.leaping = self.casting = self.fleeing = False      # our Leap is on; our cast moves the ship; Mine is getting out
+        self.steps = None         # throttle and brake at the last look
 
     def take(self):
         if not self.taken:
@@ -479,22 +492,23 @@ class Hands:
         self.seen = max(self.seen, t)
         g = fi.get("guided") or {}
         was, self.flying = self.flying, bool(g.get("flight"))
+        steps, self.steps = self.steps, None
         if self.flying:
             self.n = 0; return
-        if self.armed and t > self.armed + 0.3 and str(g.get("last_end") or "").startswith("pilot took"):
+        end = str(g.get("last_end") or "").lower()
+        if self.armed and t > self.armed + 0.3 and (end.startswith("pilot took") or "leap" in end):       # you pressed a key, or your own Leap
             return self.take()
         if was:
             self.quiet = max(self.quiet, t + 1.5)         # the keys the flight itself held spring back
         if docking or self.turning or t < self.quiet:     # the game turns the ship: its keys are not yours
             self.n = 0; return
-        v = lambda k: fi.get(k) or 0.0
-        keys = max(abs(v("roll")), abs(v("horizontal_strafe")), abs(v("vertical_strafe")))
-        if self.sent:                                     # Orbit holds pitch and yaw itself: yours replace them
-            keys = max(keys, abs(v("yaw") - self.sent[0]) - 0.4, abs(v("pitch") - self.sent[1]) - 0.4)
-        elif fi.get("assisted_flight") is False:
-            keys = max(keys, abs(v("yaw")), abs(v("pitch")))
+        if not (self.leaping or self.casting):            # those move the throttle by themselves
+            self.steps = (fi.get("throttle") or 0.0, fi.get("brake") or 0.0)
+            if steps and any(b > a + STEP_MIN for a, b in zip(steps, self.steps)):
+                return self.take()
+        keys = keys_held(fi, self.sent)
         self.n = self.n + 1 if keys > KEY_MIN else 0
-        if self.n >= 2:
+        if self.n >= 2 or keys > KEY_SURE:
             self.take()
 
     def ordered(self, cmd, args, r):
@@ -502,6 +516,8 @@ class Hands:
         r = r if isinstance(r, dict) else {}
         if "flightkeysheld" in (str(r.get("code")) + str(r.get("message"))).lower():
             return self.take()                            # refused because you hold a flight key
+        if r.get("code") == "leap_engaged" and not self.leaping:
+            return self.take()                            # or because you are Leaping
         with self.lock:
             if cmd == "get_cast_status":
                 p = r.get("plot") or {}; on = r.get("aligning", p.get("aligning")); off = p.get("off_rad")
@@ -515,7 +531,9 @@ class Hands:
                 now = time.time()
                 self.quiet, self.n = max(self.quiet, now + 1.5) if cmd != "set_flight_input" else self.quiet, 0 if cmd != "set_flight_input" else self.n
                 self.armed = now if cmd == "fly_to" and not r.get("code") else None
-                self.turning, self.off = cmd == "cast_plot" and not r.get("code"), None
+                self.turning, self.off = cmd == "cast_plot" and args.get("align", True) and not r.get("code"), None
+                self.leaping = cmd == "activate_module" and not r.get("code") or self.leaping and cmd not in ("deactivate_module", "stop")
+                self.casting, self.steps = cmd in ("cast_commit", "deploy_cast", "jump") and not r.get("code"), None
                 self.sent = (args.get("yaw") or 0.0, args.get("pitch") or 0.0) if cmd == "set_flight_input" else False
 
 
@@ -536,6 +554,8 @@ class Router:
                 h.look(job["docking"])                    # just before an order: never on top of you
             if h.taken:
                 return {"code": "stopped", "message": TOOK}
+        if h and h.taken and cmd == "deactivate_module" and not h.leaping:
+            return {"code": "stopped", "message": TOOK}   # the Leap that is on is yours, not ours
         if cmd in MOVES and getattr(_tls, "flight", False) and job["stop"]:
             return {"code": "stopped", "message": "stopped"}      # Stop came first: this flight gives no more orders
         r = to.call(cmd, **args)
@@ -579,7 +599,11 @@ def on_own_client(fn):
         over, h = threading.Event(), None
         if _tls.flight:
             d = job.d(pid); d["why"] = ""
-            h = _tls.hands = Hands((own or main_gp).call, lambda: d.update(why=TOOK, stop=True)); h.mine = fn.__name__ == "mine"
+            def let_go():
+                d.update(why=TOOK, stop=True)
+                if h.fleeing:                             # Mine was casting out by itself: that ends too
+                    gtfo.d(pid)["stop"] = True
+            h = _tls.hands = Hands((own or main_gp).call, let_go)
             threading.Thread(target=watch_hands, args=(h, over, own, pid, name), daemon=True).start()
         try:
             return fn(*a)
@@ -1571,20 +1595,19 @@ def clear_way(turn, far, target=None):
 
 def leap_dropped(leap, sh, st):
     """The Leap isn't on. Press it (again) while it never got going, or when the energy ran out. Else you let go of it, so it stays
-    off and the flight ends; only Mine, which flies while you are away, tries once more. True: the flight is over."""
+    off and the flight ends. True: the flight is over."""
     if (sh.get("max_speed") or 0) >= 500:
         st["on"] = True; return False
     if st.get("on"):
         v = gp.call("get_vitals"); cap = v.get("capacitor_capacity") or 0
         dry = cap and (v.get("capacitor") or 0) < 0.05 * cap
         h = getattr(_tls, "hands", None)
-        if not dry and (not (h and h.mine) or st.get("again")):
+        if not dry:
             if h:
                 h.take()
             else:
                 job.update(stop=True, why=TOOK)
             return True
-        st["again"] = not dry or st.get("again")
     gp.call("activate_module", module_id=leap)
     return False
 
@@ -3010,6 +3033,9 @@ except Exception:
     pass
 
 
+CAST_HOT_K = 780          # hotter than this and no cast starts (the game draws the line at 800 K, the cast's own heat included)
+
+
 def gtfo_log(msg):
     gtfo["status"] = "GTFO: " + msg
     try:
@@ -3180,8 +3206,16 @@ def gtfo_run(why):
         if km is None:                        # the sun is that way: turning takes longer, but landing in it with nothing to hide behind kills
             gtfo_log("the sun is straight ahead: turning to a cold spot instead")
             job["stop"] = gtfo["stop"]
-            bad = MineTools().escape()
+            h = _tls.hands = Hands(gp.call, lambda: None if h.casting else job.update(stop=True, why=TOOK))      # only its turning would fight you: once it charges, steer as you like
+            over = threading.Event()
+            threading.Thread(target=watch_hands, args=(h, over, getattr(_tls, "gp", None), _tls.pid, _tls.who), daemon=True).start()
+            try:
+                bad = MineTools().escape()
+            finally:
+                over.set(); _tls.hands = None
             step("turned and cast")
+            if bad and h.taken and not h.casting and not gtfo["stop"]:
+                return gtfo_log(TOOK + ", so it stopped turning the ship. Point away from the sun and press GTFO again")
             if not bad:
                 return gtfo_log("out, somewhere cold")
             if gtfo["stop"]:
@@ -3198,7 +3232,8 @@ def gtfo_run(why):
                 gtfo_log(f"{r}: trying again")
                 if gtfo_wait(1):
                     return gtfo_log("cancelled")
-        gtfo_log(f"CAN'T CAST: {r}")
+        t = gp.call("get_temperature").get("internal") or 0
+        gtfo_log(f"CAN'T CAST: {r}" + (f". The ship is at {t:,.0f} K: Leap away, and press again below {CAST_HOT_K} K" if t >= CAST_HOT_K else ""))
     except Exception as e:
         gtfo_log(f"failed: {e}")
     finally:
@@ -4568,6 +4603,9 @@ def scoop_one(ball):
 SITE_IDS = 900000000       # cast targets from here on are sites; below are planets, moons, Lagrange points, stars and gates
 
 
+FLEE_LEAPS, FLEE_LEAP_M = 4, 200000      # too hot to cast: so many Leaps at most, each this far
+
+
 class MineTools:
     """What mining.py needs from here. Made on the job's own thread, so everything goes to that character's client."""
     def __init__(self):
@@ -4708,7 +4746,46 @@ class MineTools:
             km *= 1.25
         return None
 
+    def too_hot(self):
+        return (gp.call("get_temperature").get("internal") or 0) >= CAST_HOT_K
+
     def flee(self):
+        """Get out. Too hot to cast: Leap away from them until it isn't. Returns "" once out, or why not. You touch the controls: it's over."""
+        h = getattr(_tls, "hands", None)
+        if h:
+            h.fleeing = True
+        try:
+            for _ in range(FLEE_LEAPS):
+                if not self.too_hot():
+                    why = self.cast_out()
+                    if not why or job["stop"] or not self.too_hot():
+                        return why
+                if not self.leap_away():
+                    break
+            return "you took over" if job["stop"] else "too hot to cast" if self.too_hot() else self.cast_out()
+        finally:
+            if h:
+                h.fleeing = False
+
+    def leap_away(self):
+        """One Leap away from whoever is after us, straight ahead when that is good enough: turning takes time. False when it can't."""
+        me, f = gp.call("get_ship_state").get("position"), gp.call("get_flight_input").get("forward")
+        if job["stop"] or not me or not f or not leap_module():
+            return False
+        ways = []
+        for s in [s for s in gp.call("list_ships").get("ships") or [] if s.get("attacking_me") or s.get("targeting_me") or s.get("npc")][:6]:
+            d = gp.call("get_direction", ball_id=s["ball_id"]).get("direction")
+            if d:
+                ways.append(d)
+        away = _norm([-sum(w[i] for w in ways) for i in range(3)]) if ways and math.hypot(*(sum(w[i] for w in ways) for i in range(3))) > .1 else f
+        if sum(f[i] * away[i] for i in range(3)) > 0.3:
+            away = f
+        jlog("mining: too hot to cast, Leaping away from them")
+        leap_point([me[i] + away[i] * FLEE_LEAP_M for i in range(3)])
+        now = gp.call("get_ship_state").get("position")
+        return not job["stop"] and bool(now) and math.dist(now, me) > 5000
+
+    def cast_out(self):
         """Under attack: cast straight ahead at once, no turning, as far as it takes to land somewhere cold. Returns "" once out."""
         far = None if gtfo["running"] else self.cold_ahead()
         if not far:
@@ -5025,6 +5102,9 @@ def stop_travel():
         jlog("stopped")
 
     def again():                          # an order may have been on its way when Stop came in
+        fi = urgent.call("get_flight_input")
+        if not fi.get("code") and not (fi.get("guided") or {}).get("flight") and keys_held(fi) > KEY_MIN:
+            return                        # you're flying already: no second brake
         leap = leap_module()
         if leap and not later():
             urgent.call("deactivate_module", module_id=leap)

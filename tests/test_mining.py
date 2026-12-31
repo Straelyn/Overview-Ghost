@@ -484,11 +484,27 @@ class Mine(unittest.TestCase):
         g = self.cold([("1", "Pitch", [6000.0, 0, 0], 5000)]); s = self.rat(g, 60, [4000.0, 25000.0, 0]); g.at[120] = lambda: s.update(attacking_me=True)
         why, _ = self.run_it(g, {"ball": "1", "name": "Pitch"}); self.assertIn("attacking", why); self.assertLess(g.fled - 120, 8)
 
-    def test_npc_lock_hides_too_and_open_space_only_stops_the_lasers(self):
-        g = Game([("1", "Pitch", [6000.0, 0, 0], 900)]); held = []      # no shapes: nothing to hide behind
-        self.rat(g, 60, [4000.0, 90000.0, 0], 120, targeting_me=True); g.at[100] = lambda: held.append(dict(g.held))
+    def test_in_the_open_it_leaves_before_the_first_shot(self):
+        """2026-12-31: drones came from 7 km, it sat 37 s in the open and was then too hot to cast."""
+        for ship in (dict(targeting_me=True), dict(npc=True), dict(npc=None, resolved=False, type_name=None)):
+            for plan in ({"map": True}, {}):
+                g = Blocks(); g.c_get_collision_shapes = lambda **k: {"code": "unavailable"}      # nothing to hide behind
+                s = self.rat(g, 60, [6000.0, 40000.0, 0], **ship)
+                def come(g=g, s=s): s["pos"] = [s["pos"][0], s["pos"][1] - 1500, 0]; s["distance"] = math.dist(s["pos"], g.pos)
+                for t in range(62, 90, 2): g.at[t] = come
+                why, good = self.run_it(g, dict(plan, ball="1", name="Ingot")); self.assertFalse(good)
+                self.assertIn("nothing to hide behind", why); self.assertLess(g.fled - 60, 14, (ship, plan))
+
+    def test_npc_that_stays_far_off_only_stops_the_lasers(self):
+        g = Game([("1", "Pitch", [6000.0, 0, 0], 900)]); held = []
+        self.rat(g, 60, [4000.0, 40000.0, 0], 120); g.at[100] = lambda: held.append(dict(g.held))
         why, good = self.run_it(g, {"ball": "1", "name": "Pitch"}); self.assertTrue(good, why); self.assertEqual(held, [{}]); self.assertIsNone(getattr(g, "fled", None))
         self.assertTrue(any("in the open" in x for x in self.said))
+
+    def test_npcs_there_before_it_began_never_cast_you_out(self):
+        for plan in ({"map": True}, {}):
+            g = Blocks(); g.c_get_collision_shapes = lambda **k: {"code": "unavailable"}; self.rat(g, 0, [6000.0, 9000.0, 0]); g.pass_time(1)
+            why, _ = self.run_it(g, dict(plan, ball="1", name="Ingot")); self.assertIn("Not starting", why); self.assertIsNone(getattr(g, "fled", None)); self.assertEqual(g.casts, 0)
 
     def test_npc_that_stays_ends_it_without_a_cast(self):
         g = self.cold([("1", "Pitch", [6000.0, 0, 0], 900)]); self.rat(g, 60, [4000.0, 25000.0, 0])

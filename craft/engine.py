@@ -1753,9 +1753,20 @@ class Engine:
         return fuel - start
 
     # ---------- scoop: pick up loose piles (ore knocked loose, salvage, cut debris pieces) ----------
+    took = False                              # the pilot flies: this one gives no more orders, not even a Stop
+
+    def yours(self, flew):
+        """Ends the scoop the moment the pilot steers. flew: we ordered a flight, so how it ended says something about you."""
+        fi = self.call("get_flight_input"); g = fi.get("guided") or {}
+        if fi.get("code") or g.get("flight"): return
+        keys = ["roll", "horizontal_strafe", "vertical_strafe", "brake"] + (["yaw", "pitch"] if fi.get("assisted_flight") is False else [])
+        end = str(g.get("last_end") or "").lower()
+        if flew and (end.startswith("pilot took") or "leap" in end) or not flew and any(abs(fi.get(k) or 0) > 0.2 for k in keys):
+            self.took = True; self.say("you took the controls: scoop let go"); raise Stopped()
+
     def scoop(self, rng):
         self.say(f"scooping everything loose within {rng / 1000:g} km")
-        n, skipped = 0, set()
+        n, skipped, self.took = 0, set(), False
         try:
             while True:
                 self.check()
@@ -1766,13 +1777,16 @@ class Engine:
                 if sum(x.get("free", 0) for x in c) < 1: self.say("hold full: stopping"); break
                 p = min(piles, key=lambda o: o["distance"]); b = p["ball_id"]
                 if p["distance"] > TAKE_M:
+                    self.yours(False)
                     self.call("fly_to", ball_id=b, distance=1500, go_around=True)
                     try:
-                        for _ in range(90):   # ~3 min at 78 m/s covers 10 km
-                            self.wait(2)
+                        for _ in range(180):  # ~3 min at 78 m/s covers 10 km
+                            self.wait(1)
+                            self.yours(True)
                             if self.call("get_direction", ball_id=b).get("distance", 1e18) < TAKE_M: break
                     finally:
-                        self.call("stop")
+                        if not self.took:
+                            self.yours(True); self.call("stop")
                 r = self.call("take", ball_id=b)
                 name = p.get("type_name") or p.get("name") or "pile"
                 if r.get("code"):
