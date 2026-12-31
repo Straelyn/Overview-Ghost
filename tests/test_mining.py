@@ -347,6 +347,52 @@ class Mine(unittest.TestCase):
             g.c_fly_to = fly_to
             why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}); self.assertFalse(good); self.assertEqual(why, "" if what == "stop" else "you took the controls")
 
+    def slow(self, speed=40, **k):
+        """Blocks, but the ship is as slow as a real one, and shots notes where the ship was at each aim of the analyzer."""
+        g = Blocks(); start, g.shots, g.v0 = g.c_start_mining, [], len(g.v)
+        def c_start(**a):
+            if a["module_id"] == 3: g.shots.append((g.round(), g.t))
+            return start(**a)
+        g.c_start_mining, tick, fly = c_start, g.pass_time, g.c_fly_to
+        def c_fly(ball_id, distance, **k): g.trip = not ball_id; return fly(ball_id, distance, **k)
+        g.c_fly_to, g.trip, g.round = c_fly, False, lambda: bool(g.fly and g.trip)      # round: on its way to another side
+        def pass_time(s):
+            for _ in range(max(1, int(s))):
+                was = list(g.pos); near = math.dist(was, g.rocks["1"]["pos"]) < 1500; tick(1)
+                step = math.dist(was, g.pos)
+                if near and step > speed: g.pos = [was[i] + (g.pos[i] - was[i]) / step * speed for i in range(3)]
+        g.pass_time = pass_time
+        return g
+
+    def test_map_scans_while_it_flies_round(self):
+        """The user's rule, 2026-12-31: 90 s round a Core Ingot with the analyzer off."""
+        res = {}
+        for how in ("on", "off"):
+            g = self.slow(); mem = SimpleNamespace(ball_of=lambda i: None, of_system=lambda s: [], map_of=lambda b: [], scanned=lambda b, a: None, set_map=lambda b, m, g=g: setattr(g, "map", m))
+            with mock.patch.object(mining.Miner, "glide", (lambda *a: None) if how == "off" else mining.Miner.glide):
+                why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}, memory=mem)
+            self.assertEqual(any("flying" in s and "scanning" in s for s in self.said), how == "on"); self.assertTrue(good, why); res[how] = (sum(f for f, _ in g.shots), len(g.known) / g.v0, g.t); self.assertTrue(all(q["got"] for q in g.map))
+        print("fly", res); self.assertGreater(res["on"][0], 5); self.assertEqual(res["off"][0], 0)
+        self.assertGreaterEqual(res["on"][1], res["off"][1] - .03); self.assertLess(res["on"][2], res["off"][2])
+
+    def test_scanning_never_ends_the_flight(self):
+        """The beam refused in flight, or an empty capacitor: it flies round all the same, and lets the beam go."""
+        for what in ("refused", "empty"):
+            g = self.slow(); start, vit = g.c_start_mining, g.c_get_vitals
+            if what == "refused": g.c_start_mining = lambda **a: {"code": "refused"} if g.round() else start(**a)
+            else: g.c_get_vitals = lambda: dict(vit(), capacitor=20 if g.round() else 90)
+            why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True}); self.assertTrue(good, why); self.assertGreater(len(g.known) / g.v0, .85, why)
+            if what == "empty": self.assertFalse(any(f for f, _ in g.shots))
+
+    def test_hands_while_scanning_in_flight(self):
+        g = self.slow(); start = g.c_start_mining
+        def c_start(**a):
+            if g.round() and not g.at: g.at[g.t + 3] = lambda: (setattr(g, "fly", None), setattr(g, "last_end", "pilot took the controls"), g.log.append(("HANDS", {})))
+            return start(**a)
+        g.c_start_mining = c_start; why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True})
+        self.assertEqual((why, good), ("you took the controls", False)); after = [c for c, _ in g.log[[c for c, _ in g.log].index("HANDS"):]]
+        self.assertFalse([c for c in after if c in ("fly_to", "stop", "start_mining")])
+
     def test_map_goes_on_after_hiding(self):
         g = Blocks(); self.rat(g, 60, [4000.0, 25000.0, 0], 200)
         why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True})

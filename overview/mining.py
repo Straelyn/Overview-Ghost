@@ -1198,24 +1198,31 @@ class Miner:
                 raise Stop("couldn't get to it")
             self.gather(ball); self.scan_start()          # a Shocked rock is several pieces, and the beam scans whichever it meets
             had, a = self.analysis(ball); share = a.get("share") or 0.0
-            old, been, poor = self.x.memory.map_of(ball) or [], [], 0
+            old, been, poor, before = self.x.memory.map_of(ball) or [], [], 0, share
             if had and not done:                          # mapped in part before: only what is missing
                 done += [q["at"] for q in old]
             while True:
-                d, u, r = self.settled(ball); before = share
+                d, u, r = self.settled(ball)
                 been.append([-c for c in u])
+                if share >= 0.995:                        # the flight round got the rest
+                    break
                 front = self.look(ball, d, time.time())
                 spots = self.unseen(rs.patches(front or rs.disc(u, r, rs.PATCH_M), u, MAP_MOST), done)
                 had, share = self.sweep_side(m, ball, name, spots, len(been), had, share, out, done)
                 if spots:
-                    poor = poor + 1 if share - before < MAP_GAIN else 0
+                    poor = poor + 1 if share - before < MAP_GAIN else 0      # what the flight there added counts too
+                before = share
                 over = share >= 0.995 or self.shade or poor > 1
                 way = None if over else self.next_side(been, r, done)
                 if not way:
                     break
                 for k in list(self.x.held):
                     self.let_go(k)
-                self.go_round(ball, name, way, r, "mapping")
+                g = {"m": m, "had": had, "share": share, "out": out, "done": done}
+                try:
+                    self.go_round(ball, name, way, r, "mapping", g)
+                finally:
+                    had, share = g["had"], g["share"]
             raise Stop(f"{name}: {len(out)} spots from {len(been)} side{'s' * (len(been) > 1)}, {share:.0%} analyzed" + (
                 ". The other side is in the sun, too hot to go there" if self.shade and share < 0.9 else ""), good=True)
         finally:
@@ -1263,8 +1270,66 @@ class Miner:
         n, way = max(rows, key=lambda x: x[0], default=(0, None))
         return way if n >= MAP_NEW else None
 
-    def go_round(self, ball, name, way, r, what):
-        """Fly round the rock to that side, in legs that stay clear of it."""
+    def glide(self, g, ball, way, r, u, far):
+        """The analyzer while the ship flies round (the user's rule: no flight without scanning). Its aim is a point on the rock, and the
+        game keeps it there as we move; a new one, ahead of us, as soon as this one adds little. Nothing here ever stops the flight.
+        g: {m, had, share, out, done}, brought up to date; u: from the ship to the rock's middle, far: how far off that is."""
+        now = time.time()
+        if g["share"] >= 0.995 or g.setdefault("fails", 0) > 2:
+            if g["m"] in self.x.held:
+                self.let_go(g["m"])
+            return
+        if g.get("at"):
+            if now - g["since"] < MAP_HOLD_S:
+                return
+            if self.glide_read(g, ball):
+                g["since"] = now - MAP_HOLD_S + MAP_MORE_S      # still finding rock there
+                return
+            self.glide_note(g)
+        ahead, pts = unit([way[i] - u[i] for i in range(3)]), self.shape_points()
+        spots = self.unseen(rs.patches(rs.front(pts, u, far) if pts else rs.disc(u, r, rs.PATCH_M), u, MAP_MOST), g["done"] + g.setdefault("tried", []))
+        if not spots:
+            return
+        p = max(spots, key=lambda q: sum(a * b for a, b in zip(unit(q), ahead)))
+        if self.eye_on(g["m"], ball, p).get("code"):
+            self.x.held.pop(g["m"], None); g["fails"] += 1
+            return
+        self.cutting = True
+        g.update(at=p, since=time.time(), got={})
+
+    def glide_read(self, g, ball):
+        """What the analyzer added since the last look. True while it is still finding a good deal at this spot."""
+        now_has, a = self.analysis(ball)
+        if a.get("code"):
+            g["fails"] += 1
+            return False
+        more = {o: k - g["had"].get(o, 0) for o, k in now_has.items() if k > g["had"].get(o, 0)}
+        g["had"], g["share"] = now_has, a["share"]
+        for o, k in more.items():
+            g["got"][o] = g["got"].get(o, 0) + k
+        return sum(more.values()) >= 0.2 * max(5, sum(g["got"].values()))
+
+    def glide_note(self, g):
+        """Done with this spot. One that gave nothing gets another look once we are there: it may have been out of the beam's reach."""
+        p, g["at"] = g.get("at"), None
+        if p and g["got"]:
+            g["out"].append({"at": [round(c, 1) for c in p], "got": g["got"]}); g["done"].append(p)
+        elif p:
+            g["tried"].append(p)
+
+    def go_round(self, ball, name, way, r, what, g=None):
+        """Fly round the rock to that side, in legs that stay clear of it. g: the analyzer goes on scanning on the way (see glide)."""
+        try:
+            self.fly_round(ball, name, way, r, what, g)
+            if g and g.get("at") and g["share"] < 0.995:
+                self.glide_read(g, ball)
+        finally:
+            if g:
+                if g.get("at"):
+                    self.glide_note(g)
+                self.let_go(g["m"])
+
+    def fly_round(self, ball, name, way, r, what, g):
         me, d = self.x.call("get_ship_state").get("position"), self.at(ball)
         if not me or not d:
             raise Stop("it isn't there any more")
@@ -1277,13 +1342,19 @@ class Miner:
             if q.get("code"):
                 raise Stop(f"can't fly round {name}: {q.get('message') or q['code']}")
             while True:
-                self.x.sleep(2); self.halted(); self.danger()
-                g, me = self.x.call("get_flight_input"), self.x.call("get_ship_state").get("position") or me
-                self.x.say(f"{what} {name}: flying round to another side, {math.dist(me, t):,.0f} m")
-                if not g.get("code") and not (g.get("guided") or {}).get("flight"):
-                    if str((g.get("guided") or {}).get("last_end") or "").startswith("pilot took"):
+                self.x.sleep(2); self.halted(); vit, _ = self.danger()
+                fi, me = self.x.call("get_flight_input"), self.x.call("get_ship_state").get("position") or me
+                self.x.say(f"{what} {name}: flying round to another side, {math.dist(me, t):,.0f} m" + (f" · scanning, {g['share']:.0%} analyzed" if g and g["m"] in self.x.held else ""))
+                if not fi.get("code") and not (fi.get("guided") or {}).get("flight"):
+                    if str((fi.get("guided") or {}).get("last_end") or "").startswith("pilot took"):
                         raise Stop("you took the controls")
                     break
+                if g and (vit.get("capacitor") or 0) > CAP_LOW * (vit.get("capacitor_capacity") or 1):
+                    self.glide(g, ball, way, r, unit([mid[i] - me[i] for i in range(3)]), math.dist(mid, me))
+                elif g and g["m"] in self.x.held:         # the engines need it more
+                    if g.get("at"):
+                        self.glide_note(g)
+                    self.let_go(g["m"])
             if math.dist(me, t) > 300:                    # something is in the way: scan what can be seen from here
                 break
         self.x.call("stop")
@@ -1320,7 +1391,18 @@ class Miner:
         if not best[2] or any(x[2] is None and x[1] >= 0.8 * best[1] for x in fair):
             return False
         self.x.say(f"mining: the {ore} is on another side of {name}")
-        self.go_round(ball, name, best[2], r, "mining")
+        if not self.eye:
+            self.scan_start()
+        if not self.eye:                                  # no analyzer aboard
+            self.go_round(ball, name, best[2], r, "mining")
+            return True
+        had, a = self.analysis(ball)
+        g = {"m": self.eye["m"], "had": had, "share": a.get("share") or 0.0, "out": [], "done": [q["at"] for q in rockmap]}
+        try:
+            self.go_round(ball, name, best[2], r, "mining", g)
+        finally:
+            if g["out"]:
+                self.x.memory.set_map(ball, rockmap + g["out"])
         return True
 
     def cut_sides(self, ball, name):
