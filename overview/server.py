@@ -263,6 +263,7 @@ SCOOP_POLL_S = 4.0        # while Scoop reads what is around as well
 POLL_REST_MAX_S = 5.0
 COLL_S = 6.0      # list_collision_objects costs the client time (game allows one per 2 s); read every 6 s
 COLL_REACH = 20000.0
+APPROACH_M = 1.0          # hull to hull: all the way in. 0 would mean the game's own default gap
 ACTIONS = {"approach", "lock_target", "unlock_target", "select_target"}
 
 
@@ -5494,15 +5495,14 @@ class H(BaseHTTPRequestHandler):
         if cmd not in ACTIONS:
             return self._send(400, json.dumps({"code": "not_allowed"}))
         args = {"ball_id": str(req.get("ball_id"))}
-        if cmd == "approach" and req.get("distance") is not None:
-            args["distance"] = float(req["distance"])
         if cmd == "approach":
+            args["distance"] = float(req.get("distance") or 0) or APPROACH_M
             halt["n"] += 1
         n = halt["n"]
         r = gp.call(cmd, **args)
         if cmd == "approach" and halt["n"] == n and r.get("code") in ("not_approachable", "no_autohelm", "refused"):
             # NPCs and pilots fly themselves, so the game's Approach refuses them: steer there by hand instead
-            f = gp.call("fly_to", ball_id=args["ball_id"], distance=args.get("distance") or 2500.0, go_around=True)
+            f = gp.call("fly_to", ball_id=args["ball_id"], distance=args["distance"], go_around=True)
             if not f.get("code"):
                 f["note"] = "steering by hand (the game won't Approach this)"
             r = f

@@ -418,7 +418,7 @@
       <button class="btn" data-a="reload" title="Lists every lens and ammo type aboard that fits. Your pick goes into every rack and gun that takes it, even if a rack was set to something else, plus propellant and Coolant. With no rack fitted, loads empty guns directly. Spent lenses go back to cargo.">Reload guns</button>
     </div>
     <div class="fg">
-      <button class="btn" data-a="approach">Approach</button>
+      <button class="btn" data-a="approach" title="Fly all the way up to it, hull to hull">Approach</button>
       <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
       <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
       <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
@@ -897,7 +897,7 @@ async function doAct(a, b, distance, type){
     else if (a==='salvage') { lastCut = ''; msg(r.note || 'salvage lasers on','run'); }
     else if (a==='reload') { lastReload = ''; msg('reloading guns…','run'); }
     else if (a==='point_at') msg('pointing at it: follow the orange line','good');
-    else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'at normal speed (slow), Leap to for far targets','good');
+    else if (a==='approach') msg((r.note ? r.note+': ' : 'approaching ')+'all the way in, at normal speed (slow), Leap to for far targets','good');
     else if (!r.started) msg(a==='lock_target' && r.locked===false ? 'locking…' : a.replace('_',' ')+' ok','good');
     $('msg').title = r.code ? r.code+': '+(r.message||'') : '';
   }catch(err){ msg('server not reachable','bad'); }
