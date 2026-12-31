@@ -9,7 +9,12 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
 ## What's in it
 
 - **The overview:** a small always-on-top window over the game that lists what is around you, with targeting, Leap, casts, Scoop, saved places, a hostile alarm and more. The full list is in the [OVERVIEW//GHOST guide](overview/README.md).
-- **Craft:** press **Craft** in the overview's title bar. It opens in its own window, plans everything you queue, runs it on your ship's facilities and tells you which ore to mine. The full list is in the [CRAFT//GHOST guide](https://github.com/Straelyn/Craft-Ghost#readme).
+- **The hub:** press **Craft** in the overview's title bar. It opens in its own window, with these pages:
+  - **Home:** your jobs, build queue, cargo, fuel and what's left to mine at a glance.
+  - **Build:** plans everything you queue, runs it on your ship's facilities and tells you which ore to mine. The full list is in the [CRAFT//GHOST guide](https://github.com/Straelyn/Craft-Ghost#readme).
+  - **Cargo:** every container on your ship and what's in it. Drag stacks between them, split, merge or jettison them, and take things from storage, cans and wrecks within reach. Matching stacks show as one row that opens. Smart Storage Units are look only.
+  - **Industry:** every facility, with its own buttons to start, pause, stop and collect jobs. Set one to **Leave alone** and builds never touch it.
+  - **Records** and **Settings:** what your rocks gave, Set torches, distances, the hostile list and alarm, and the Saints link.
 
 ## What the two do together
 

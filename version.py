@@ -1,2 +1,2 @@
 # The app version. Set it before each build: the updater compares it with the newest GitHub release tag.
-VERSION = "2.4.0"
+VERSION = "2.5.0"
