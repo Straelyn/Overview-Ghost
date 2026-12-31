@@ -1428,6 +1428,7 @@ def jlog(msg, keep=True, show=True):
 BRAKE_FILE = os.path.join(DATA, "leap-brake.json")
 LEAP_TICK = 0.35          # seconds between reads while Leaping (no faster: it makes the game stutter)
 BRAKE_PAD_M = 2000        # let go this much earlier than the estimate on top
+LET_GO_S = 0.25           # the game takes about this long to let go of the Leap
 DEFAULT_TAU = 9.0         # seconds, when nothing is measured or stored yet (cautious)
 
 
@@ -1448,6 +1449,15 @@ class Brake:
         self.samples = []
         self.tau_fit = None
         self.line, self.last = self.fit(self.saved.get("runs") or []), None
+        self.sure = False                                # this trip's own tau is good enough to go by
+        ks = sorted(self.saved.get("ks") or [1.03])
+        self.k = min(1.1, max(0.92, ks[len(ks) // 2]))   # real coast against tau * (v - 100), about 1 for every ship so far
+
+    def slope(self):
+        """Metres of coast per m/s, None until tau was measured. This trip's own beats any average of old ones: tau goes with the
+        ship's mass, and the hold changes that from trip to trip (2026-12-31: 5.1 s, then 9.1, then 5.3 in the same ship)."""
+        t = self.tau_fit if self.sure else self.saved.get("sure_tau")
+        return self.k * t if t else None
 
     @staticmethod
     def fit(runs):
@@ -1466,12 +1476,14 @@ class Brake:
         """togo: metres to the stop point. None = keep going, else seconds to wait before letting go."""
         t, last = time.time(), self.last
         self.last = (t, v)
-        if not self.line:
+        rate = self.slope() or (self.line or [None])[0]
+        if not rate:
             return 0 if togo < self.coast(v) else None
         gain = max(0.0, (v - last[1]) / max(0.05, t - last[0])) if last else 0.0      # still speeding up: each second adds coast too
         left = togo - self.coast(v)
-        wait = left / max(1.0, v + self.line[0] * gain)
-        return max(0.0, wait) if wait < LEAP_TICK + 0.15 else None
+        wait = left / max(1.0, v + rate * gain)
+        tick = min(1.5, t - last[0]) if last else 0       # how long a round really takes: the next one must not come too late
+        return max(0.0, wait) if wait < max(LEAP_TICK + 0.15, tick + 0.1) else None
 
     def sample(self, v, vmax):
         if vmax > 500 and 0.08 * vmax < v < 0.92 * vmax:
@@ -1483,12 +1495,16 @@ class Brake:
                 slope = sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den if den else 0
                 if slope < 0:
                     self.tau_fit = min(60.0, max(1.0, -1 / slope))
+                    r2 = den * slope ** 2 / (sum((y - my) ** 2 for y in ys) or 1)
+                    self.sure = len(ts) >= 6 and ts[-1] - ts[0] > 2 and r2 > 0.98      # a clean run-up: no knock, no lag
 
     def tau(self):
         t = self.tau_fit or self.saved.get("tau") or DEFAULT_TAU
         return t * self.saved.get("ratio", 1.1)          # learned correction (starts 10% cautious)
 
     def coast(self, v):
+        if self.slope():
+            return self.slope() * max(0.0, v - 100) + LET_GO_S * v
         if self.line:
             return max(0.0, self.line[0] * max(0.0, v - 100) + self.line[1])
         return self.tau() * max(0.0, v - 100) + BRAKE_PAD_M + v * (LEAP_TICK + 0.3)   # + travel until the next read
@@ -1500,9 +1516,14 @@ class Brake:
             return
         ratio = coasted / (t * (v0 - 100))
         old = self.saved.get("ratio", 1.1)
+        ks, sure_tau = list(self.saved.get("ks") or []), self.tau_fit if self.sure else self.saved.get("sure_tau")
+        k = (coasted - LET_GO_S * v0) / (t * (v0 - 100))
+        if self.sure and 0.8 < k < 1.25:                 # further off: it bumped into something on the way
+            ks = ks[-7:] + [round(k, 3)]
         db = _brake_db()
         db[self.key] = {"tau": round(t, 2), "ratio": round(min(3.0, max(0.5, 0.4 * old + 0.6 * ratio)), 3),
                         "last_v": round(v0), "last_coast_m": round(coasted),
+                        "ks": ks, "sure_tau": round(sure_tau, 2) if sure_tau else None,
                         "runs": ((db.get(self.key) or {}).get("runs") or [])[-7:] + [[round(v0), round(coasted)]]}
         try:
             json.dump(db, open(BRAKE_FILE, "w"), indent=1)
