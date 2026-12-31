@@ -66,6 +66,8 @@ Anyone with the key can read the whole list, so when someone leaves, run `npx wr
 
 ## Rock scans
 
+**From Ghost Suite 2.3.0 on, the overview sends rock scans to The Saints' Map instead, so this part is only used by older versions.**
+
 The bot can also post Material Analyzer scans that members send with **Post rock scan** in the overview. It has its own key, so people who post rocks can't read the tribe's places with it.
 
 1. Pick a channel. Give the bot **View Channel** and **Send Messages** there, and copy its channel ID.

@@ -83,6 +83,7 @@
   .pairb{margin-left:8px;padding:2px 10px;border-color:var(--accent);color:var(--hi);text-transform:none;letter-spacing:0}
   .foot{flex-wrap:wrap}
   .btn.fireb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.55)}
+  tbody tr.nextg td{background:rgba(242,180,92,.12)} .nx{border:1px solid rgba(242,180,92,.7);color:#ffd79a;font-size:10px;padding:0 4px;margin-left:5px}
   .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
   .msg.run{color:var(--accent)}
   .thrub{padding:1px 8px;font-size:11px;margin-right:6px;text-transform:none;letter-spacing:0}
@@ -365,14 +366,8 @@
     <button class="btn thrub" id="puse" hidden title="Follow this list; empty the address to stop">Use</button>
   </div>
   <div class="ptools" id="rtools" hidden>
-    <button class="btn thrub" id="rpost" title="Post what your Material Analyzer found to your tribe's Discord: the selected rock, or the nearest one you analyzed. Press twice to send.">Post rock scan</button>
-    <button class="btn thrub" id="rsys" title="Whether the post says which system the rock is in"></button>
-    <button class="btn thrub" id="rset" title="The bot's address and the rock key">Bot setup</button>
+    <button class="btn thrub" id="rpost" title="Send what your Material Analyzer found to the Saints' site: the selected rock, or the nearest one you analyzed. Press twice to send.">Send rock scan</button>
     <span class="ks" id="rline"></span>
-    <span class="brk" id="rbrk" hidden></span>
-    <input id="rurl" hidden spellcheck="false" placeholder="https://….workers.dev  (the bot's address)" autocomplete="off">
-    <input id="rkey" hidden type="password" placeholder="Rock key" autocomplete="off">
-    <button class="btn thrub" id="ruse" hidden title="Save; empty the address to turn posting off">Use</button>
   </div>
   <div class="grid"><table>
     <thead><tr id="head"></tr></thead>
@@ -393,13 +388,14 @@
       <button class="btn" data-a="orbit">Orbit</button><div class="seg" id="orbd" title="Orbit distance"></div>
       <button class="btn warn" data-a="leap_to">Leap to</button><div class="seg" id="warpd" title="Leap: stop this far from it"></div>
       <button class="btn warn" data-a="cast_gate" id="castb" hidden title="Cast to the selected stargate. Shows the charge time and fuel first; press again to go.">Cast to gate</button>
+      <button class="btn warn" data-a="autopilot" id="pilotb" hidden>Autopilot</button>
       <button class="btn warn" data-a="torches" id="torchb" title="Move three Cast Torches to the spots where a cast burns the least fuel with the whole ship inside. The first press works out the plan (about 12 seconds) and changes nothing. Then press the lit Move torches or Fit torches within 2 minutes to do it (about a minute). Finish any fitting you have open first. Stop ends it between two Torches.">Set torches</button>
       <button class="btn" data-a="shade" title="Fly behind the nearest big hull, on the side away from the sun (or behind the selected one)">Find shade</button>
     </div>
     <div class="fg">
       <button class="btn" data-a="scoop" title="Fly to and take every loose pile (ore, salvage, cut debris) in this range. Cans and wrecks are left alone.">Scoop</button>
       <input class="num" id="scoopkm" inputmode="decimal" maxlength="6" autocomplete="off" title="Scoop range in km: 0.1 to 100"><span class="unit">km</span>
-      <button class="btn" data-a="mine" title="Fly to the selected asteroid, cut it with every Cutting Laser and take the ore. Stops by itself when the hold is full, when you're locked or attacked, when an NPC ship comes within 50 km, or when you take the controls.">Mine</button><div class="seg" id="mined" title="One rock: stop when it's done. Keep going: move on to the next rock of the same family"></div>
+      <button class="btn" data-a="mine" title="Fly to the selected asteroid, cut it with every Cutting Laser and take the ore. Stops by itself when the hold is full, when something shoots you or another player shows up (it casts out then), or when you take the controls.">Mine</button><div class="seg" id="mined" title="One rock: stop when it's done. Keep going: move on to the next rock of the same family"></div>
     </div>
     <div class="fg end">
       <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage and mining lasers, and flight">Stop</button>
@@ -593,6 +589,7 @@ function render(){
     const x = key(a), y = key(b); return (x<y?-1:x>y?1:0) * (ui.up?1:-1);
   });
 
+  const route = data && data.route, nextGate = o => !!(route && route.next && isGate(o) && String(o.name||'').includes('('+route.next.name+')'));
   const onSigs = TABS[ui.tab][0]==='Sigs', onRocks = TABS[ui.tab][0]==='Mining';
   const nMem = onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
   let nPlaces = 0;
@@ -600,10 +597,10 @@ function render(){
   else $('rows').innerHTML = rows.map(o=>{
     const b = String(o.ball_id);
     const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
-      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
+      active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', nextGate(o)&&'nextg', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
     const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
     return `<tr class="${cls}" data-b="${b}"><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td${o.holds?` class="gk" title="Scanned: ${esc(o.holds)}"`:''}>${esc(o.holds||o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
+      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${nextGate(o)?'<span class="nx" title="The next gate on your route">NEXT</span>':''}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td${o.holds?` class="gk" title="Scanned: ${esc(o.holds)}"`:''}>${esc(o.holds||o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
       `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
   }).join('');
 
@@ -632,6 +629,7 @@ function render(){
   $('shipline').innerHTML = s && s.in_space ? [
     tby.size && `<span style="color:var(--warn)">${tby.size} targeting you</span>`,
     `<em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em>`,
+    route && (route.next ? `<span style="color:var(--amber-pale)" title="${esc('Your route: '+route.names.join(', '))}">next ${esc(route.next.name)}, ${route.jumps} jump${route.jumps===1?'':'s'}${route.jumps>1?' to '+esc(route.end):''}</span>` : `<span style="color:var(--warn)">no gates known to ${esc(route.end)}</span>`),
     `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s`,
     (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
     esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
@@ -648,6 +646,7 @@ function render(){
   if (((data && data.gtfo) || {}).running) lastJob = job.status;      // GTFO's countdown has the message line
   else if (jobOn || (job.status && lastJob !== job.status)) { if (job.status) msg(job.status, jobOn ? 'run' : ''); lastJob = job.status; }
   const gt = (data && data.gtfo) || {};
+  if (!!gt.running !== gtLive){ gtLive = !!gt.running; gtSince = Date.now(); }
   $('gtfo').classList.toggle('live', !!gt.running);
   $('gtfo').textContent = gt.running ? 'Cancel GTFO' : 'GTFO';
   if (gt.running) msg(gt.status, 'bad');
@@ -673,6 +672,8 @@ function render(){
   if (je && !jobOn && !gt.running && Date.now() < endHold) msg(je.text, je.bad ? 'bad' : 'good');
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn};
   $('castb').hidden = !isGate(sel);
+  $('pilotb').hidden = !(route && route.next);
+  $('pilotb').dataset.t = route && route.next ? `Fly your route to ${route.end}: cast to each gate and jump, ${route.jumps} time${route.jumps===1?'':'s'}. Casts burn fuel. It stops by itself when fuel runs low, a cast isn't safe or a gate asks something, and when you press Stop or take the controls.` : '';
   if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
   $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
   if (torchAsk && (torchAsk.client!==(data && data.client) || Date.now()>torchAsk.until || jobOn)) torchAsk = null;
@@ -703,6 +704,7 @@ function canDo(a, b){
   if (a==='fire') return ctx.fireOn || !!ctx.active || canShoot(ctx.objs.find(x=>String(x.ball_id)===b));
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='torches') return !torchBusy && !ctx.jobOn && !!(data && data.ok) && !(data.gtfo || {}).running;
+  if (a==='autopilot') return !ctx.jobOn && !ctx.fireOn && !cutOn() && !!(data && data.ok);
   if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
   if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
   if (a==='salvage' && cutOn()) return true;
@@ -738,7 +740,7 @@ async function castGate(b){
   const q = r.quote;
   if (!q.ok && !(q.settle_s>0)){ msg("can't cast: "+q.why, 'bad'); return; }
   castAsk = {b, risks:q.risks.length, until:Date.now()+(q.risks.length ? 12000 : 8000), text:q.risks.length ? 'Cast anyway?' : 'Confirm cast'};
-  const cost = [q.settle_s>0 && `${nf0.format(q.settle_s)} s until the Emitters are ready`, q.charge_s!=null && `${nf0.format(q.charge_s)} s charge`,
+  const cost = [...(q.notes || []), q.settle_s>0 && `${nf0.format(q.settle_s)} s until the Emitters are ready`, q.charge_s!=null && `${nf0.format(q.charge_s)} s charge`,
     q.fuel_kg!=null && `${nf0.format(q.fuel_kg)}${q.fuel_held_kg!=null ? ' of '+nf0.format(q.fuel_held_kg) : ''} kg fuel`].filter(Boolean).join(', ');
   render();
   msg(q.risks.length ? `careful: ${q.risks.join('; ')} · ${cost}` : `${cost}: press again to cast`, q.risks.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent;
@@ -776,11 +778,12 @@ document.querySelector('.foot').addEventListener('pointerdown', e=>{
   if (w){ if (w==='cease') ceasedAt = Date.now(); halt(w); }
 });
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot'].includes(bt.dataset.a))) return;
   const a = bt.dataset.a, w = wayOut(a);
   if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
   if (a==='fire' && Date.now()-ceasedAt < 1500){ ceasedAt = Date.now(); return; }      // clicking Cease fire over and over must not open fire again
   if (a==='scoop'){ const m = scoopM(); if (m==null) msg('type a scoop range from 0.1 to 100 km','bad'); else doAct(a, null, m); return; }
+  if (a==='autopilot'){ const r = await placeCmd('autopilot'); if (!r.code) msg('autopilot: reading your route','run'); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='torches'){ setTorches(); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
@@ -809,7 +812,9 @@ async function doAct(a, b, distance){
 }
 
 // ---------- GTFO ----------
-$('gtfo').onclick = () => placeCmd('gtfo');
+// an escape can start by itself just as you press GTFO: a press this soon after the button changed never cancels it
+var gtLive = false, gtSince = 0;
+$('gtfo').onclick = () => placeCmd('gtfo', {cancel: gtLive && Date.now() - gtSince > 3000});
 $('gtfoa').onchange = async e => { gtBusy = true; await placeCmd('gtfo_auto', {on:e.target.checked}); gtBusy = false; };
 
 // ---------- right-click menu ----------
@@ -830,7 +835,7 @@ $('rows').addEventListener('contextmenu', e=>{
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div>'+it('mine','Mine this rock',0)+it('mine','Mine it, then others like it',1)+
       (o.mapped ? `<div class="mrow"><span class="ml">Only cut</span>${Object.entries(o.mix||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<button class="mi" data-k="ore" data-ore="${esc(k)}" ${canDo('mine',b)?'':'disabled'}>${esc(k)} ${v<.01?(100*v).toFixed(1):Math.round(100*v)}%</button>`).join('')}</div>` : '')+
-      `<button class="mi" data-k="map" ${canDo('mine',b)?'':'disabled'} title="Sweeps your Material Analyzer over the side facing you and notes which material sits where. A few seconds a spot; Stop keeps what it has">${o.mapped?'Map it again from here':'Map its materials'}</button>`+'<button class="mi" data-k="rock">Post its scan to Discord</button>' : '')+
+      `<button class="mi" data-k="map" ${canDo('mine',b)?'':'disabled'} title="Sweeps your Material Analyzer over the side facing you and notes which material sits where. A few seconds a spot; Stop keeps what it has">${o.mapped?'Map it again from here':'Map its materials'}</button>`+'<button class="mi" data-k="rock">Send its scan to The Saints</button>' : '')+
     '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.dataset.b = b;
   showMenu(e);
@@ -1013,33 +1018,25 @@ async function placeCmd(cmd, extra){
   if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good');
   tick(); return r;
 }
-// ---------- rock scans to Discord ----------
-let rId = null, rTimer = 0, rOpen = false;
+// ---------- rock scans to the Saints' site ----------
+let rId = null, rTimer = 0;
 function drawRockTools(){
   const r = (data && data.rocks) || {};
   $('rpost').disabled = busy || !(data && data.ok);
-  $('rpost').textContent = rId ? 'Send it' : 'Post rock scan';
-  $('rsys').textContent = r.system===false ? 'System name off' : 'System name on';
-  if (!rId) $('rline').textContent = data && !r.url ? 'Not set up yet: press Bot setup' : '';
+  $('rpost').textContent = rId ? 'Send it' : 'Send rock scan';
+  if (!rId) $('rline').textContent = r.why_not || '';
 }
 function rockReset(){ clearTimeout(rTimer); rId = null; $('rline').className = 'ks'; drawRockTools(); }
 async function rockPost(ball){
   rockReset();
   const r = await placeCmd('rock_preview', {ball_id: ball || null}); if (r.code) return;
-  rId = r.id; $('rline').textContent = r.line; $('rline').className = 'ks ok'; drawRockTools(); msg('press Send it to post this scan','run');
+  rId = r.id; $('rline').textContent = r.line; $('rline').className = 'ks ok'; drawRockTools(); msg('press Send it to send this scan','run');
   rTimer = setTimeout(()=>{ rockReset(); msg('not sent',''); }, 15000);
 }
 $('rpost').onclick = async () => {
-  if (rId){ const id = rId; rockReset(); msg('posting…',''); await placeCmd('rock_post', {id}); return; }
+  if (rId){ const id = rId; rockReset(); msg('sending…',''); await placeCmd('rock_post', {id}); return; }
   const o = ctx.objs.find(x=>String(x.ball_id)===selected); rockPost(o && isRock(o) ? selected : null);
 };
-$('rsys').onclick = async () => { rockReset(); await placeCmd('rock_system', {on: ((data&&data.rocks)||{}).system===false}); };
-$('rset').onclick = () => { rOpen = !rOpen; for (const i of ['rbrk','rurl','rkey','ruse']) $(i).hidden = !rOpen;
-  if (rOpen){ const r = (data&&data.rocks)||{}, h = ((data&&data.shared)||{}).url || '';     // the enemy list comes from the same bot
-    $('rurl').value = r.url || (/^https:\/\/[^/]+\.workers\.dev\//.test(h) ? new URL(h).origin : '');
-    $('rkey').value = ''; $('rkey').placeholder = r.has_key ? 'Rock key (saved)' : 'Rock key'; } };
-$('ruse').onclick = async () => { rockReset(); const r = await placeCmd('rock_setup', {url:$('rurl').value, key:$('rkey').value});
-  $('rkey').value = ''; if (!r.code) $('rset').onclick(); };
 async function copyText(t){
   const a = document.createElement('textarea'); a.value = t; a.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(a); a.select();
   let ok = false; try{ ok = document.execCommand('copy'); }catch(e){} a.remove();

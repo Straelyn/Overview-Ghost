@@ -336,6 +336,123 @@ def save_settings():
     json.dump(settings, open(SETTINGS_FILE, "w", encoding="utf-8"), indent=1)
 
 
+def clean_queue(items):
+    """Queue entries from the page, checked: name, amount, picked stats, open-ended."""
+    q = []
+    for x in (items or [])[:50]:
+        n = str(x.get("name") or "").strip()
+        if not n: continue
+        q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.KG_TARGETS else 9999, int(x.get("qty") or 1)))})
+        g = x.get("goals") if isinstance(x.get("goals"), dict) else {}
+        g = {str(k)[:80]: 3 if v == 3 else 1 for k, v in list(g.items())[:20] if v in (1, 3)}
+        if g: q[-1]["goals"] = g
+        if x.get("open") or n in eng.OPEN_ALL: q[-1]["open"] = True
+    return q
+
+
+# ---------- saved queues: building uses the queue up, these stay as they were saved ----------
+QUEUES_FILE = os.path.join(DATA, "queues.json")
+QUEUES_MAX, QUEUE_NAME_MAX = 50, 40
+try:
+    saved = {str(k): clean_queue(v) for k, v in json.load(open(QUEUES_FILE, encoding="utf-8")).items()}      # name -> queue entries
+except FileNotFoundError:
+    saved = {}
+except Exception:          # damaged: put it aside instead of writing over it
+    saved = {}
+    try: os.replace(QUEUES_FILE, QUEUES_FILE + ".broken")
+    except OSError: pass
+
+
+def keep_queues(new):
+    """Write them, whole or not at all; what the page shows changes only once they are on disk."""
+    global saved
+    with open(QUEUES_FILE + ".tmp", "w", encoding="utf-8") as f: json.dump(new, f, indent=1, ensure_ascii=False)
+    os.replace(QUEUES_FILE + ".tmp", QUEUES_FILE)
+    saved = new
+
+
+def saved_view():
+    return [{"name": k, "items": [("∞ " if x.get("open") else f"{x['qty']:,} ") + x["name"] for x in v]} for k, v in sorted(saved.items(), key=lambda x: x[0].lower())]
+
+
+def do_saved(cmd, req):
+    """The Saved panel: save the queue under a name, load it (or add it to the queue), delete it."""
+    name = " ".join(str(req.get("name") or "").split())[:QUEUE_NAME_MAX]
+    old = next((k for k in saved if k.lower() == name.lower()), None)
+    if cmd == "saved_save":
+        q = clean_queue(req.get("queue"))
+        if not name: return {"code": "no_name", "message": "give it a name first"}
+        if not q: return {"code": "empty", "message": "the queue is empty"}
+        if old and not req.get("over"): return {"code": "exists", "message": f"{old} is saved already"}
+        if not old and len(saved) >= QUEUES_MAX: return {"code": "full", "message": f"{QUEUES_MAX} queues are saved: delete one first"}
+        keep_queues({**{k: v for k, v in saved.items() if k != old}, name: q})
+        return {"saved": saved_view(), "note": f"saved as {name}"}
+    if not old: return {"code": "gone", "message": "that queue isn't saved any more"}
+    if cmd == "saved_delete":
+        keep_queues({k: v for k, v in saved.items() if k != old})
+        return {"saved": saved_view(), "note": f"{old} deleted"}
+    if work["running"] == "build": return {"code": "busy", "message": "a build is running: Stop it first"}
+    now = settings["queue"] if req.get("add") else []
+    if len(now) + len(saved[old]) > 50: return {"code": "full", "message": "a queue holds 50 items at most"}
+    settings["queue"] = clean_queue(now + saved[old]); save_settings(); work["plan"] = None
+    return {"queue": settings["queue"], "note": f"{old} added to the queue" if req.get("add") else f"{old} loaded"}
+
+
+# ---------- what your ships and bases hold ----------
+STORES_FILE = os.path.join(DATA, "stores.json")
+try:
+    stores = json.load(open(STORES_FILE, encoding="utf-8"))      # ship or base (item id) -> {name, system, t, items, on}
+except Exception:
+    stores = {}
+aboard = {"id": None, "name": None, "sys": None, "since": 0.0}
+ship_hint = {"fn": None}      # the Suite: which ship the overview sees you in, so a swap is noticed at once and costs no call
+NEW_S = 30                    # just boarded: read the hold every few seconds this long
+
+
+def save_stores():
+    tmp = STORES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f: json.dump(stores, f)
+    os.replace(tmp, STORES_FILE)
+
+
+def who(s=None):
+    """Which ship or base you are aboard now (s: a get_ship_state just read). True when it is still the one the last call saw."""
+    s = s or gp.call("get_ship_state"); i = str(s.get("ship_item_id") or "") or None
+    same = i is not None and i == aboard["id"]
+    if not same: aboard["since"] = time.time()
+    aboard.update(id=i, name=s.get("ship_name") or s.get("type_name"), sys=s.get("solar_system_id"))
+    count_stores(); return same
+
+
+def count_stores():
+    """What waits in every other ship and base of yours: the shopping list leaves it out."""
+    base = {}
+    for i, s in stores.items():
+        if i != aboard["id"] and s.get("on", True):
+            for n, q in s["items"].items(): base[n] = base.get(n, 0) + q
+    E.base = base if aboard["id"] else {}
+
+
+def keep_hold():
+    """Remember the hold just read. Only when you were aboard the same ship before and after the read."""
+    try:
+        if not who(): return
+        old = stores.get(aboard["id"]) or {}; items = {n: q for n, q in E.last_have.items() if q > 0}
+        if not items and time.time() - aboard["since"] < 20: return      # just boarded: the game may not have the hold up yet
+        new = {"name": aboard["name"], "system": system_name(aboard["sys"]) or old.get("system"), "t": time.time(), "items": items, "on": old.get("on", True)}
+        stale = time.time() - old.get("t", 0) > 300
+        stores[aboard["id"]] = new
+        if not old: log(f"remembering what {aboard['name']} holds: {len(items)} kinds of items")
+        if stale or any(old.get(k) != new[k] for k in ("items", "name", "system")): save_stores()
+    except Exception as e:
+        log(f"couldn't remember this hold: {e}")
+
+
+def stores_view():
+    return [{"id": i, "name": s.get("name") or "ship", "system": s.get("system"), "t": s["t"], "kinds": len(s["items"]), "on": s.get("on", True)}
+            for i, s in sorted(stores.items(), key=lambda kv: -kv[1]["t"]) if i != aboard["id"]]
+
+
 # ---------- engine + what the page shows ----------
 logbuf = collections.deque(maxlen=400)
 LOG_FILE = os.path.join(DATA, "craft.log")
@@ -360,7 +477,7 @@ ENDS = {}     # (module, job id) -> when the job ends (epoch s), fixed at the fi
 
 
 def on_read(cargo=None, jobs=None):
-    if cargo is not None: view["cargo"] = cargo
+    if cargo is not None: view["cargo"] = cargo; keep_hold()
     if jobs is not None:
         view["jobs"] = jobs; now = time.time(); live = set()
         for m in jobs:
@@ -486,6 +603,7 @@ def fresh():
 
 
 def do_plan():
+    who()
     if not fresh(): raise RuntimeError(view["error"])
     P = E.plan_queue(queue_rids(), queue_goals(), queue_opens()); E.progs = {}
     work["plan"], work["shopping"] = P, P["shopping"]
@@ -601,17 +719,27 @@ def do_build():
     return {"text": "build ended before the queue was done: see Log", "cls": "bad"}
 
 
+def due():
+    """Time for the next idle read: at once after changing ship, every few seconds just after, else every IDLE_S."""
+    ago = time.time() - view["t"]
+    hint = ship_hint["fn"]() if ship_hint["fn"] else None
+    fresh_ship = hint and str(hint) != aboard["id"] or time.time() - aboard["since"] < NEW_S
+    return ago >= (4 if fresh_ship else IDLE_S)
+
+
 def idle_poll():
     """While nothing runs, refresh cargo + jobs every IDLE_S (the engine feeds them while it works)."""
     while True:
         pick_client()
-        if not work["running"] and time.time() - view["t"] >= IDLE_S:
+        if not work["running"] and due():
             try:
                 sh = gp.call("get_ship_state")
                 if sh.get("solar_system_id"):
                     view["system"] = system_name(sh["solar_system_id"])
+                if sh.get("ship_item_id"): who(sh)
                 r = gp.call("list_industry")
                 if r.get("code"):
+                    if aboard["id"]: E.read_cargo()       # no facilities here, but it may still have a hold worth remembering
                     view["error"] = r.get("message") or r["code"]; view["t"] = time.time()
                 else:
                     on_read(jobs=r.get("modules", []))
@@ -664,7 +792,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
-                "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
+                "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
@@ -697,18 +825,12 @@ class H(BaseHTTPRequestHandler):
             if not pairing["running"]: threading.Thread(target=pair, daemon=True).start()
             r = {"started": True}
         elif cmd == "queue_set":
-            q = []
-            for x in (req.get("queue") or [])[:50]:
-                n = str(x.get("name") or "").strip()
-                if not n: continue
-                q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.KG_TARGETS else 9999, int(x.get("qty") or 1)))})
-                g = x.get("goals") if isinstance(x.get("goals"), dict) else {}
-                g = {str(k)[:80]: 3 if v == 3 else 1 for k, v in list(g.items())[:20] if v in (1, 3)}
-                if g: q[-1]["goals"] = g
-                if x.get("open") or n in eng.OPEN_ALL: q[-1]["open"] = True
-            settings["queue"] = q; save_settings()
+            q = settings["queue"] = clean_queue(req.get("queue")); save_settings()
             if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}
+        elif cmd in ("saved_save", "saved_load", "saved_delete"):
+            try: r = do_saved(cmd, req)
+            except OSError as e: r = {"code": "failed", "message": f"not saved: {e}"}
         elif cmd == "options":
             if "keep" in req: settings["keep"] = bool(req["keep"])
             if "minutes" in req: settings["minutes"] = max(5, min(1440, float(req["minutes"])))
@@ -719,6 +841,13 @@ class H(BaseHTTPRequestHandler):
             settings["skip"] = sorted(s); save_settings()
             if not work["running"]: ensure_loaded(force=True)
             r = {"skip": settings["skip"], "note": "applies to the next build" if work["running"] else ""}
+        elif cmd == "store":     # another ship or base: count what it holds or not, or forget it
+            s = str(req.get("id"))
+            if s in stores:
+                if req.get("forget"): stores.pop(s)
+                else: stores[s]["on"] = bool(req.get("on"))
+                save_stores(); count_stores()
+            r = {"stores": stores_view()}
         elif cmd == "plan":
             r = run("plan", do_plan)
         elif cmd == "max":

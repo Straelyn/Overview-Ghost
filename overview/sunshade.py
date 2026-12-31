@@ -103,8 +103,9 @@ class Shadows:
                 return False
         return True
 
-    def best(self, r, near=None, reach=None, most=1e9):
-        """The nearest good spot from the ship (at 0, 0, 0). near, reach: it must also have a free line to that rock within reach."""
+    def best(self, r, near=None, reach=None, most=1e9, also=()):
+        """The nearest good spot from the ship (at 0, 0, 0). near, reach: it must also have a free line to that rock within reach.
+        also: other Shadows it must lie in too."""
         out = []
         for line, low, _, mid, size in self.rows:
             c = (sum(p[0] for p in line) / len(line), sum(p[1] for p in line) / len(line)) if line else (0, 0)
@@ -115,6 +116,6 @@ class Shadows:
                 continue
             out.append((d, p))
         for d, p in sorted(out):
-            if self.cover(p, r) >= EDGE_M and self.free(p, r) and (not near or self.clear_line(p, near)):
+            if all(s.cover(p, r) >= EDGE_M for s in (self, *also)) and self.free(p, r) and (not near or self.clear_line(p, near)):
                 return p
         return None

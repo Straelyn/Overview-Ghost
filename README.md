@@ -17,6 +17,8 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
 - **Mine for Craft.** The overview remembers the rocks you've seen, and Craft's shopping list shows the ones that hold what you're short on, nearest first, in other systems too. **Mine** next to **Build queue** (or **Mine for Craft** in the overview's Mining tab) mines the matching rocks around you one after the other until the list is covered or the hold is full. How it mines and when it stops is in the [guide](overview/README.md#mining). Mining is new and experimental: it has had little time in the real game: stay at the controls while it runs.
 - **One pairing.** Press **Pair with game** once per character and both parts work.
 - **Less load on the game.** While Craft is idle, it uses the overview's connection instead of opening its own.
+- **Saved queues:** in Craft, **Saved** keeps a queue under a name, so you can load it again or add it to the one you have.
+- **Saints (optional, for members of The Saints):** sends the systems you find, what's in them, the rocks you scan with the Material Analyzer and what you mine, with Mine or by hand, to the tribe's Map at thesaintsforge.com. It also sends your ship, hold, bases, place and route, which only you can see there. Nothing is read or sent until you paste a key from the site, and you can switch it off at any time. It waits while your ship is busy.
 - **Closing Craft only hides it,** so a build keeps going. The Craft button shows a ● while it's busy; hover it to see what it's doing. Closing the overview closes everything, and asks for a second press if Craft is busy.
 
 ## Getting started

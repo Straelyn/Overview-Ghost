@@ -1,6 +1,6 @@
 """Joins the two apps: one pairing, a shared connection for Craft's idle reads, the Craft button and window."""
 import io, json, math, os, threading, time, types
-import loader, suite_updater
+import loader, saints, suite_updater
 from loader import CR_PORT, OV_PORT, listening
 from highlight import Wants
 from version import VERSION
@@ -135,6 +135,9 @@ def craft_line():
 wants = Wants(cr.eng)
 
 
+cr.ship_hint["fn"] = lambda: (ov.state.get("ship") or {}).get("ship_item_id") if ov.client["pid"] == cr.client["pid"] else None
+
+
 def shopping_now():
     """The list Craft shows. An empty queue needs nothing, whatever the last list said."""
     E = cr.E
@@ -267,6 +270,9 @@ PAGE = """
 """
 
 
+SAINTS = saints.Saints(ov)          # The Saints' site: does nothing until the pilot pastes a key
+
+
 class OverviewPage(ov.H):
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -274,11 +280,13 @@ class OverviewPage(ov.H):
             return self._send(200, json.dumps({"version": VERSION, "craft": craft_line(), "craft_client": cr.client["pid"], "want": rock_marks(),
                                                "mine": bool(ov.craft_wants["fn"](cr.E.last_have or {})),
                                                "shared_reads": cr.gp.shared, "craft_own_link": cr.gp.own.p is not None}))
+        if path == "/saints":
+            return self._send(200, json.dumps(dict(SAINTS.link.info(), by_hand=SAINTS.by_hand())))
         if path in ("/", "/index.html"):
             with open(os.path.join(ov.RES, "index.html"), encoding="utf-8") as f:
                 html = f.read()
             head, end, tail = html.rpartition("</body>")
-            return self._send(200, head + PAGE + end + tail, "text/html; charset=utf-8")
+            return self._send(200, head + PAGE + saints.PAGE + end + tail, "text/html; charset=utf-8")
         super().do_GET()
 
     def do_POST(self):
@@ -293,6 +301,8 @@ class OverviewPage(ov.H):
                 if req.get("for") and req["for"] != ov.client["pid"]:
                     return self._send(200, json.dumps({"code": "switched", "message": f"just switched to {ov.client['name']}: nothing done, press it again"}))
                 return self._send(200, json.dumps(craft_mine({"cmd": cmd})))
+            if cmd in ("saints_key", "saints_switch", "saints_page"):
+                return self._send(200, json.dumps(SAINTS.act(req, self.headers)))
             if cmd in ("suite_craft", "suite_raise"):
                 (open_craft if cmd == "suite_craft" else windows["raise"])()
                 return self._send(200, json.dumps({"ok": True}))
@@ -374,6 +384,7 @@ cr.H = CraftPage
 
 
 def start_craft():
+    SAINTS.link.start()
     threading.Thread(target=cr.idle_poll, daemon=True).start()
     threading.Thread(target=cr.can_loop, daemon=True).start()          # "on board: enough for N" in the queue
     srv = cr.ThreadingHTTPServer(("127.0.0.1", CR_PORT), cr.H)

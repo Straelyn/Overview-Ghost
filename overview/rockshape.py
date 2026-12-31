@@ -6,8 +6,10 @@ The analyzer reads a patch about 100 m wide and up to 150 m deep, so the map is 
 """
 import math
 
+HIDDEN_M = 120             # a piece this much farther away than its neighbours in view is behind them
 CELL_M = 25                # of the pieces behind each other on one line of sight only the nearest can be hit
-APART_M = 40               # two beams, or a new try after a miss, stay this far from each other
+AGAIN_M = 20               # a new try after a miss stays this far from the old one
+GONE_M = 40                # no rock this close to a beam's line: that spot is cut through
 PATCH_M = 50               # the analyzer's Scan Radius
 RICH = 0.15                # a patch with this much of the wanted ore is always worth cutting; a rarer ore is judged against the rock itself
 
@@ -65,25 +67,40 @@ def _dot(a, b):
     return sum(a[i] * b[i] for i in range(3))
 
 
-def front(points, u):
-    """The pieces a beam along u meets first."""
+def front(points, u, far=None):
+    """The pieces a beam meets first, seen along u from far metres before the rock's middle. Without far: from very far off."""
     a, b = _sides(u)
     best = {}
     for p in points:
-        k = (round(_dot(p, a) / CELL_M), round(_dot(p, b) / CELL_M))
-        d = _dot(p, u)
+        z = 1.0 if far is None else (far + _dot(p, u)) / far            # close up, beams fan out from the ship
+        if z <= 0.02:
+            continue
+        k = (round(_dot(p, a) / z / CELL_M), round(_dot(p, b) / z / CELL_M))
+        d = _dot(p, u) if far is None else math.hypot(*(far * u[i] + p[i] for i in range(3)))
         if k not in best or d < best[k][0]:
             best[k] = (d, p)
-    return [p for _, p in best.values()]
+    if far is None:
+        return [p for _, p in best.values()]
+    # close up the near pieces lie farther apart in this view, and far ones would show through the gaps between them
+    n = 2
+    near = lambda k: min(best[c][0] for c in ((k[0] + i, k[1] + j) for i in range(-n, n + 1) for j in range(-n, n + 1)) if c in best)
+    return [p for k, (d, p) in best.items() if d - near(k) < HIDDEN_M]
 
 
-def under(points, aim, u):
+def beside(p, aim, u, far=None):
+    """Metres from p to the line of a beam at aim."""
+    if far:
+        u = [far * u[i] + aim[i] for i in range(3)]
+        n = math.hypot(*u) or 1.0
+        u = [c / n for c in u]
+    v = [p[i] - aim[i] for i in range(3)]
+    k = _dot(v, u)
+    return math.dist(v, [c * k for c in u])
+
+
+def under(points, aim, u, far=None):
     """The piece a beam at aim meets now."""
-    def side(p):
-        v = [p[i] - aim[i] for i in range(3)]
-        k = _dot(v, u)
-        return math.dist(v, [c * k for c in u])
-    return min(points, key=side)
+    return min(points, key=lambda p: beside(p, aim, u, far))
 
 
 def disc(u, r, step):
@@ -135,9 +152,10 @@ def best_share(rockmap, points, ores):
     return max((share(rockmap, p, ores) or 0 for p in points), default=0.0)
 
 
-def pick(points, taken, missed, rockmap=None, ores=None, rnd=None):
-    """Where to aim next, or None when no spot is left. taken: where other beams are; missed: spots that didn't bite."""
-    ok = [p for p in points if all(math.dist(p, q) >= APART_M for q in taken) and all(math.dist(p, q) >= APART_M / 2 for q in missed)]
+def pick(points, missed, u, far, rockmap=None, ores=None, rnd=None):
+    """Where to aim next, or None when no spot is left. missed: spots that didn't bite or are cut through. What lies
+    deeper on the same line is the same hole. u, far: direction and distance of the rock's middle."""
+    ok = [p for p in points if all(beside(p, q, u, far) >= AGAIN_M for q in missed)]
     if ores and rockmap:
         rows = [(s, p) for s, p in ((share(rockmap, p, ores), p) for p in ok) if s and s >= min(RICH, average(rockmap, ores) / 2)]
         if not rows:

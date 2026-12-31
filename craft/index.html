@@ -80,6 +80,9 @@
   .pick:hover{background:#5ad8d318;color:var(--hi)}
   .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .queue{flex:1;overflow:auto;padding:4px 11px;min-height:46px}
+  .saved{padding:2px 11px 6px;border-bottom:1px solid var(--line);max-height:40vh;overflow:auto;flex:none} .saved[hidden]{display:none}
+  .saved .row{justify-content:flex-start;gap:5px;padding:3px 0} .saved input{flex:1;min-width:80px;background:#030506;border:1px solid #5ad8d355;color:var(--text);font:inherit;padding:2px 6px}
+  .saved .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .saved .nm i{color:var(--dim);font-style:normal;font-size:11px}
   .prog{display:flex;align-items:center;gap:8px;padding:0 0 6px 22px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line)}
   .bar{position:relative;flex:0 0 36%;height:4px;background:#5f7c7930}
   .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--cyan);box-shadow:0 0 6px #5ad8d388}
@@ -201,7 +204,11 @@
       </div>
       <div class="sec row" style="justify-content:space-between">
         <span class="lbl" title="Built top to bottom">Queue</span>
-        <button class="btn sm" id="qclear">Clear</button>
+        <span class="row" style="gap:5px"><button class="btn sm" id="qsaved" title="Save this queue under a name, or load one you saved">Saved</button><button class="btn sm" id="qclear">Clear</button></span>
+      </div>
+      <div class="saved" id="saved" hidden>
+        <div class="row"><input type="text" id="sname" maxlength="40" placeholder="Name this queue" autocomplete="off" spellcheck="false"><button class="btn sm" id="ssave">Save</button></div>
+        <div id="slist"></div>
       </div>
       <div class="queue" id="queue"></div>
       <div class="acts opts">
@@ -362,6 +369,31 @@ $('queue').onclick = e => {
 $('queue').addEventListener('change', e => { const x = e.target; if (!x.matches('input.qty')) return;
   queue[+x.closest('.q').dataset.i].qty = Math.max(1, Math.round(+x.value) || 1); x.blur(); saveQ(); });
 $('qclear').onclick = () => { queue = []; openQ = -1; saveQ(); };
+// saved queues. A second press confirms what can't be taken back
+let sure = '', sureT = 0;
+const ask = k => { if (sure === k) { sure = ''; return true; } sure = k; clearTimeout(sureT); sureT = setTimeout(() => { sure = ''; drawSaved(); }, 4000); drawSaved(); return false; };
+function drawSaved(){
+  const l = S && S.saved || []; $('qsaved').textContent = 'Saved' + (l.length ? ' ' + l.length : ''); $('qsaved').classList.toggle('on', !$('saved').hidden);
+  $('ssave').textContent = sure === 'over' ? 'Replace it?' : 'Save';
+  put($('slist'), l.length ? l.map((x, i) => `<div class="row" data-i="${i}"><span class="nm" title="${esc(x.items.join('\n'))}">${esc(x.name)} <i>${x.items.length} item${x.items.length === 1 ? '' : 's'}: ${esc(x.items.join(', '))}</i></span>
+    <button class="btn sm" data-s="load" title="Put it in place of the queue">${sure === 'load' + x.name ? 'Replace queue?' : 'Load'}</button><button class="btn sm" data-s="add" title="Add it below what is in the queue">Add</button><button class="btn sm" data-s="del" title="Delete this saved queue">${sure === 'del' + x.name ? 'Delete?' : '✕'}</button></div>`).join('')
+    : '<div class="empty">None yet. Building uses the queue up; a saved one stays as it is.</div>');
+}
+async function savedAct(cmd, extra){
+  const r = await act({cmd, ...extra}); if (r.code) { msg(r.message || r.code, 'bad'); return r; }
+  if (r.queue) { queue = r.queue; qDirty = Date.now(); openQ = -1; drawQ(); }
+  if (r.saved && S) S.saved = r.saved;
+  msg(r.note, 'good'); drawSaved(); return r;
+}
+$('qsaved').onclick = () => { $('saved').hidden = !$('saved').hidden; sure = ''; drawSaved(); };
+$('ssave').onclick = async () => { const name = $('sname').value.trim().replace(/\s+/g, ' '); if (!name) return msg('give it a name first', 'bad'); if (!queue.length) return msg('the queue is empty', 'bad');
+  const old = (S && S.saved || []).some(x => x.name.toLowerCase() === name.toLowerCase()); if (old && !ask('over')) return;
+  const r = await savedAct('saved_save', {name, queue, over: old}); if (!r.code) $('sname').value = ''; };
+$('sname').addEventListener('input', () => { if (sure === 'over') { sure = ''; drawSaved(); } });
+$('sname').addEventListener('keydown', e => { if (e.key === 'Enter') $('ssave').click(); });
+$('slist').onclick = e => { const b = e.target.closest('button'); if (!b) return; const x = S.saved[+b.closest('.row').dataset.i], a = b.dataset.s; if (!x) return;
+  if (a === 'load' && queue.length && !ask('load' + x.name) || a === 'del' && !ask('del' + x.name)) return;
+  savedAct(a === 'del' ? 'saved_delete' : 'saved_load', {name: x.name, add: a === 'add'}); };
 async function replanNow(){      // a stat was changed after planning: plan again, so both tabs follow it
   replan = 0;
   if (S && S.running === 'plan') { replan = setTimeout(replanNow, 1000); return; }
@@ -399,15 +431,23 @@ function drawTabs(){
 function shopHTML(){
   const sh = S.shopping;
   if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
-  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>` + upgradesHTML();
+  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: ${(sh.fetch || []).length ? 'what you carry and what waits in your base cover' : 'you carry enough for'} the whole queue.</div>` + storesHTML(sh) + upgradesHTML();
   let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
   for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
     <td>${esc(o.rocks)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
     ${lootHTML(o.loot)}</td></tr>` + o.alts.map(a => `<tr class="opt"><td class="r">or ${fmt(a.units)}</td><td class="ore">${esc(a.ore)}</td><td class="r">${a.m3 ? fmt(a.m3) : '–'}</td>
     <td>${esc(a.rocks)}${a.note ? `<div class="alts">${esc(a.note)}</div>` : ''}</td><td class="covers">${a.material ? `as ${esc(a.material)} <span class="acc">${tons(a.short)}</span> ${gainHTML(a)}` : a.only && a.only.length ? 'only ' + a.only.map(esc).join(', ') : 'same'}</td></tr>`).join('');
   for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
-  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + (window.rocksHTML ? window.rocksHTML() : '') + upgradesHTML();
+  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + storesHTML(sh) + (window.rocksHTML ? window.rocksHTML() : '') + upgradesHTML();
 }
+function storesHTML(sh){      // what waits in the other ships and bases, as last seen from aboard
+  const st = S.stores || [], ago = t => { const m = (Date.now() / 1000 - t) / 60; return m < 60 ? fmt(Math.max(1, m)) + ' min' : m < 2880 ? fmt(m / 60) + ' h' : fmt(m / 1440) + ' days'; };
+  return ((sh.fetch || []).length ? `<div class="sub">Bring from your base</div>` + sh.fetch.map(f => `<div class="step"><span class="nm">${esc(f.name)}</span><span class="f"></span><span class="st">${fmt(f.q, f.q < 10 ? 1 : 0)}</span></div>`).join('') : '')
+    + (st.length ? `<div class="sub">Your other ships and bases</div><div class="note">Counted as they were when you were last aboard. Press Plan after changing one.</div>` + st.map(s => `<div class="step"><span class="nm">${esc(s.name)}<span class="alts">${s.system ? esc(s.system) + ', ' : ''}seen ${ago(s.t)} ago, ${fmt(s.kinds)} kinds of items</span></span><span class="f"></span>
+      <button class="btn sm" data-store="${esc(s.id)}" data-on="${s.on ? '' : 1}" title="Count what it holds, or leave it out">${s.on ? 'Counted' : 'Left out'}</button> <button class="btn sm" data-store="${esc(s.id)}" data-forget="1" title="Forget it, for a ship you lost">Forget</button></div>`).join('')
+    : `<div class="note">Go aboard your base once with this app open: what it holds then comes off this list.</div>`);
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-store]'); if (b) act({cmd: 'store', id: b.dataset.store, on: !!b.dataset.on, forget: !!b.dataset.forget}); });
 const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
 const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';
 const lootHTML = l => l && l.length ? `<div class="alts">or from loot: ${l.map(a => esc(a.ore) + ' ×' + fmt(a.units)).join(', ')}</div>` : '';
@@ -526,7 +566,7 @@ async function poll(){
   $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length + (nb ? ' ⚠' + nb : '') : '';
   $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
   if (S.loaded && (!targets.length || targetsRev !== S.recipes)) loadTargets(S.recipes);
-  drawQ(); drawTabs();
+  drawQ(); drawSaved(); drawTabs();
 }
 addEventListener('blur', () => document.body.classList.add('away')); addEventListener('focus', () => document.body.classList.remove('away'));   // nothing moves while you fly
 drawPicks(); poll(); setInterval(poll, 2000);

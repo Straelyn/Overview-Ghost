@@ -36,7 +36,8 @@ class Wants:
         ores = {}                                               # every ore that would do -> how well (0 = the one asked for)
         found = {}                                              # family -> [(rank, tag, line)]
         for p in (shopping or {}).get("ores", []):
-            full = [a for a in p["alts"] if not a.get("only")]  # alternatives that cover all of it
+            also = p.get("also", [])                            # and more that do, not shown in Craft's short list
+            full = [a for a in p["alts"] if not a.get("only")] + also      # alternatives that cover all of it
             left = 1 - sum(got(x["ore"]) / x["units"] for x in [p] + full if x["units"])
             if left <= 1e-9:
                 continue
@@ -51,6 +52,10 @@ class Wants:
                 for f in self.main.get(a["ore"], []):
                     what = a.get("material") or plain(a.get("only") or []) or use
                     found.setdefault(f, []).append((1, f"or {a['ore']}", f"{a['ore']}: {units(a['units'] * left)} would do instead of {ore}, for {what}"))
+            for a in also:
+                ores.setdefault(a["ore"], 1)
+                for f in self.main.get(a["ore"], []):
+                    found.setdefault(f, []).append((1, f"or {a['ore']}", f"{a['ore']}: {units(a['units'] * left)} would do instead of {ore}, for {use}"))
             for f in self.part.get(ore, []):
                 found.setdefault(f, []).append((2, f"some {ore}", f"{ore}: {units(n)} still needed, for {use}. Only a small part of this rock, if any"))
         self.ores = ores

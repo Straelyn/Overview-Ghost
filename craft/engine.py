@@ -137,6 +137,7 @@ class Engine:
         self._no_jet = 0                        # when the game last refused to jettison
         self._collect_msg = {}                  # facility -> the last collect refusal said, so it is said once
         self.last_have = {}
+        self.base = {}                          # what your other ships and bases held when last seen: off the shopping list, never used by a job
         self.snap = None                        # the last cargo read as it was: (stacks, usable amounts, when), for the counts
         self.settled_ore = False                # go by an ore preview already read even when the stack has grown since
         self.capped, self.plan_have = set(), {}
@@ -846,6 +847,7 @@ class Engine:
         return [dict({k: v for k, v in b.items() if k not in ("key", "ups")}, **self.options(b["ups"], self.items)) for b in self.better]
 
     MIN_OPTIONS = 3      # the shopping list shows at least this many regoliths for everything, when that many exist
+    ALSO = 2             # a regolith that covers the same need with up to this many times the units is worth mining too
     MAX_LOOT = 500       # loot it would take more of than this is no real option
 
     def options(self, mats, items, skip=()):
@@ -887,6 +889,27 @@ class Engine:
         self._vol[ore] = v
         return v
 
+    def shop(self, missing, items, have, pend, wants, goals=None):
+        """The shopping list for wants = [(recipe, amount)], with what waits in your base taken off it: planned again as if the
+        base's things were on their way like a running job's. "fetch" = what of it the plan would use."""
+        if not self.base or not missing: return self.shopping(missing, items)
+        keep = {k: copy.deepcopy(getattr(self, k)) for k in ("want_ore", "want_type", "better", "mixed", "choices", "plan_used", "_picks", "goal") if hasattr(self, k)}
+        try:
+            more = dict(pend)
+            for n, q in self.base.items(): more[n] = more.get(n, 0) + q
+            avail, short, used = None, [], {}
+            for n, (rid, qty) in enumerate(wants):
+                if goals is not None: self.goal = (self.out_name(rid), goals[n])
+                _, miss, avail = self.plan(have, more, rid, qty, avail)
+                short += miss
+                for k, q in self.plan_used.items(): used[k] = used.get(k, 0) + q
+        finally:
+            for k, v in keep.items(): setattr(self, k, v)
+        out = self.shopping(short, items)
+        fetch = {n: min(q - have.get(n, 0) - pend.get(n, 0), self.base[n]) for n, q in used.items() if n in self.base}
+        out["fetch"] = sorted(({"name": n, "q": q} for n, q in fetch.items() if q > 1e-6), key=lambda r: r["name"].lower())
+        return out
+
     def shopping(self, missing, items):
         """Ore to mine for everything still short, after what is in cargo. One unit of ore gives all its
         materials at once, so pick the fewest ores that cover every shortfall: rocks you can see first
@@ -925,8 +948,10 @@ class Engine:
                 w = cov[0][0]
                 alts += self.options([(n, sh2, r2, st) for n, (sh2, r2, st) in others.get(w, {}).items()], items,
                                      skip=[ore] + [r["ore"] for r in alts])["options"]
+            also = [{"ore": r["ore"], "units": r["units"]} for r in rows if not r["only"] and ore_tier(r["ore"]) > 0      # about as good, for Mine and the marks:
+                    and r["units"] <= self.ALSO * units and r["ore"] not in {a["ore"] for a in alts}]                    # the rock you are at may do
             v = self.unit_m3(ore, items)
-            picks.append({"ore": ore, "units": units, "m3": units * v if v else None,
+            picks.append({"also": also, "ore": ore, "units": units, "m3": units * v if v else None,
                           "rocks": found_in(ore),
                           "note": "; ".join(dict.fromkeys(notes[(ore, w)] for w, _, _ in cov if notes.get((ore, w)))),
                           "covers": [{"what": w, "short": sh} for w, sh, ys in cov],
@@ -955,7 +980,9 @@ class Engine:
                         "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
-        return {"items": out, "shopping": self.shopping(all_missing, items), "t": time.time()}
+        todo = [n for n in range(len(queue)) if n not in opens]
+        return {"items": out, "shopping": self.shop(all_missing, items, have, self.pending_of(J, ready=True), [queue[n] for n in todo],
+                                                    [goals[n] if goals else {} for n in todo]), "t": time.time()}
 
     def max_kg(self, rid, before=()):
         """(kg, more, steps): the most of a by-the-kg target the ready ingredients in the hold make, after what earlier queue
@@ -1602,11 +1629,11 @@ class Engine:
             running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip and m not in later) or started
             full = "" if running else self.full_text()
             if full:
-                if missing: self.last_shopping = self.shopping(missing, items)
+                if missing: self.last_shopping = self.shop(missing, items, have, pend, [(t_rid, left)])
                 if self.waiting != full: self.say(full)
                 self.waiting = full
             elif not running and missing:
-                self.last_shopping = self.shopping(missing, items)
+                self.last_shopping = self.shop(missing, items, have, pend, [(t_rid, left)])
                 if time.time() > end:
                     self.say("STUCK - gave up waiting for materials. Short:")
                     for w, sh, h, _ in missing: self.say(f"   {w}: {sh:,.1f} ({h})")
