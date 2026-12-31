@@ -13,6 +13,7 @@ import stars
 import torchfit
 import rocks as rk
 import damage as dm
+import arcs
 import guard as gd
 import rockmem as rm
 import mining as mn
@@ -3619,12 +3620,32 @@ def beam_aim(track, hold, lag):
     return (u, lead) if side * (hold + FIRE_TICK) > BEAM_MOVES_M else (w, 0.0)
 
 
+NO_ARC = "can't point at it from here"
 TOOLS = ("extractor", "analyzer")         # they fire like guns, but pull crude and read rocks: never at an enemy
 
 
 def arms():
     """What Fire shoots with: the weapons and Cutting Lasers, not the tools."""
     return {m: g for m, g in weapons().items() if not any(t in g["name"].lower() for t in TOOLS)}
+
+
+ARC_S = 300               # work out again after this long which way each weapon stands: you may have refitted
+arc_memory = {}           # client -> (when, its weapons, {weapon: ways its base may point})
+
+
+def arc_ways(guns):
+    """Which way each weapon's base points on this ship. {} when that can't be worked out: then nothing is held for its arc."""
+    pid = getattr(_tls, "pid", None) or client["pid"]
+    old = arc_memory.get(pid)
+    if old and old[1] == set(guns) and time.time() - old[0] < ARC_S:
+        return old[2]
+    try:
+        secs, mods = gp.call("list_sections").get("sections"), gp.call("list_modules").get("modules")
+        ways = arcs.mounts(secs, mods) if secs and mods else {}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        ways = {}
+    arc_memory[pid] = (time.time(), set(guns), ways)
+    return ways
 
 
 SIGHT_S = 3.0             # look this often whether something stands between us and the target
@@ -3684,6 +3705,7 @@ def fire_loop():
         guns, guns_t = arms(), time.time()
         if not guns:
             fire["status"] = "fire: no weapon fitted"; return
+        ways = arc_ways(guns)
         last_ok = time.time()
         name, crossing = "target", False
         while not fire["stop"]:
@@ -3712,6 +3734,8 @@ def fire_loop():
             if time.time() - guns_t >= GUNS_S:
                 fresh = arms()
                 if fresh:
+                    if set(fresh) != set(guns):
+                        ways = arc_ways(fresh)
                     guns, guns_t = fresh, time.time()
             t0 = time.time()
             d = gp.call("get_direction", ball_id=str(act))
@@ -3732,7 +3756,7 @@ def fire_loop():
                                                         for g in guns.values()):
                 sight, sight_t = line_of_sight(act, dist), time.time()
                 axes = gp.call("get_flight_input")
-            crossing = False
+            crossing, to = False, arcs.in_ship(d)
             for mid, g in guns.items():
                 if fire["stop"]:
                     break
@@ -3743,6 +3767,10 @@ def fire_loop():
                     waiting[mid] = f"out of reach (~{g['reach'] / 1000:g} km)"
                     last_ok = time.time()                    # not a failure: it fires once the target is close enough
                     continue
+                if not arcs.reaches(ways.get(mid), g["name"], to, mid in held):
+                    if mid in held:
+                        gp.call("stop_weapon", module_id=mid); held.discard(mid); rest[mid] = time.time() + REFIRE_GAP_S
+                    waiting[mid] = NO_ARC; last_ok = time.time(); continue      # fires by itself once the ship has turned
                 if not g.get("speed"):
                     (ax, ay, az), lead = beam_aim(track, stay, lag)
                     crossing = crossing or lead > 0
@@ -3811,6 +3839,10 @@ def fire_loop():
             firing = len(guns) - len(waiting)
             if waiting and all(str(w).startswith("out of reach") for w in waiting.values()) and len(waiting) == len(guns):
                 fire["status"] = f"holding fire: {name} at {dist / 1000:,.1f} km, out of reach (~{max(g['reach'] for g in guns.values() if g.get('reach')) / 1000:g} km): get closer"
+                nap(fire, FIRE_TICK); continue
+            if waiting and len(waiting) == len(guns) and NO_ARC in waiting.values():
+                side = arcs.better([ways.get(m) for m, w in waiting.items() if w == NO_ARC])
+                fire["status"] = f"holding fire: no gun can point at {name} from here. " + (f"Turn so it's {side}" if side else "Turn the ship")
                 nap(fire, FIRE_TICK); continue
             fire["status"] = f"{'firing at' if firing else 'holding fire on'} {name} ({d.get('distance', 0)/1000:,.1f} km) · {firing}/{len(guns)} guns" + \
                              (" · " + "; ".join(f"{guns[m]['name']} {w}" for m, w in waiting.items()) if waiting else "") + \
