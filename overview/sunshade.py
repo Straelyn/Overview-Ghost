@@ -8,6 +8,7 @@ import math
 from rockshape import _dot, _sides, _triples
 
 CLEAR_M = 150              # stay this far off the hull that gives the shade
+CLOSE_M = 70               # or this far, when there is no shade otherwise
 EDGE_M = 15                # and this far inside the edge of the shadow
 WEAK_SUN = 0.05            # in a system with several suns: one with less than this share of the strongest one's heat doesn't count
 SUN_WIDTH = 0.03           # a shadow narrows this much per metre behind the hull (a near star is a wide lamp)
@@ -77,7 +78,8 @@ def toward(pos, suns):
 def shade(pieces, pos, suns, r, **k):
     """The nearest spot out of every sun that counts, metres from the ship, or None. k: as for Shadows.best."""
     mid, each = toward(pos, suns)
-    return Shadows(pieces, mid).best(r, also=[Shadows(pieces, u) for u in each] if len(each) > 1 else (), **k)
+    s, also = Shadows(pieces, mid), [Shadows(pieces, u) for u in each] if len(each) > 1 else ()
+    return s.best(r, also=also, **k) or s.best(r, also=also, off=CLOSE_M, **k)      # a small rock's shadow is only wide enough close by
 
 
 class Shadows:
@@ -124,13 +126,13 @@ class Shadows:
                 return False
         return True
 
-    def best(self, r, near=None, reach=None, most=1e9, also=()):
+    def best(self, r, near=None, reach=None, most=1e9, also=(), off=CLEAR_M):
         """The nearest good spot from the ship (at 0, 0, 0). near, reach: it must also have a free line to that rock within reach.
         also: other Shadows it must lie in too."""
         out = []
         for line, low, _, mid, size in self.rows:
             c = (sum(p[0] for p in line) / len(line), sum(p[1] for p in line) / len(line)) if line else (0, 0)
-            k = low - r - CLEAR_M
+            k = low - r - off
             p = [c[0] * self.a[i] + c[1] * self.b[i] + k * self.sun[i] for i in range(3)]
             d = math.hypot(*p)
             if d > most or (near and math.dist(p, near) > reach):

@@ -331,9 +331,10 @@ class Miner:
             return (self.x.call("get_shell_status").get("shell_points") or 0) >= SHELL_MAX
         return True
 
-    def cover(self):
-        """Into the nearest shade here and cool down. Casts out only when there is none or the pilot can't take more."""
-        if self.temp()[1] > self.hot:
+    def cover(self, rock=None):
+        """Into shade and cool down: where the rock stays in range if there is any, its own shadow included, else the nearest.
+        Casts out only when there is none or the pilot can't take more."""
+        if self.temp()[1] > self.hot and not (rock and rock.get("pos") and self.stay(rock)):
             for _ in range(2):
                 spot = None if self.hurt() else self.shade_spot()
                 if not spot:
@@ -360,18 +361,30 @@ class Miner:
         if spot and spot[1] >= 50 and not self.fly_by(spot[0], "shade that stays"):
             raise Heat("the new spot isn't shaded")
 
+    def stay(self, rock):
+        """Beside the rock already: into shade with the rock still in range, behind the rock itself if that is all there is. True when it worked."""
+        me = self.x.call("get_ship_state").get("position")
+        if not me or math.dist(me, rock["pos"]) > 15000 or self.hurt():
+            return False
+        if self.temp()[1] > self.hot or math.dist(me, rock["pos"]) > 2300:
+            to = [rock["pos"][i] - me[i] for i in range(3)]
+            spot = self.shade_spot(to)
+            if not spot or not self.fly_by(spot[0], f"shade by {rock['name']}"):      # its shape can't be read, or misled us: straight behind it
+                me, suns = self.x.call("get_ship_state").get("position"), self.x.suns()
+                if not me or not suns:
+                    return False
+                light, _ = ss.toward(rock["pos"], suns)
+                if not self.fly_by([rock["pos"][i] - DROP_M * light[i] - me[i] for i in range(3)], f"the far side of {rock['name']}"):
+                    return False
+        self.shade = True
+        return True
+
     def go_in(self, rock):
         """Into shade within reach of the rock: by flying when we are beside it already, else by casting. Returns "" or why not."""
         me = self.x.call("get_ship_state").get("position")
-        if me and math.dist(me, rock["pos"]) < 15000:
-            if self.hurt():
-                raise Stop("your pilot is too badly hurt for the heat here")
-            here = self.temp()[1] <= self.hot and math.dist(me, rock["pos"]) < 2300
-            spot = None if here else self.shade_spot([rock["pos"][i] - me[i] for i in range(3)])
-            if here or spot and self.fly_by(spot[0], f"shade by {rock['name']}"):
-                self.shade = True
-                return ""
-        return self.drop_in(rock)
+        if me and math.dist(me, rock["pos"]) < 15000 and self.hurt():
+            raise Stop("your pilot is too badly hurt for the heat here")
+        return "" if self.stay(rock) else self.drop_in(rock)
 
     def read_hold(self):
         """What is on board. While a rock is being worked on, the ore that came in is added to its log line."""
@@ -1132,19 +1145,38 @@ class Miner:
         return got, r
 
     def run_map(self):
-        """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added. Returns (why it ended, good)."""
+        """Map the rock; when it gets too hot, go on from the shade beside it. Returns (why it ended, good)."""
+        rock, done = {"name": self.plan["name"]}, []
+        for turn in range(TURNS + 1):
+            try:
+                try:
+                    return self.sweep(rock, done)
+                except Heat as e:
+                    self.travelled = True
+                    if turn == TURNS:
+                        return self.leave(str(e), rock), False
+                    self.cover(rock)
+            except Stop as e:
+                return self.leave(str(e), rock) if self.shade else str(e), e.good
+
+    def sweep(self, rock, done):
+        """Sweep the Material Analyzer over the side of the rock that faces us and note what each aim added. Always ends with Stop or Heat.
+        rock: gets its place; done: the spots looked at so far."""
         ball, name, out, share = self.plan["ball"], self.plan["name"], [], 0.0
         try:
+            self.temp()
             an = self.x.analyzers()
             if not an:
                 raise Stop("no Material Analyzer is fitted and online")
             m = an[0]
-            v, ships = self.danger()
             at = self.at(ball)
             at = at and self.spot(at)
-            if at and (self.x.sun_k(at) or 0) > self.hot and self.warm()[1] > self.hot:
-                why = self.go_in({"pos": at, "name": name})
-                ball = None if why else self.locate({"pos": at, "name": name})
+            if at:
+                rock["pos"] = at
+            v, ships = self.danger()
+            if at and (self.x.sun_k(at) or 0) > self.hot:
+                why = self.go_in(rock)
+                ball = None if why else self.locate(rock)
                 if not ball:
                     raise Stop(why or "it isn't there any more")
             if not self.approach(ball, name, v, ships):
@@ -1162,6 +1194,7 @@ class Miner:
             u, cd = d["direction"], d.get("centre_distance") or d["distance"]
             r = max(50.0, cd - d["distance"] - (self.x.call("get_ship_state").get("radius") or 0))
             spots = rs.patches(self.look(ball, d, time.time()) or rs.disc(u, r, rs.PATCH_M), u, MAP_MOST)
+            spots = [p for p in spots if all(math.dist(p, q) > rs.PATCH_M / 2 for q in done)]
             self.gather(ball); self.scan_start()          # a Shocked rock is several pieces, and the beam scans whichever it meets
             had, _ = self.analysis(ball)
             old = self.x.memory.map_of(ball) or []
@@ -1186,17 +1219,10 @@ class Miner:
                     if sum(more.values()) < 0.2 * max(5, sum(got.values())):
                         break
                     self.x.sleep(MAP_MORE_S); self.halted()
-                out.append({"at": [round(c, 1) for c in p], "got": got})
+                out.append({"at": [round(c, 1) for c in p], "got": got}); done.append(p)
                 if share >= 0.995:
                     break
-            raise Stop(f"{name}: {len(out)} spots, {share:.0%} analyzed", good=True)
-        except Heat as e:
-            self.travelled = True
-            for k in list(self.x.held):
-                self.let_go(k)
-            return self.leave(str(e)), False
-        except Stop as e:
-            return str(e), e.good
+            raise Stop(f"{name}: {len(done)} spots, {self.analysis(ball)[1].get('share') or share:.0%} analyzed", good=True)
         finally:
             for k in list(self.x.held):
                 self.let_go(k)
@@ -1260,7 +1286,7 @@ class Miner:
                             except Heat as e:                 # the rock's shadow got too small: cool off and come back for the rest
                                 end, turns = str(e), turns + 1
                                 self.finish(end)
-                                self.cover()
+                                self.cover(rock)
                                 if turns <= TURNS:
                                     continue
                                 why = "too little shade left there"
@@ -1285,6 +1311,12 @@ class Miner:
                     if misses >= 4:
                         raise Stop(f"{misses} rocks in a row didn't work out ({why})")
                     rock = {}
+                except Heat as e:                         # before or between the cutting
+                    turns += 1
+                    self.travelled = True                 # wherever you started it: don't stay in this sun
+                    if turns > TURNS:
+                        return self.leave(str(e), rock), False
+                    self.cover(rock)
                 except Moved:                             # hid from an NPC: back to the same rock and what floats around it
                     self.takes.clear(); self.came = time.time()
                     if rock.get("ball") and not self.at(rock["ball"]):
@@ -1292,20 +1324,17 @@ class Miner:
                         if stop:
                             raise Stop(left, good="hold full" in left)
                     continue
-        except Heat as e:
-            self.travelled = True                         # wherever you started it: don't stay in this sun
-            return self.leave(str(e)), False
         except Stop as e:
-            return self.leave(str(e)), e.good
+            return self.leave(str(e), rock), e.good
 
-    def leave(self, why):
+    def leave(self, why, rock=None):
         """Never end a job parked in the sun, unless you took over."""
         trouble = "attacking" in why or "locking" in why or "taking damage" in why or "another player" in why or "hostile" in why and (self.travelled or self.cutting)
         if self.x.stopped() or "you took" in why or "take over" in why or "moved away" in why or not (self.travelled or trouble):
             return why
         if not trouble and (self.temp()[1] > self.hot or self.shade):
             try:
-                self.cover()
+                self.cover(rock)
                 return why
             except Stop as e:
                 return f"{why}. {e}"

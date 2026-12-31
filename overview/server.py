@@ -1855,10 +1855,6 @@ def suns_pos(sysid):
     return sun_cache[sysid]
 
 
-def sun_pos(sysid):
-    return next(iter(suns_pos(sysid)), None)
-
-
 def sun_heat(k, pos, suns):
     """How hot it is at pos in full sun. The suns' heat adds up (T^4 = k^4 x the sum of 1/d^2): fits 8 sites of a system with three
     suns to 0.5 K with a strength for each, to 17 K with one for all, as here (2026-12-31)."""
@@ -1867,7 +1863,7 @@ def sun_heat(k, pos, suns):
 
 def suns_gap(me, to, suns):
     """sun_gap for the sun this line comes closest to, those on the way first."""
-    return min((sun_gap(me, to, s) for s in suns), key=lambda g: (not g[1], g[0]))
+    return min((sun_gap(me, to, s) for s in suns), key=lambda g: (not g[1], g[0]), default=(0, False))
 
 
 def shade_geom(ship, ball):
@@ -2352,9 +2348,9 @@ def hull_risk():
 def gate_check(p, me):
     """The quote plus what could go wrong on this line: {.., risks: [text]}; not ok when it must not be flown."""
     q = dict(cast_quote(p, me), risks=[], notes=[])
-    sun = sun_pos((gp.call("get_ship_state")).get("solar_system_id"))
-    if sun:
-        near, passing = sun_gap(me, p["pos"], sun)
+    suns = suns_pos((gp.call("get_ship_state")).get("solar_system_id"))
+    if suns:
+        near, passing = suns_gap(me, p["pos"], suns)
         if passing and (near < SUN_FLOWN_M or near < SUN_NEVER_M and not ap.whole(q)):
             q["notes"].append("goes around the sun with an extra cast, so about twice the fuel")
             return q
@@ -2426,18 +2422,16 @@ class PilotTools:
         g = next((l for l in gp.call("list_landmarks", kind="stargate").get("landmarks") or [] if (l.get("distance") or 0) < HULL_CLEAR_M), None)
         return g or (near_hull() if client["pid"] == self.pid else None)
 
-    def sun(self):
-        return sun_pos(gp.call("get_ship_state").get("solar_system_id"))
+    def suns(self):
+        return suns_pos(gp.call("get_ship_state").get("solar_system_id"))
 
     def unsafe(self, me, to):
-        sun = self.sun()
-        near, passing = sun_gap(me, to, sun) if sun else (0, False)
+        near, passing = suns_gap(me, to, self.suns())
         return f"the way to the gate runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first" if passing and near < SUN_FLOWN_M else ""
 
     def sunny(self, me, to):
         """Does this line pass near enough to the sun that going around may help?"""
-        sun = self.sun()
-        near, passing = sun_gap(me, to, sun) if sun else (0, False)
+        near, passing = suns_gap(me, to, self.suns())
         return passing and near < SUN_NEVER_M
 
     def changed(self):
@@ -2609,9 +2603,9 @@ def toward_plan(p):
             plan["risks"].append(f"{plan['torches']} Torches left after this, about {plan['casts'] * laid} needed to get there: you could be stranded")
     elif plan["casts"] and (q.get("fuel_kg") or 0) * (plan["casts"] + 1) > (q.get("fuel_held_kg") or 0):
         plan["risks"].append("not enough fuel for the casts after this one: you could be stranded")
-    sun = sun_pos(here)
-    if sun:
-        near, passing = sun_gap(me, [me[i] + u[i] * 1e15 for i in range(3)], sun)
+    suns = suns_pos(here)
+    if suns:
+        near, passing = suns_gap(me, [me[i] + u[i] * 1e15 for i in range(3)], suns)
         if passing and near < SUN_NEVER_M:
             return no(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
         if passing and near < SUN_NEVER_M * 10:

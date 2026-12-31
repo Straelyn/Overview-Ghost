@@ -353,6 +353,26 @@ class Mine(unittest.TestCase):
         self.run_it(g, {"ball": "1", "name": "Ingot"})
         self.assertTrue(any("shade by Ingot" in s for s in self.said), self.said); self.assertEqual((g.casts, g.harm, g.lit()), (0, 0, False))
 
+    def test_map_that_gets_hot_goes_on_from_behind_the_rock(self):
+        """The rock's own shade is the only one in range: there, not out of the site; the map is finished from it."""
+        for blind in (False, True):
+            g = Blocks(); g.sun_k = lambda pos: 715; g.rocks["1"]["pos"] = [6000.0, 0, 0]; g.pos = [5000.0, 700.0, 0]; g.k = 400.0
+            def lit(): return not (g.pos[0] > 6000 and math.hypot(g.pos[1], g.pos[2]) < 190)
+            g.c_get_temperature = lambda: {"internal": g.k, "external": 715 if lit() else 60, "overheat_at": 500}
+            tick = g.pass_time
+            def pass_time(s): tick(s); g.k = min(715, g.k + 3.5 * s) if lit() else max(60, g.k - 5 * s)
+            g.pass_time = pass_time
+            if blind: g.c_get_collision_shapes = lambda **k: {"code": "unavailable"}
+            why, good = self.run_it(g, {"ball": "1", "name": "Ingot", "map": True})
+            self.assertTrue(good, why); self.assertEqual(g.casts, 0); self.assertFalse(lit()); self.assertGreater(len(g.known), 20); self.assertLess(g.k, 500)
+            self.assertLess(math.dist(g.pos, g.rocks["1"]["pos"]), 2300)
+
+    def test_a_hot_start_beside_the_rock_hides_behind_it(self):
+        for k in (400, 470, 505):
+            g = Hot([("1", "Ingot", [50000.0, 0, 0], 9000)], cap=1e6); g.gives["Ingot"] = "Bloom"; g.pos = [49000.0, 900.0, 0]; g.k = k
+            g.at[200] = lambda g=g: self.assertEqual((g.casts, g.lit()), (0, False)); g.at[201] = lambda g=g: setattr(g, "stop", True)
+            self.run_it(g, {"ball": "1", "name": "Ingot"}); self.assertLess(g.harm, 60); self.assertTrue(g.stop)
+
     def test_shade_from_two_suns(self):
         box = [[a, b, c] for a in (900, 1300) for b in (-250, 250) for c in (-250, 250)]
         suns = [[1e10, 1.4e9, 0], [1e10, -1.4e9, 0], [0, 7e10, 0]]
@@ -361,7 +381,7 @@ class Mine(unittest.TestCase):
         self.assertTrue(p); self.assertTrue(all(sunshade.Shadows([box], u).cover(p, 41) >= 15 for u in each))
 
     def test_started_in_the_heat_gets_out(self):
-        g = Hot([("1", "Ingot", [50000.0, 0, 0], 600)]); g.k = 505
+        g = Hot([("1", "Ingot", [50000.0, 0, 0], 600)]); g.k = 505; g.gives["Ingot"] = "Bloom"
         self.run_it(g, {"ball": "1", "name": "Ingot"}); self.assertFalse(g.lit()); self.assertLess(g.harm, 60)
 
     def test_heals_at_thirty(self):

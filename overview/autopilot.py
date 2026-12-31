@@ -58,16 +58,30 @@ def whole(q):
     return q.get("arrival") is None or q["arrival"] >= SAFE and not (q.get("break_chance") or 0) > 1 - SAFE
 
 
-def around(me, to, sun):
+def around(me, to, sun, turn=0.0):
     """A spot in open space to cast to first when the sun stands on the way: square to the line, no closer to the sun than
-    either end, so it's no hotter there and both casts pass well clear."""
+    either end, so it's no hotter there and both casts pass well clear. turn: radians round the line from the nearest such spot."""
     u = unit([to[i] - me[i] for i in range(3)])
     k = sum((sun[i] - me[i]) * u[i] for i in range(3))
     side = [me[i] + u[i] * k - sun[i] for i in range(3)]
     if math.hypot(*side) < 1000:                          # dead in the middle: any side will do
         side = [u[1], -u[0], 0] if abs(u[2]) < .9 else [0, u[2], -u[1]]
     n, r = unit(side), max(math.dist(me, sun), math.dist(to, sun))
-    return [sun[i] + n[i] * r for i in range(3)]
+    w = [u[1] * n[2] - u[2] * n[1], u[2] * n[0] - u[0] * n[2], u[0] * n[1] - u[1] * n[0]]
+    return [sun[i] + (n[i] * math.cos(turn) + w[i] * math.sin(turn)) * r for i in range(3)]
+
+
+def arounds(me, to, suns):
+    """Every such spot worth trying in a system with one or more suns, none of them much nearer to any sun than both ends are."""
+    line = unit([to[i] - me[i] for i in range(3)])
+    def off(s):
+        k = sum((s[i] - me[i]) * line[i] for i in range(3))
+        return math.dist(s, [me[i] + line[i] * k for i in range(3)])
+    for sun in sorted(suns, key=off):
+        for deg in (0, 45, -45, 90, -90, 135, -135, 180):
+            via = around(me, to, sun, math.radians(deg))
+            if all(math.dist(via, s) >= .9 * min(math.dist(me, s), math.dist(to, s)) for s in suns):
+                yield via
 
 
 class Pilot:
@@ -168,10 +182,9 @@ class Pilot:
         return self.x.call("get_cast_quote", **a)
 
     def detour(self, me, pos, no, name):
-        """One extra cast that takes us round the sun. no: why the straight way isn't safe."""
-        sun = self.x.sun()
-        via = around(me, pos, sun) if sun else None
-        if not via or self.x.unsafe(me, via) or self.x.unsafe(via, pos):
+        """One extra cast that takes us round the sun, clear of every other one too. no: why the straight way isn't safe."""
+        via = next((v for v in arounds(me, pos, self.x.suns()) if not self.x.unsafe(me, v) and not self.x.unsafe(v, pos)), None)
+        if not via:
             raise Stop(no)
         self.x.say(f"autopilot: the sun is in the way to {name}, going around it with an extra cast")
         self.clear(None, via)
