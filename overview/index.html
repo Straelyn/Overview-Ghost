@@ -660,7 +660,8 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
 
   const route = data && data.route, nextGate = o => !!(route && route.next && isGate(o) && String(o.name||'').includes('('+route.next.name+')'));
   const onSigs = TABS[ui.tab][0]==='Sigs', onRocks = TABS[ui.tab][0]==='Mining';
-  const nMem = !mem ? drawSigMemory(false) : onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
+  const onStruct = TABS[ui.tab][0]==='Structures';
+  const nMem = onStruct && !mem ? drawSentries(q, maxd) : !mem ? drawSigMemory(false) : onRocks ? drawRockMemory(q, maxd) : drawSigMemory(onSigs, q, maxd);
   if (mem) rows = [];
   let nPlaces = 0;
   if (onPlaces) nPlaces = drawPlaces(P, q);
@@ -680,7 +681,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   $('pairb').hidden = !needPair && !pr.running;
   $('pairb').disabled = !!pr.running;
   $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
-  if ((onPlaces && data && nPlaces) || ((onSigs || onRocks) && nMem)){ ban.hidden = true; }
+  if ((onPlaces && data && nPlaces) || ((onSigs || onRocks || onStruct) && nMem)){ ban.hidden = true; }
   else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
   else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
@@ -1067,6 +1068,27 @@ $('mrows').onclick = async e => {
   if (a==='clear') delete mOpen[id];
   if (a==='forget') for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id);
 };
+// ---------- your sentries at other sites, under the structures around you ----------
+function drawSentries(q, maxd){
+  const el = $('mrows'), S = (data && data.sentries) || {rows:[]}, s = (data && data.ship) || {}, jobOn = !!((data && data.job) || {}).running;
+  const list = S.rows.filter(e=>!e.live).map(e=>({e, d:e.pos ? placeDist(e) : null, here:e.sys===s.solar_system_id}))
+    .filter(x=>(!q || [x.e.name,x.e.type,x.e.site,x.e.sys_name,'sentry'].join(' ').toLowerCase().includes(q)) && (x.d==null || x.d<=maxd));
+  list.sort((a,b)=>b.here-a.here || (a.d??Infinity)-(b.d??Infinity) || a.e.sys-b.e.sys);
+  const btn = (k,label,title) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${jobOn && k.startsWith('goto')?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
+  let html = list.length ? `<tr class="mhd"><td colspan="8">Your sentries elsewhere <i>${list.length}</i></td></tr>` : '';
+  html += list.map(({e,here})=>{
+    const where = [!here && (e.sys_name || 'system '+e.sys), e.site].filter(Boolean).join(' · ') || (e.pos ? 'in this system' : '');
+    return `<tr data-w="${esc(e.name)}"><td class="ic">${icon({group_name:'Payload',type_name:e.type})}</td><td class="r md"></td>`+
+      `<td class="nm" title="${esc(e.pos ? 'last seen '+new Date(e.seen*1000).toLocaleString('en-US') : 'The game says it is out there, but not where. Its spot is remembered as soon as the overview shows it once.')}"><b>${esc(e.name)}</b>${e.seen ? ` <span class="gt">${ago(e.seen)}</span>` : ''}${e.state ? ` <span class="gt">${esc(e.state)}</span>` : ''}</td>`+
+      `<td class="gk" colspan="2" title="${esc(where)}">${esc(where)}${e.pos ? '' : `${where?' · ':here?'in this system · ':''}spot not known yet`}</td><td class="mb" colspan="3">`+
+      (here && e.pos ? btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 400 km away (shows the fuel first), Leaps when it is over 20 km')+btn('point|'+e.id,'Point at','Draw a line toward it') : '')+'</td></tr>'+
+      (kNote && kSure==='goto|'+e.id ? `<tr><td class="kt" colspan="8"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : '');
+  }).join('');
+  if (S.error) html += `<tr class="mhd"><td colspan="8"><i>${esc(S.error)}</i></td></tr>`;
+  if (el._h !== html){ el.innerHTML = html; el._h = html; }
+  el.querySelectorAll('.md').forEach((c,i)=>{ c.textContent = list[i].d!=null ? dist(list[i].d) : '—'; });
+  return html ? 1 : 0;
+}
 // ---------- remembered rocks ----------
 let kSure = null, kSureText = '', kNote = null, kOpen = {};              // like mSure and mOpen, for the Mining tab
 function drawRockMemory(q, maxd){
@@ -1116,7 +1138,7 @@ async function rockMemBtn(k){
   const ask = (text, ms, note) => { kSure = k; kSureText = text; kNote = note || null; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, ms); };
   if ((a==='clear' || a==='forget') && kSure!==k){ ask('Sure?', 3000); return; }
   if (a==='goto' && kSure!==k){
-    const e = data.rockmem.here.find(x=>x.id===id), d = e ? placeDist(e) : 0;
+    const e = data.rockmem.here.concat((data.sentries||{rows:[]}).rows).find(x=>x.id===id), d = e ? placeDist(e) : 0;
     if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('rmem_quote', {id}); if (r.code) return;

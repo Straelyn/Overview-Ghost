@@ -16,6 +16,7 @@ import damage as dm
 import arcs
 import guard as gd
 import rockmem as rm
+import sentries
 import mining as mn
 import handmine
 import minelog
@@ -1304,6 +1305,26 @@ def rock_stop(e, me):
     return {"name": e["name"], "sys": e["sys"], "sys_name": e["sys_name"], "pos": [e["pos"][i] + u[i] * ROCK_SHORT_M for i in range(3)]}
 
 
+my_sentries = sentries.Book(os.path.join(DATA, "sentries.json"))      # where your own sentries stand, in this system and others
+
+
+def note_sentries(pid, ship, objs, now):
+    """Marks your own sentries on the overview (Fire leaves them alone) and remembers where they are."""
+    try:
+        my_sentries.observe(pid, ship, objs, now, lambda: gp.call("list_my_structures"), ship.get("solar_system_name"))
+        if my_sentries.lacks_site(pid):
+            name = site_here(ship)
+            if name:
+                my_sentries.at_site(pid, name, now)
+    except Exception as e:                # never worth losing the overview over
+        my_sentries.error = f"sentries: {type(e).__name__}: {e}"
+
+
+def sentry_rows():
+    names = {p["sys"]: p["sys_name"] for p in own_places.list if p.get("sys_name")}
+    return {"rows": my_sentries.rows(client["pid"], dict(names, **{k: v for k, v in sys_names.items() if v})), "error": my_sentries.error}
+
+
 def sun_risks(me, to):
     """What the suns do to a cast there, in words. [] when nothing, or when the game doesn't say."""
     out = []
@@ -1327,7 +1348,15 @@ def rmem_cmd(cmd, req):
     if cmd == "rmem_clear":
         n = rock_memory.clear(int(req.get("sys") or 0))
         return {"note": f"forgot {n} rock{'' if n == 1 else 's'}"}
-    e = rock_memory.get(str(req.get("id") or ""))
+    eid = str(req.get("id") or "")
+    if eid.startswith("sentry:"):
+        e = my_sentries.get(client["pid"], eid)
+        if not e or not e["pos"]:
+            return {"code": "gone", "message": "that sentry's spot isn't known"}
+        if cmd not in ("rmem_point", "rmem_quote", "rmem_goto"):
+            return {"code": "not_allowed"}
+    else:
+        e = rock_memory.get(eid)
     if not e:
         return {"code": "gone", "message": "that rock isn't remembered any more"}
     if cmd == "rmem_forget":
@@ -1430,6 +1459,7 @@ def poll():
                 if client["pid"] != now_on:
                     continue
             repair_look(now_on)
+            note_sentries(now_on, ship, objs, now)
             remember_and_match(objs, ship, sigs["list"], now, sig_known)
             kos = flag_hostiles(objs)
             if client["pid"] != now_on:
@@ -5464,6 +5494,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, route=route_view(), job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
                                                    cut={"on": cut["on"], "status": cut["status"]}, mining=mining["on"], minelog={"rows": mine_log.summary(), "error": mine_log.error},
+                                                   sentries=sentry_rows(),
                                                    rockmem=rock_memory.info((state.get("ship") or {}).get("solar_system_id")),
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
