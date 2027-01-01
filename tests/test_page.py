@@ -1,5 +1,5 @@
 """The page's settings outlive the window. Run: py -m unittest tests.test_page"""
-import http.server, json, os, sys, tempfile, threading, unittest, urllib.request
+import http.server, json, os, re, sys, tempfile, threading, unittest, urllib.request
 from unittest import mock
 H = os.path.dirname(os.path.abspath(__file__))
 for d in ("..", os.path.join("..", "overview")): sys.path.insert(0, os.path.join(H, d))
@@ -26,6 +26,12 @@ class Page(unittest.TestCase):
     def test_rubbish(self):
         self.assertIn("code", self.save([1])); self.assertIn("code", self.save({"x": "a" * 70000})); self.assertFalse(os.path.exists(self.f))
         open(self.f, "w").write("{broken"); self.assertEqual(self.get(), "")
+
+    def test_narrow_windows_never_hide_the_buttons(self):
+        """2.7.0 and 2.7.1 hid Go to and Mine on remembered rocks in windows under 820 px."""
+        with open(os.path.join(ov.RES, "index.html"), encoding="utf-8") as f: css = f.read().split("</style>")[0]
+        bad = [s for sel in re.findall(r"([^{}]+)\{display:none\}", css) for s in sel.split(",") if "#mrows td:nth-child" in s and ":not(.mb)" not in s]
+        self.assertEqual(bad, [])
 
     def test_the_page_loads_it_first(self):
         h = open(os.path.join(ov.RES, "index.html"), encoding="utf-8").read(); self.assertLess(h.index('src="/page.js"'), h.index("localStorage.getItem('gp-overview')"))
