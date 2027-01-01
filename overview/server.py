@@ -1327,6 +1327,36 @@ def sentry_rows():
     return {"rows": my_sentries.rows(client["pid"], {**names, **{k: v for k, v in list(sys_names.items()) if v}}), "error": my_sentries.error}
 
 
+# ---------- what the page remembers ----------
+# The app's window is a private one: it forgets its own storage when it closes. So the page's settings (columns, widths,
+# sorting, distances...) are kept here, and handed back before the page starts.
+PAGE_FILE, PAGE_MAX = os.path.join(DATA, "page.json"), 60000
+page_lock = threading.Lock()
+
+
+def page_save(ui):
+    if not isinstance(ui, dict) or len(json.dumps(ui)) > PAGE_MAX:
+        return {"code": "bad_request", "message": "those settings can't be saved"}
+    with page_lock:
+        tmp = PAGE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ui, f)
+        os.replace(tmp, PAGE_FILE)
+    return {"saved": True}
+
+
+def page_js():
+    """A script for the top of the page: fills an empty storage with what was saved."""
+    try:
+        with open(PAGE_FILE, encoding="utf-8") as f:
+            ui = json.load(f)
+        if not isinstance(ui, dict):
+            return ""
+    except (OSError, ValueError):
+        return ""
+    return "if (!localStorage.getItem('gp-overview')) localStorage.setItem('gp-overview', " + json.dumps(json.dumps(ui)) + ");"
+
+
 # ---------- the sites you can cast to ----------
 SITES_S, SITES_SOON_S, SITES_MOVED_M = 60, 6, 1e9      # the list is read this often while it is open, and sooner once you are somewhere else
 SITES_OPEN_S = 8
@@ -5626,6 +5656,8 @@ class H(BaseHTTPRequestHandler):
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
                                                    places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]))))
+        if self.path.split("?")[0] == "/page.js":
+            return self._send(200, page_js(), "text/javascript; charset=utf-8")
         if self.path.startswith("/sound/"):
             f = sound_file(self.path.split("/")[2].split("?")[0])
             if not f:
@@ -5645,6 +5677,11 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
+        if cmd == "page_save":
+            try:
+                return self._send(200, json.dumps(page_save(req.get("ui"))))
+            except OSError as e:
+                return self._send(200, json.dumps({"code": "failed", "message": f"not saved: {e}"}))
         if cmd in ("stop_travel", "cease") and req.get("for") and req["for"] != client["pid"]:
             pid = req["for"]                     # the view just moved on: stop the character the page still showed as well
             for slot in (fire, cut) + ((job, gtfo) if cmd == "stop_travel" else ()):

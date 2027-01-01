@@ -458,6 +458,7 @@
     <i class="edge nw" data-edge="nw"></i><i class="edge ne" data-edge="ne"></i><i class="edge sw" data-edge="sw"></i></div>
   <div class="grip ovonly" id="grip" data-edge="se"></div>
 </div>
+<script src="/page.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -594,7 +595,8 @@ const MINE = ['tab','tabName','mem','sort','up','ssort','sup','v2'];      // whi
 if (PANEL){ ui.tabName = 'Places'; ui.tab = TABS.findIndex(t=>t[0]==='Places'); ui.mem = 0; }
 document.body.classList.add(...(PANEL ? ['inhub','p-'+PANEL] : ['lean']));
 const save = () => { const o = {...ui}; if (PANEL){ const was = JSON.parse(localStorage.getItem('gp-overview') || '{}'); for (const k of MINE) if (k in was) o[k] = was[k]; else delete o[k]; }
-  localStorage.setItem('gp-overview', JSON.stringify(o)); };
+  const s = JSON.stringify(o); if (s===localStorage.getItem('gp-overview')) return; localStorage.setItem('gp-overview', s);
+  fetch('/act',{method:'POST',keepalive:true,body:JSON.stringify({cmd:'page_save',ui:o})}).catch(()=>{}); };      // the window forgets its storage when it closes: the app keeps it
 addEventListener('storage', e => { if (e.key!=='gp-overview' || !e.newValue) return; const n = JSON.parse(e.newValue); for (const k of MINE) delete n[k]; Object.assign(ui, n); drawSegs(); if (document.activeElement!==$('scoopkm')) $('scoopkm').value = ui.scoop || '5'; drawVol(); drawSnd(); render(); });
 const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS.find(g=>g[0]==='All'); return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
 function openView(v){ ui.tabName = v[1]; ui.mem = v[2] ? 1 : 0; ui.tab = TABS.findIndex(t=>t[0]===v[1]); save(); render(); }
