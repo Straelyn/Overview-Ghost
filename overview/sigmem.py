@@ -6,6 +6,10 @@ What the game's own data showed (2026-12-29):
 - a lone signature's center sits on a 10 km grid, so it stays put however the ship moves; a group's is its members' average
 - scan_id and title stay the same while the same objects are in it, and change when objects join or leave
 - the blur radius of one signature changes from read to read, so it says little about the center
+
+Kept for learning which signatures are worth a scan: the strongest bars, how near the ship came, how many reads it was
+in, the site, and how far off and how strong it was when it resolved. hint() tells what signatures of that size turned
+out to be before, counted from this list alone.
 """
 import json, math, os, re, threading, time, uuid
 
@@ -18,6 +22,12 @@ EARLY_S = 8                # an object may be listed this long before its signat
 LATE_S = 15                # and this long after
 KEEP_MAX = 3000            # over all systems; the oldest ones never identified go first
 WHAT_MAX = 20
+SITE_M = 1e7               # signatures farther from the ship than this aren't put down to the site it is at
+HINT_MIN_N = 20            # no hint from fewer identified signatures of that size
+HINT_SHARE = 0.5           # and only for what at least this share of them held
+SIZES = ((1, 1), (2, 5), (6, 10 ** 9))      # how many objects a signature stands for, as the hints count them
+KINDS = (("wreck", "wrecks"), ("drone", "drones"), ("conservator structure", "Watchers"), ("debris", "wrecks"), ("salvage", "wrecks"),
+         ("container", "loot"), ("asteroid", "rocks"), ("regolith", "rocks"), ("modular", "ships"))      # words in a group's name; the first that fits
 SAVE_S = 60                # "last seen" times alone are written this often; anything else at once
 
 
@@ -39,7 +49,7 @@ def thing(o, me):
         return None
     return {"ball": str(o.get("ball_id")), "name": str(name)[:80], "type": str(o.get("type_name") or "")[:80],
             "group": str(o.get("group_name") or "")[:80], "pos": _point(me, _dir(o["azimuth"], o["elevation"]), o["distance"]),
-            "off": o["distance"] * 0.002}            # bearings come in steps of 0.1 degree
+            "d": o["distance"], "off": o["distance"] * 0.002}            # bearings come in steps of 0.1 degree
 
 
 def reading(sg, me, slack):
@@ -50,7 +60,7 @@ def reading(sg, me, slack):
     bars = sg.get("bars")
     return {"scan_id": str(sg.get("scan_id")), "title": str(sg.get("title") or "Signature")[:40], "count": int(sg.get("count") or 1),
             "bars": {str(k)[:12]: round(float(v), 3) for k, v in bars.items() if isinstance(v, (int, float))} if isinstance(bars, dict) else {},
-            "blur": round(sg.get("radius") or 0), "pos": _point(me, d, dist), "slack": slack}
+            "blur": round(sg.get("radius") or 0), "pos": _point(me, d, dist), "slack": slack, "d": dist}
 
 
 def in_cell(sig, th):
@@ -79,9 +89,25 @@ def label(e):
     return ("= " if e["sure"] else "likely ") + text
 
 
+def kind(w):
+    g = w["group"].lower()
+    if g == "spawn container":                            # Freighter Wreck, Damaged Drifting Cache: never a drone you shot
+        return "loot"
+    return next((k for word, k in KINDS if word in g), "other things")
+
+
+def size(count):
+    return next(i for i, (a, b) in enumerate(SIZES) if a <= count <= b)
+
+
+def stronger(a, b):
+    return {k: max(a.get(k, 0), b.get(k, 0)) for k in {**a, **b}}
+
+
 class Memory:
     def __init__(self, path):
         self.path, self.lock, self.all, self.saved_t, self.error = path, threading.RLock(), {}, 0, ""
+        self.odds = None                                  # what each size turned out to be; worked out again after a change
         self.reset()
         try:
             with open(path, encoding="utf-8") as f:
@@ -101,7 +127,10 @@ class Memory:
     def _clean(e):
         what = [{"ball": str(w["ball"]), "name": str(w["name"]), "type": str(w.get("type") or ""), "group": str(w.get("group") or ""),
                  "pos": [float(v) for v in w["pos"]]} for w in e["what"]]
-        return {"id": str(e["id"]), "sys": int(e["sys"]), "sys_name": str(e.get("sys_name") or ""), "title": str(e["title"]),
+        at = e.get("at")
+        return {"peak": dict(e.get("peak") or e.get("bars") or {}), "near": e.get("near"), "looks": int(e.get("looks") or 0), "site": str(e.get("site") or ""),
+                "at": {"d": float(at["d"]), "bars": dict(at.get("bars") or {})} if at else None,
+                "id": str(e["id"]), "sys": int(e["sys"]), "sys_name": str(e.get("sys_name") or ""), "title": str(e["title"]),
                 "aka": [str(a) for a in e.get("aka") or []], "scan_id": str(e["scan_id"]), "count": int(e["count"]),
                 "bars": dict(e.get("bars") or {}), "blur": e.get("blur") or 0, "pos": [float(v) for v in e["pos"]], "slack": float(e.get("slack") or 0),
                 "first": float(e["first"]), "seen": float(e["seen"]), "what": what, "sure": bool(e.get("sure")), "known": e.get("known")}
@@ -119,6 +148,7 @@ class Memory:
 
     # ---------- saving ----------
     def _save(self):
+        self.odds = None
         if len(self.all) > KEEP_MAX:
             old = sorted((e for e in self.all.values() if e["id"] not in self.live), key=lambda e: (bool(e["what"]), e["seen"]))
             for e in old[:len(self.all) - KEEP_MAX]:
@@ -134,9 +164,10 @@ class Memory:
         self.saved_t = time.time()
 
     # ---------- one pass ----------
-    def observe(self, ship, objects, sigs, now, dt=0.0, whole=True, sys_name=None):
+    def observe(self, ship, objects, sigs, now, dt=0.0, whole=True, sys_name=None, site=None):
         """objects: the overview's rows. sigs: a fresh list_signatures list, or None when it wasn't read this pass.
         dt: seconds between the ship's position and the signature read. whole: the rows are the full list.
+        site: the name of the site the ship is at, when known.
         Returns {scan_id: entry} for the signatures live right now."""
         me, sysid = ship.get("position"), ship.get("solar_system_id")
         if not me or not sysid:
@@ -151,7 +182,7 @@ class Memory:
                 v = ship.get("velocity") or [0, 0, 0]
                 at = [me[i] + v[i] * dt for i in range(3)]
                 slack = math.hypot(*v) * 0.5              # half a second of travel: reads aren't instant
-                changed = self._read_sigs([r for r in (reading(s, at, slack) for s in sigs) if r], now, sys_name)
+                changed = self._read_sigs([r for r in (reading(s, at, slack) for s in sigs) if r], now, sys_name, site)
             changed |= self._work_out(now)
             if changed or (self.live and time.time() - self.saved_t > SAVE_S):
                 self._save()
@@ -167,7 +198,7 @@ class Memory:
         self.came = [x for x in self.came if now - x[0] <= EARLY_S + LATE_S + 30]
         self.went = [x for x in self.went if now - x[0] <= LATE_S and x[1]["ball"] not in cur]
 
-    def _read_sigs(self, sigs, now, sys_name):
+    def _read_sigs(self, sigs, now, sys_name, site=None):
         changed, taken, live = False, set(), {}
         here = [e for e in self.all.values() if e["sys"] == self.sys]
         found = {}
@@ -197,12 +228,16 @@ class Memory:
             e = found.get(n)
             if not e:
                 e = {"id": uuid.uuid4().hex[:12], "sys": self.sys, "sys_name": "", "title": s["title"], "aka": [], "scan_id": s["scan_id"],
-                     "pos": s["pos"], "slack": s["slack"], "first": now, "what": [], "sure": False, "known": None}
+                     "pos": s["pos"], "slack": s["slack"], "first": now, "what": [], "sure": False, "known": None,
+                     "peak": {}, "near": None, "looks": 0, "site": "", "at": None}
                 self.all[e["id"]] = e
                 changed = True
             if s["slack"] <= e["slack"] or math.dist(e["pos"], s["pos"]) > SAME_M + s["slack"] + e["slack"]:
                 e.update(pos=s["pos"], slack=s["slack"])  # the reading taken at the lowest speed is the best one
-            e.update(count=s["count"], bars=s["bars"], blur=s["blur"], seen=now, sys_name=sys_name or e["sys_name"])
+            e.update(count=s["count"], bars=s["bars"], blur=s["blur"], seen=now, sys_name=sys_name or e["sys_name"],
+                     peak=stronger(e["peak"], s["bars"]), near=s["d"] if e["near"] is None else min(e["near"], s["d"]), looks=e["looks"] + 1)
+            if site and s["d"] <= SITE_M:
+                e["site"] = site
             live[e["id"]] = s
             self.waiting.pop(e["id"], None)
             if not e["what"] or not e["sure"]:
@@ -261,6 +296,8 @@ class Memory:
                 w["named"] = exact
             else:
                 self._name(e, [x[1] for _, x in rows], now, add=True)
+            if w["sig"]["count"] == 1 or not e["at"]:     # a group: when its first member came out
+                e["at"] = {"d": min(x[1]["d"] for _, x in rows), "bars": w["sig"]["bars"]}
             used = {id(x) for _, x in rows}
             self.came = [x for x in self.came if id(x) not in used]
             changed = True
@@ -277,10 +314,35 @@ class Memory:
                        key=lambda h: math.dist(h["pos"], e["pos"]), default=None)
             if heir:
                 heir["aka"] = [a for a in dict.fromkeys(heir["aka"] + e["aka"] + [e["title"]]) if a != heir["title"]][-8:]
-                heir["first"] = min(heir["first"], e["first"])
+                heir.update(first=min(heir["first"], e["first"]), peak=stronger(heir["peak"], e["peak"]), looks=heir["looks"] + e["looks"],
+                            near=min((v for v in (heir["near"], e["near"]) if v is not None), default=None), site=heir["site"] or e["site"])
                 del self.all[i]
                 changed = True
         return changed
+
+    # ---------- what it may be ----------
+    def _odds(self):
+        """Per size: (how many were identified for sure, {kind: how many of them held it})."""
+        with self.lock:
+            if self.odds is None:
+                self.odds = [[0, {}] for _ in SIZES]
+                for e in self.all.values():
+                    if e["what"] and e["sure"]:
+                        o = self.odds[size(e["count"])]
+                        o[0] += 1
+                        for k in {kind(w) for w in e["what"]}:
+                            o[1][k] = o[1].get(k, 0) + 1
+            return self.odds
+
+    def hint(self, e):
+        """"maybe drones 75%" for a signature that isn't identified, or "" when the list doesn't say enough."""
+        if e["what"]:
+            return ""
+        n, held = self._odds()[size(e["count"])]
+        k = max(held, key=held.get, default=None)
+        if n < HINT_MIN_N or held[k] < n * HINT_SHARE:
+            return ""
+        return f"maybe {k} {round(100 * held[k] / n)}%"
 
     # ---------- for the page ----------
     def _view(self, e):
@@ -288,7 +350,7 @@ class Memory:
         if not status and e["sys"] == self.sys and self.things:
             if any(w["ball"] in self.things and math.dist(self.things[w["ball"]]["pos"], e["pos"]) <= 2 * ID_M for w in e["what"]):
                 status = "resolved"
-        return dict({k: e[k] for k in ("id", "sys", "sys_name", "title", "aka", "scan_id", "count", "bars", "blur", "seen")},
+        return dict({k: e[k] for k in ("id", "sys", "sys_name", "title", "aka", "scan_id", "count", "bars", "blur", "seen", "peak", "near", "looks", "site", "at")}, hint=self.hint(e),
                     pos=e["what"][0]["pos"] if e["count"] == 1 and len(e["what"]) == 1 and e["sure"] else e["pos"], label=label(e),
                     type=", ".join(dict.fromkeys(w["type"] for w in e["what"] if w["type"])), status=status)
 

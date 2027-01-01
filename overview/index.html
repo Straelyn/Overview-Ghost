@@ -479,10 +479,15 @@ function kind(o){
 // what a signature turned out to be: "= Deep Spar" when it was watched, "likely" / "one of" / "includes" when less sure
 const knownTag = t => t ? ` <span class="gk${t[0]==='='?'':' q'}">${esc(t)}</span>` : '';
 const sigFacts = o => [o.count>1 && o.count+' objects', ...Object.entries(o.bars||{}).map(([k,v])=>`${k} ${(+v).toFixed(2)}`)].filter(Boolean).join(' · ');
+// what the memory kept besides its name, for the tooltip
+const bars2 = b => Object.entries(b||{}).map(([k,v])=>`${k} ${(+v).toFixed(2)}`).join(' ');
+const sigLearned = e => [!e.label && e.hint && e.hint.replace('maybe','signatures of this size:')+' of those identified', e.site && 'site: '+e.site,
+  bars2(e.peak) && 'strongest: '+bars2(e.peak), e.near!=null && 'nearest you came: '+dist(e.near), e.looks && `in ${e.looks} read${e.looks===1?'':'s'}`,
+  e.at && `resolved ${dist(e.at.d)} away${bars2(e.at.bars) ? ' at '+bars2(e.at.bars) : ''}`];
 function ghostTag(o){
   if (o.ghost==='sig') return ' <span class="gt">on sig</span>';
   if (o.ghost==='lost') return ` <span class="gt">last seen ${o.seen_s<90 ? o.seen_s+'s' : Math.round(o.seen_s/60)+'m'} ago</span>`;
-  if (o.ghost==='blob') return knownTag(o.known) + (o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '');
+  if (o.ghost==='blob') return knownTag(o.known || o.hint) + (o.blur ? ` <span class="gt">± ${dist(o.blur)}</span>` : '');
   return '';
 }
 // Player ships: the pilot's name, not the hull's "Assembly #XX-XXXX"; an empty ship shows its owner
@@ -645,7 +650,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
   let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
-    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name,o.known].join(' ').toLowerCase().includes(q));
+    .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name,o.known,o.hint].join(' ').toLowerCase().includes(q));
   const key = COLS[ui.sort][1];
   rows.sort((a,b)=>{ // threats always on top, then the chosen column
     const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
@@ -1022,10 +1027,10 @@ function drawSigMemory(on, q, maxd){
   const el = $('mrows'), M = (data && data.sigmem) || {here:[],systems:[]};
   if (!on){ if (el._h){ el.innerHTML = el._h = ''; } return 0; }
   const s = (data && data.ship) || {};
-  const hit = e => !q || [e.title,...e.aka,e.label,e.type,e.sys_name].join(' ').toLowerCase().includes(q);
+  const hit = e => !q || [e.title,...e.aka,e.label,e.hint,e.type,e.site,e.sys_name].join(' ').toLowerCase().includes(q);
   const btn = (k,label,title) => `<button class="pb ${mSure===k?'sure':''}" data-m="${esc(k)}" title="${title}">${mSure===k?'Sure?':label}</button>`;
   const line = (e,d) => `<tr data-e="${esc(e.id)}" data-w="${esc(e.label)}"${d!=null?' data-here="1"':''}><td class="ic">${icon({ghost:'blob'})}</td><td class="r md"></td>`+
-    `<td class="nm" title="${esc([e.title, e.label, e.aka.length && 'also listed as '+e.aka.join(', '), 'last seen as a signature '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.title)}</b>${knownTag(e.label)} <span class="gt">${e.status==='resolved'?'resolved now':ago(e.seen)}</span></td>`+
+    `<td class="nm" title="${esc([e.title, e.label, e.aka.length && 'also listed as '+e.aka.join(', '), ...sigLearned(e), 'last seen as a signature '+new Date(e.seen*1000).toLocaleString('en-US')].filter(Boolean).join('\n'))}"><b>${esc(e.title)}</b>${knownTag(e.label || e.hint)} <span class="gt">${e.status==='resolved'?'resolved now':ago(e.seen)}${e.site?' · '+esc(e.site):''}</span></td>`+
     `<td>${esc(e.type)}</td><td>${esc(sigFacts(e))}</td><td class="mb" colspan="3">${d!=null?btn('point|'+e.id,'Point at','Draw a line toward where it was'):''}${btn('forget|'+e.id,'Forget','Forget this signature')}</td></tr>`;
   const here = M.here.filter(e=>e.status!=='live').map(e=>({e, d:placeDist(e)})).filter(x=>hit(x.e) && (x.d==null || x.d<=maxd));
   here.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity) || b.e.seen-a.e.seen);

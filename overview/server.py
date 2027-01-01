@@ -1193,7 +1193,7 @@ def remember_and_match(objs, ship, sigs, now, known=None):
         objs.append({"ball_id": f"sig:{bl['sid']}", "type_name": "Signature", "group_name": "Signature",
                      "name": sg.get("title") or "Signature", "distance": bl["dist"], "ghost": "blob",
                      "scan_id": bl["sid"], "blur": bl["blur"], "count": sg.get("count"), "bars": sg.get("bars"),
-                     "mem": k["id"] if k else None, "known": sigmem.label(k) if k else "",
+                     "mem": k["id"] if k else None, "known": sigmem.label(k) if k else "", "hint": sig_memory.hint(k) if k else "",
                      "azimuth": round(math.degrees(math.atan2(bl["dir"][2], bl["dir"][0])), 1),
                      "elevation": round(math.degrees(math.asin(max(-1, min(1, bl["dir"][1])))), 1)})
     objs.sort(key=lambda o: o.get("distance") if o.get("distance") is not None else 1e30)
@@ -1203,6 +1203,36 @@ SIG_S = 6                 # signatures change slowly: read them every 6 s, not e
 sigs = {"t": 0, "list": []}
 sig_memory = sigmem.Memory(os.path.join(DATA, "signatures.json"))     # every signature seen, per system; stays on this PC
 sig_known = {}            # scan_id -> remembered entry, for the signatures live right now
+
+
+SITE_NEAR_M = 2e7          # the nearest site is where you are when it is this close (20,000 km; sites of one belt are far more apart)
+SITE_ASK_S, SITE_TRIES = 60, 3      # the game lists cast targets slowly: asked beside the overview, seldom, and not for ever at one spot
+sig_site = {"sys": None, "pos": None, "name": None, "t": 0, "tries": 0, "busy": False}
+
+
+def site_here(ship):
+    """The name of the site the ship is at, or None while it isn't known. Asks the game once per spot, on its own thread."""
+    s, pos, sysid, now = sig_site, ship.get("position"), ship.get("solar_system_id"), time.time()
+    if not pos or not sysid:
+        return None
+    if s["sys"] != sysid or math.dist(s["pos"], pos) > SITE_NEAR_M:
+        s.update(sys=sysid, pos=pos, name=None, tries=0)
+    if s["name"] is None and not s["busy"] and s["tries"] < SITE_TRIES and now - s["t"] > (SITE_ASK_S if s["tries"] else 0):
+        s.update(busy=True, t=now, tries=s["tries"] + 1)
+        threading.Thread(target=on_own_client(ask_site), args=(client["pid"], sysid, pos), daemon=True).start()
+    return s["name"]
+
+
+def ask_site(pid, sysid, pos):
+    try:
+        rows = [t for t in gp.call("list_cast_targets").get("targets") or [] if int(t.get("target_id") or 0) >= SITE_IDS and t.get("distance") is not None]
+        best = min(rows, key=lambda t: t["distance"], default=None)
+        if best and best["distance"] <= SITE_NEAR_M and best.get("name") and client["pid"] == pid and sig_site["sys"] == sysid and sig_site["pos"] == pos:
+            sig_site["name"] = str(best["name"])[:60]
+    except Exception:                     # only a name: never worth a message
+        pass
+    finally:
+        sig_site["busy"] = False
 
 
 def note_signatures(pid, ship, ship_t, seen, whole, now):
@@ -1220,7 +1250,8 @@ def note_signatures(pid, ship, ship_t, seen, whole, now):
         sigs.update(t=now, list=fresh or [])
         dt = t0 - ship_t
     try:
-        sig_known = sig_memory.observe(ship, seen, fresh, now, dt, whole, ship.get("solar_system_name"))
+        near = any((_sig_fields(s)[1] or 0) <= sigmem.SITE_M for s in fresh or [])      # only a grid with signatures needs its site's name
+        sig_known = sig_memory.observe(ship, seen, fresh, now, dt, whole, ship.get("solar_system_name"), site_here(ship) if near else None)
     except Exception as e:                # never worth losing the overview over
         sig_known = {}
         sig_memory.error = f"signature memory: {type(e).__name__}: {e}"
