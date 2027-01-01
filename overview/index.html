@@ -84,6 +84,7 @@
   .foot{flex-wrap:wrap}
   .btn.fireb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.55)}
   tbody tr.nextg td{background:rgba(242,180,92,.12)} .nx{border:1px solid rgba(242,180,92,.7);color:#ffd79a;font-size:10px;padding:0 4px;margin-left:5px}
+  #repb.live{border-color:var(--accent);color:#fff}
   .btn.stopb.live{border-color:var(--hostile);color:#fff;background:rgba(224,68,58,.35)}
   .msg.run{color:var(--accent)}
   .thrub{padding:1px 8px;font-size:11px;margin-right:6px;text-transform:none;letter-spacing:0}
@@ -214,7 +215,7 @@
   .seg{border-color:var(--line2)} .seg button{background:var(--panel);color:var(--silver);border-right-color:#5ad8d333;font-size:11px;padding:3px 7px}
   .seg button:hover{color:var(--hi)}
   .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 8px #5ad8d333,inset 0 -2px 0 var(--cyan)}
-  #torchb.live{border-color:var(--accent);color:var(--amber-pale);background:#5a3a10}
+  #repb.live, #torchb.live{border-color:var(--accent);color:var(--amber-pale);background:#5a3a10}
   .btn.stopb.live{border-color:var(--accent);color:var(--amber-pale);background:#3a2a14}
   .btn.fireb.live{border-color:var(--accent);color:var(--amber-pale);background:#4a3519}
   .gtb{font-weight:700;padding:4px 12px;letter-spacing:.1em}
@@ -418,6 +419,7 @@
       <button class="btn" data-a="select_target">Make active</button>
       <button class="btn fireb" data-a="fire" title="Fires every weapon at the row you picked, no lock needed, until it dies or you press again. With no row picked it goes for your active target.">Fire</button>
       <button class="btn" data-a="reload" title="Click: refills every rack and gun with what it is set to, plus propellant and Coolant in every rack. Right-click: pick another lens or ammo type, which switches the racks that take it. Spent lenses go back to cargo.">Reload guns</button>
+      <button class="btn" data-a="repair" id="repb">Repair</button>
     </div>
     <div class="fg">
       <button class="btn" data-a="approach" title="Fly all the way up to it, hull to hull">Approach</button>
@@ -723,6 +725,11 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   const rl = (data && data.reload) || {};
   if (rl.status && !gt.running && (rl.on || (lastReload !== null && lastReload !== rl.status))) { msg(rl.status, rl.on ? 'run' : /^(reloaded|guns already)/.test(rl.status) ? 'good' : 'bad'); $('msg').title = rl.status; }
   if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
+  const rp = repairs();
+  $('repb').classList.toggle('live', !!rp.on); $('repb').textContent = rp.on ? 'Stop repair' : 'Repair';
+  $('repb').dataset.t = `${rp.on ? 'Turn off' : 'Turn on'} every repair unit on the ship. ${rp.running||0} of ${rp.n||0} running now.${rp.on ? ' A unit stops at the end of its cycle.' : ''}`;
+  if (rp.status && !gt.running && ((rp.busy && !jobOn && !fireOn) || (!rp.busy && lastRepair !== null && lastRepair !== rp.status))) msg(rp.status, rp.busy ? 'run' : rp.status.includes(' · ') || /^(no |repair:|repair stopped|repair off:|repair on: 0)/.test(rp.status) ? 'bad' : 'good');
+  if (data) lastRepair = rp.busy ? '' : rp.status || '';
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
   $('who').innerHTML = sel ? `<b>${esc(shown(sel))}</b> · ${esc(sel.group_name)} · ${dist(sel.distance)}` : 'Click a row to select';
   const cu = (data && data.cut) || {};
@@ -763,6 +770,8 @@ const canShoot = o => !!o && !o.ghost && !o.own_tribe;
 const isGate = o => !!o && !o.ghost && o.group_name==='Stargate';
 // one thing Scoop can bring in: loose things and turrets by harpoon, cans and wrecks by Take All
 const canScoop = o => !!o && !o.ghost && !o.player && !o.pilot_name && (o.lootable || ['other','sentry','can'].includes(kind(o)) || (kind(o)==='rock' && !isRock(o)));
+const repairs = () => (data && data.repair) || {};
+let lastRepair = null;
 const cutOn = () => !!((data && data.cut) || {}).on;
 let lastCut = '';
 let lastEnd = null, endHold = 0;      // Scoop's last result: keeps the message line a while, so Fire or the salvage lasers can't write over it
@@ -782,11 +791,13 @@ function actsFor(o, route){
   if (ctx.fireOn || ctx.active || ctx.threat) add('fire');      // in a fight it stays, whatever row is picked
   if (cutOn()) add('salvage');
   add('scoop');                                    // always there, whatever is picked
+  if (repairs().n) add('repair');                  // so is this, on a ship with repair units
   return out;
 }
 function canDo(a, b){
   // the ways out never wait for another command to finish
   if (a==='stop_travel' || (a==='fire' && ctx.fireOn) || (a==='salvage' && cutOn())) return true;
+  if (a==='repair') return !ctx.denied[a] && !!(data && data.ok);
   if (busy) return false;
   if (a==='fire') return !!(data && data.ok) && !ctx.denied[a];      // never waits for a lock: with nothing picked it says so
   if (a==='shade' && !b) return !ctx.jobOn;
@@ -866,7 +877,7 @@ document.querySelector('.foot').addEventListener('pointerdown', e=>{
   if (w){ if (w==='cease') ceasedAt = Date.now(); halt(w); }
 });
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot','repair'].includes(bt.dataset.a))) return;
   if (!bt.dataset.a) return;
   const a = bt.dataset.a, w = wayOut(a);
   if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
@@ -880,6 +891,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
   if (a==='autopilot'){ const r = await placeCmd('autopilot'); if (!r.code) msg('autopilot: reading your route','run'); return; }
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='torches'){ setTorches(); return; }
+  if (a==='repair'){ const on = !repairs().on; lastRepair = ''; const r = await placeCmd('repair', {on}); if (!r.code) msg(on ? 'starting the repair units' : 'stopping the repair units','run'); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
   doAct(a, selected, a==='leap_to' ? WARPS[ui.warp][1] : a==='orbit' ? ORBITS[ui.orb][1] : a==='mine' ? MINES[ui.mine][1] : undefined);

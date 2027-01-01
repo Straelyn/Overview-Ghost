@@ -653,7 +653,7 @@ def check_perms():
     r = gp.call("available_commands")
     cmds = r.get("commands")
     if isinstance(cmds, list):
-        alias = {"start_mining": "mine", "draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock"}       # page action named after the game command it needs
+        alias = {"start_mining": "mine", "draw_line": "point_at", "take": "scoop", "load_charge": "reload", "dock": "dock", "activate_module": "repair"}       # page action named after the game command it needs
         perm["denied"] = {alias.get(c["name"], c["name"]): c.get("message", "") for c in cmds
                           if (c.get("name") in ACTIONS or c.get("name") in alias) and c.get("reason") == "scope_denied"}
         perm["t"] = time.time()
@@ -1398,6 +1398,7 @@ def poll():
                 note_rocks(now_on, ship, seen, not ov.get("truncated"), now)
                 if client["pid"] != now_on:
                     continue
+            repair_look(now_on)
             remember_and_match(objs, ship, sigs["list"], now, sig_known)
             kos = flag_hostiles(objs)
             if client["pid"] != now_on:
@@ -4494,6 +4495,94 @@ def reload_guns():
         reload_job["on"] = False
 
 
+# ---------- Repair: every repair unit on, or every one off ----------
+REPAIR_LOOK_S = 10        # the button also follows what you switch by hand: looked at this often (0.25 s a look), seldomer in flight and on a ship without any
+REPAIR_TICK_S, REPAIR_FOR_S = 2.0, 40.0      # a unit stops only at the end of its cycle: waited for this long
+repair = Slot(t=0, n=0, on=0, want=None, busy=False, until=0, status="")
+repair_lock = threading.Lock()      # so a press just as the work ends is never lost
+
+
+def repair_units(d):
+    """The ship's repair units, and what the page shows of them. None when the game doesn't say."""
+    r = gp.call("list_modules")
+    d["t"] = time.time()
+    if "modules" not in r:
+        return None
+    units = [m for m in r["modules"] if m.get("group_name") == "Repairer"]
+    d.update(n=len(units), on=sum(bool(m.get("active")) for m in units))
+    return units
+
+
+def repair_look(pid):
+    """From the overview's own loop: what the repair units do now."""
+    d = repair.d(pid)
+    every = REPAIR_LOOK_S if d["n"] and not job.d(pid)["running"] else 3 * REPAIR_LOOK_S
+    if not d["busy"] and time.time() - d["t"] >= every:
+        repair_units(d)
+
+
+def repair_set(d):
+    """Works toward the last thing you pressed (d["want"]) until every unit does it."""
+    told, tries, why, was, units = set(), {}, {}, None, []
+    try:
+        while True:
+            want = d["want"]
+            if want != was:
+                was, tries, why = want, {}, {}
+            units = repair_units(d)
+            if units is None:
+                d["status"] = "repair: the game didn't answer, press it again"; break
+            if not units:
+                d["status"] = "no repair unit on this ship"; break
+            waiting = False
+            for m in units:
+                i, r = m["module_id"], None
+                if d["want"] != want:
+                    break                                         # pressed again meanwhile: that counts
+                if want and not m.get("active"):
+                    told.discard(i)
+                    if m.get("offline_reason"):
+                        why[i] = m["offline_reason"]; continue
+                    if tries.get(i, 0) >= 3:
+                        continue
+                    tries[i] = tries.get(i, 0) + 1; waiting = True
+                    if not m.get("online"):
+                        r = gp.call("set_module_online", module_id=i, online=True)
+                        if r.get("code") or r.get("offline_reason"):
+                            why[i] = r.get("offline_reason") or plain_error(r).get("message") or r["code"]; continue
+                    r = gp.call("activate_module", module_id=i)
+                    if r.get("code") or not r.get("active"):
+                        why[i] = plain_error(r).get("message") or r.get("code") or r.get("note") or "it didn't start"
+                elif want and i in told:
+                    waiting = True                                # told to stop a moment ago: it starts again once it has
+                elif not want and m.get("active"):
+                    waiting = True
+                    if i not in told:
+                        r = gp.call("deactivate_module", module_id=i)
+                        if not r.get("code"):
+                            told.add(i)
+                        elif r["code"] != "not_active":
+                            why[i] = plain_error(r).get("message") or r["code"]
+            if d["want"] != want:
+                continue
+            n, on = d["n"], d["on"]
+            if not waiting or time.time() > d["until"]:
+                left = [why[m["module_id"]] for m in units if bool(m.get("active")) != want and m["module_id"] in why]
+                note = " · " + "; ".join(sorted(set(left))) if left else ""
+                with repair_lock:
+                    if d["want"] != want:
+                        continue
+                    d.update(busy=False, status=(f"repair on: {on} of {n} running" if want else f"repair off: {on} of {n} still running" if on else "repair off") + note)
+                return
+            if d["want"] != want:
+                continue
+            d["status"] = "starting the repair units" if want else "repair units stop at the end of their cycle"
+            time.sleep(REPAIR_TICK_S)
+    except Exception as e:
+        d["status"] = f"repair stopped on error: {e}"
+    d["busy"] = False
+
+
 # ---------- Scoop: pick up everything loose around the ship ----------
 TAKE_M = 2200             # take (the harpoon) reaches 2.5 km; fly closer to anything beyond this
 SCOOP_MIN_M, SCOOP_MAX_M = 100, 100000
@@ -5346,6 +5435,7 @@ class H(BaseHTTPRequestHandler):
                                                    cut={"on": cut["on"], "status": cut["status"]}, mining=mining["on"], minelog={"rows": mine_log.summary(), "error": mine_log.error},
                                                    rockmem=rock_memory.info((state.get("ship") or {}).get("solar_system_id")),
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
+                                                   repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
                                                    places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]))))
@@ -5507,6 +5597,16 @@ class H(BaseHTTPRequestHandler):
             reload_job.update(on=True, status="reloading guns")
             t = req.get("type_id")
             threading.Thread(target=on_own_client(reload_with if t else reload_guns), args=(int(t),) if t else (), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
+        if cmd == "repair":
+            d = repair.d()
+            with repair_lock:
+                d.update(want=req.get("on") is True, until=time.time() + REPAIR_FOR_S)      # said outright, so a second click can't turn it round
+                fresh = not d["busy"]
+                if fresh:
+                    d.update(busy=True, status="")
+            if fresh:
+                threading.Thread(target=on_own_client(repair_set), args=(d,), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "point_at":
             return self._send(200, json.dumps(point_at(req.get("ball_id"))))
