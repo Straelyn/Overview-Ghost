@@ -632,6 +632,32 @@ class Mine(unittest.TestCase):
         print("layers", len(deep), g.ore, g.out, self.logged[-1]["end"]); self.assertEqual(set(g.ore), {"Brimstone"}); self.assertGreater(g.ore["Brimstone"], len(deep) / 2)
         self.assertTrue(any("m deep" in s for s in self.said))
 
+    def dig(self, rows, points=(), secs=None):
+        """rows: (the rock's middle from the ship in m, the beams' ends) for every second. Returns the hole and when it was done."""
+        m = mining.Miner.__new__(mining.Miner); m.rec, m.came_in, m.loose, m.shape = None, {}, {}, {"objs": {"1": (list(points), 0)}}
+        d, done = {"at": None, "far": None, "deep": 0.0, "found": None, "s": 0.0, "last": 0.0, "any": False}, None
+        for n, (cd, ends) in enumerate(rows):
+            if m.dug_out(d, [-50.0, 0, 0], "Brimstone", [1.0, 0, 0], cd, bool(ends), ends) and done is None: done = n
+        return d, done
+
+    def test_depth_is_where_the_beams_end(self):
+        """Live 2027-01-01: "0 m deep" for 7 minutes while the beams went from 558 m to 648 m. The blocks beside the hole are still there."""
+        wall = [[-50.0 + 10 * k, 20.0, 0] for k in range(12)]
+        d, _ = self.dig([(608, [558 + k, 560 + k]) for k in range(90)], wall); self.assertAlmostEqual(d["deep"], 89, delta=2)
+
+    def test_backing_off_is_not_digging(self):
+        """Live 2027-01-01: given up as dug out after 25 s, because the ship backed off 200 m meanwhile."""
+        wall = [[-50.0, 0, 0]]
+        for ends in (lambda far: [far], lambda far: []):
+            d, done = self.dig([(300 + 8 * k, ends(250 + 8 * k)) for k in range(25)], wall); self.assertLess(d["deep"], 5); self.assertIsNone(done)
+
+    def test_a_beam_swinging_over_is_no_depth(self):
+        d, _ = self.dig([(600, [551]), (600, [12991]), (600, [552]), (600, [553])]); self.assertLess(d["deep"], 5)
+
+    def test_slow_digging_is_not_given_up(self):
+        n = int(2 * mining.DIG_S / mining.TICK_S)
+        self.assertIsNone(self.dig([(600, [550 + 140 * k / n]) for k in range(n)])[1]); self.assertIsNotNone(self.dig([(600, [550])] * n)[1])
+
     def test_the_wanted_ore_is_taken_first(self):
         g, mem, _ = self.mapped(); order, take, pending = [], g.c_take, []
         def c_take(ball_id):

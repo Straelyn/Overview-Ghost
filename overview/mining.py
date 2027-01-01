@@ -50,7 +50,7 @@ MAP_HOLD_S = 4.0           # the analyzer needs 3 s on a spot to lock on
 MAP_MORE_S = 2.0           # and gets more while it is still finding new rock there
 DIG_M = 150                # cutting for one ore: the analyzer reads this deep, so dig that far at a spot, whatever the outer layers are
 DIG_ON_M = 60              # and from there on as long as some turned up within this many metres
-DIG_S = 300                # so long at one spot without any, where the depth can't be read
+DIG_S = 300                # so long at one spot without any and without getting deeper
 DRY_SPOTS = 3              # give up this side of the rock after so many spots that had none
 STUCK_S = 75               # no pile aboard for this long, with orders out: it isn't working
 POOR = 0.05                # Craft: a rock with less than this of the wanted ore is left once half of it, or all of the side we see, is analyzed
@@ -988,7 +988,7 @@ class Miner:
         low, tick, hit_any = False, 0, False
         rockmap, ores = self.x.memory.map_of(ball), self.ores()
         ore, spent = self.plan.get("ore"), []             # cutting for one ore; the spots that are dug out
-        dig = {"at": None, "top": None, "deep": 0.0, "found": None, "s": 0.0, "last": 0.0, "any": False}      # the hole we are in: its aim, where it began, how deep it is, when ore last turned up
+        dig = {"at": None, "far": None, "deep": 0.0, "mark": 0.0, "found": None, "s": 0.0, "last": 0.0, "any": False}      # the hole we are in: its aim, where it began, how deep it is, when ore last turned up
         self.scan_start()
         mapped = bool(rockmap)                            # known from before: then only the spots that hold what we want
         missed, dry, dry_spots = [], 0, 0                               # spots that didn't bite; rounds without a spot for the ore we want
@@ -1044,7 +1044,7 @@ class Miner:
                         if b.get("hitting") and str(b.get("hit_ball_id") or ball) in self.kin | {ball}:
                             if s.get("shot") is not None:
                                 beams.append([s["shot"], True, s["by_shape"]]); s["shot"] = None
-                            s.update(miss=None, tries=0, why="", on=True); hit_any = True; continue
+                            s.update(miss=None, tries=0, why="", on=True, far=b.get("reach")); hit_any = True; continue
                         s["on"], s["miss"] = False, s["miss"] or now
                         if fails:
                             s["why"] = WHY.get(fails[-1].get("reason"), str(fails[-1].get("reason")))
@@ -1140,7 +1140,7 @@ class Miner:
                         self.x.say(f"mining: {full}, picking up the {sum(self.loose.values())} piles that float around")
                         self.enough = True
                         return full
-                if ore and rockmap and one["at"] and self.dug_out(dig, one["at"], ore, u, cd, bool(lit)):
+                if ore and rockmap and one["at"] and self.dug_out(dig, one["at"], ore, u, cd, bool(lit), [st[k].get("far") for k in lit if st[k]["on"]]):
                     spent.append(one["at"])
                     dry_spots = 0 if dig["any"] else dry_spots + 1
                     if dry_spots >= DRY_SPOTS:
@@ -1159,15 +1159,22 @@ class Miner:
             for m in list(self.x.held):
                 self.let_go(m)
 
-    def dug_out(self, dig, aim, ore, u, cd, lit):
+    def dug_out(self, dig, aim, ore, u, cd, lit, ends=()):
         """Is this hole deep enough? The ore can lie under several layers of something else (the user, 2026-12-31), and the map only says
-        it is somewhere in the 150 m under a spot: so what comes out first doesn't count."""
+        it is somewhere in the 150 m under a spot: so what comes out first doesn't count.
+        ends: how far off each beam ends, from the ship's middle, as the game draws it: that grows with the hole. The rock's blocks told
+        nothing (2027-01-01: "0 m deep" for 7 minutes, in a hole of 90 m): those beside the hole are as near the beam as the next ones in it."""
         found = (self.rec or {}).get("ore", {}).get(ore, {}).get("n", 0), self.came_in.get(ore, 0) + self.loose.get(ore, 0)      # aboard; cut, but maybe still floating
-        b = rs.bottom(self.shape_points(), aim, u, cd)
         if dig["at"] != aim:
-            dig.update(at=aim, top=b, deep=0.0, found=found, s=0.0, last=0.0, any=False)
-        if b is not None and dig["top"] is not None:
-            dig["deep"] = max(dig["deep"], b - dig["top"])
+            dig.update(at=aim, far=None, deep=0.0, mark=0.0, found=found, s=0.0, last=0.0, any=False)
+        ends = [e for e in ends if e]
+        b = min(ends) if ends else rs.bottom(self.shape_points(), aim, u, cd) if lit else None
+        if b is not None:
+            b -= math.dist(aim, [-cd * c for c in u])     # from where the spot is now, so the ship may move meanwhile
+            deep = min(b, dig["far"]) if dig["far"] is not None else 0.0      # twice in a row: a beam still swinging over reads anything
+            if deep > dig["mark"] + 5:
+                dig.update(mark=deep, s=0.0)
+            dig.update(far=b, deep=max(dig["deep"], deep))
         dig["s"] += TICK_S if lit else 0
         if any(a > c for a, c in zip(found, dig["found"])):
             dig.update(found=found, last=dig["deep"], s=0.0, any=True)
