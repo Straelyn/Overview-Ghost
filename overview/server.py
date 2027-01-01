@@ -4662,10 +4662,13 @@ DURATION = 73             # that attribute's id
 
 def repair_cycle(mid):
     """Seconds one cycle of this unit takes, as Show Info gives it for the fitted one."""
-    r = gp.call("show_info", item_id=mid)
-    a = next((x for x in r.get("attributes") or [] if x.get("attribute_id") == DURATION), {})
-    m = re.match(r"\s*([\d.,]+)\s*s", str(a.get("value") or ""))
-    s = float(m.group(1).replace(",", "")) if m else 0
+    try:
+        r = gp.call("show_info", item_id=mid)
+        a = next((x for x in r.get("attributes") or [] if x.get("attribute_id") == DURATION), {})
+        m = re.match(r"\s*([\d.,]+)\s*s", str(a.get("value") or ""))
+        s = float(m.group(1).replace(",", "")) if m else 0
+    except Exception:                     # only the spacing: the other units must start all the same
+        s = 0
     return s if 1 <= s <= 120 else REPAIR_CYCLE_S
 
 

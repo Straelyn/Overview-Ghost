@@ -55,6 +55,13 @@ class Repair(unittest.TestCase):
             s = Ship(n=n, cycle=cycle); self.press(s, True); self.assertEqual(len(s.running()), n); self.assertEqual(s.began[1], 1000.0)
             for g in self.gaps(s): self.assertAlmostEqual(g, gap, delta=0.3)
 
+    def test_no_cycle_time_still_starts_them_all(self):
+        s = Ship(); real = s.call
+        def call(c, **a):
+            if c == "show_info": raise RuntimeError("pipe closed")
+            return real(c, **a)
+        s.call = call; self.press(s, True); self.assertEqual(s.running(), [1, 2, 3]); [self.assertAlmostEqual(g, 4, delta=0.3) for g in self.gaps(s)]
+
     def test_an_offline_one_keeps_the_rhythm(self):
         s = Ship(offline=(2, 3)); self.press(s, True); [self.assertAlmostEqual(g, 4, delta=0.3) for g in self.gaps(s)]; self.assertEqual(len(s.running()), 3)
         self.assertEqual([x for x in s.did if x[0] == "set_module_online"], [("set_module_online", 2), ("set_module_online", 3)])
