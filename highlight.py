@@ -25,6 +25,8 @@ class Wants:
         # ore -> rock families that are mostly it / that hold a smaller part of it
         self.main = {ore: families(t) for ore, t in eng.ROCKS.items() if t != eng.POCKET}
         self.part = {ore: families(t) for ore, t in eng.PART_OF.items()}
+        for ore, (some, _) in eng.LESS_IN.items():              # a fair part is worth a mark; a little is not (nearly every rock has that)
+            self.part.setdefault(ore, []).extend(families(some))
         self.list, self.base, self.ores = None, {}, {}
 
     def rocks(self, shopping, have):

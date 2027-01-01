@@ -35,6 +35,13 @@ PART_OF = {"Adamant": "Grist, Char, Flint, Mire, Bone, Ember, Scale, Soot, Spall
            "Ochre": "Char, Mire, Scale, Rind, Marrow, Glaze", "Evaporite": "Scale, Mire", "Noble": "Ingot", "Clinker": "Ingot, Marrow, Flint, Spar",
            "Hoarfrost": "Tinder, Pitch, Grist", "Floe": "Tinder, Pitch, Grist"}
 
+# Rocks that hold less of an ore than the ones in ROCKS: (a fair part, a little), from the same in-game tab. The user's
+# own rocks agree: 72 Brimstone out of one Core Ingot, 2-4% in a Mire and a Grist.
+LESS_IN = {"Brimstone": ("Ingot, Spar", "Grist, Flint, Mire, Bone, Ember, Scale, Soot, Spall, Char"),
+           "Inkstone": ("Murk, Pitch", "Mire"), "Bitumen": ("Murk, Grist", "Char, Mire, Bone, Ember, Scale, Soot, Flint, Spall"),
+           "Greenstone": ("Char, Grist", "Murk"), "Basalt": ("Rind, Ingot", ""), "Pyroxenite": ("Glaze", "Flint, Ingot"),
+           "Peridotite": ("Rind, Flint", "Ingot"), "Fieldstone": ("Ember", "Bone")}
+
 
 def ore_tier(ore):
     """2 = a rock is mostly this, 1 = a regolith that comes as a part of rocks, 0 = loot (salvage, stacks): nothing you can go and mine."""
@@ -45,7 +52,8 @@ def ore_tier(ore):
 def found_in(ore):
     if ore == CRUDE: return "rifts"
     if ore in PART_OF: return "small part of " + PART_OF[ore] + (", or " + POCKET if ore in ROCKS else "")
-    return ROCKS.get(ore, "loot: salvage, wrecks")
+    some, little = LESS_IN.get(ore, ("", ""))
+    return ROCKS.get(ore, "loot: salvage, wrecks") + (f"; less in {some}" if some else "") + (f"; a little in {little}" if little else "")
 
 
 class Ref(list):
