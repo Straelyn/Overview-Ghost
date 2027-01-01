@@ -64,12 +64,12 @@ class Server(unittest.TestCase):
 
 
 class Speeds(unittest.TestCase):
-    def fly(self, pos, me=lambda t: [0.0, 0.0, 0.0], vel=(0, 0, 0), group="Modular", n=6):
+    def fly(self, pos, me=lambda t: [0.0, 0.0, 0.0], vel=(0, 0, 0), group="Modular", n=6, at=(1.7e11, 4.3e11, 5.9e11), t0=1798834000.123):
         m = motion.Motion()
         for k in range(n):
-            t = 2.0 * k; a, p = me(t), pos(t); r = [p[i] - a[i] for i in range(3)]; d = math.hypot(*r)
+            t = 2.0 * k + 0.1234567 * math.sin(7 * k); a, p = me(t), pos(t); r = [p[i] - a[i] for i in range(3)]; d = math.hypot(*r)
             o = {"ball_id": 1, "distance": d, "group_name": group, "azimuth": round(math.degrees(math.atan2(r[2], r[0])), 1), "elevation": round(math.degrees(math.asin(r[1] / d)), 1)}
-            m.observe(1, a, vel, [o], 100 + t)
+            m.observe(1, [a[i] + at[i] for i in range(3)], vel, [o], t0 + t)
         return o
 
     def test_a_ship_crossing(self):
@@ -78,6 +78,11 @@ class Speeds(unittest.TestCase):
 
     def test_you_fly_past_a_still_thing(self):
         o = self.fly(lambda t: [0.0, 0.0, 8000.0], lambda t: [200.0 * t - 2000, 0.0, 0.0], (200, 0, 0)); self.assertEqual(o["vel"], 0); self.assertAlmostEqual(o["trans"], 200, delta=2)
+
+    def test_parked_beside_a_can(self):
+        """In the real game this read 17,687 m/s: a system's coordinates are so big that the fit drowned in rounding."""
+        for n in range(3, 9):
+            o = self.fly(lambda t: [18.0, -6.0, 5.0], n=n); self.assertEqual((o["vel"], o["trans"], o["ang"]), (0, 0, 0))
 
     def test_far_and_slow_stays_blank(self): self.assertNotIn("vel", self.fly(lambda t: [2e6, 0.0, 10.0 * t]))
     def test_gates_need_no_readings(self): self.assertEqual(self.fly(lambda t: [1e12, 0.0, 0.0], group="Stargate", n=1)["vel"], 0)

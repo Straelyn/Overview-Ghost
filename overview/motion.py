@@ -33,7 +33,8 @@ class Motion:
                     continue
                 tm = sum(t for t, _ in tr) / len(tr)
                 den = sum((t - tm) ** 2 for t, _ in tr)
-                v = [sum((t - tm) * p[i] for t, p in tr) / den for i in range(3)]
+                p0 = tr[0][1]             # from there: a system's own coordinates are too big to multiply without losing metres
+                v = [sum((t - tm) * (p[i] - p0[i]) for t, p in tr) / den for i in range(3)]
                 blur = d * STEP * 1.2 / span + math.hypot(*vel) * 0.02 + 1
                 if math.hypot(*v) < blur:
                     if blur > BLUR_MAX:
