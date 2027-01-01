@@ -4651,11 +4651,22 @@ def reload_guns():
         reload_job["on"] = False
 
 
-# ---------- Repair: every repair unit on, or every one off ----------
+# ---------- Repair: every repair unit on, one after the other, or every one off ----------
 REPAIR_LOOK_S = 10        # the button also follows what you switch by hand: looked at this often (0.25 s a look), seldomer in flight and on a ship without any
 REPAIR_TICK_S, REPAIR_FOR_S = 2.0, 40.0      # a unit stops only at the end of its cycle: waited for this long
 repair = Slot(t=0, n=0, on=0, want=None, busy=False, until=0, status="")
 repair_lock = threading.Lock()      # so a press just as the work ends is never lost
+REPAIR_CYCLE_S = 12.0     # a plain Section Repair Unit's Duration (Show Info, 2027-01-01); each one built differs a little
+DURATION = 73             # that attribute's id
+
+
+def repair_cycle(mid):
+    """Seconds one cycle of this unit takes, as Show Info gives it for the fitted one."""
+    r = gp.call("show_info", item_id=mid)
+    a = next((x for x in r.get("attributes") or [] if x.get("attribute_id") == DURATION), {})
+    m = re.match(r"\s*([\d.,]+)\s*s", str(a.get("value") or ""))
+    s = float(m.group(1).replace(",", "")) if m else 0
+    return s if 1 <= s <= 120 else REPAIR_CYCLE_S
 
 
 def repair_units(d):
@@ -4680,6 +4691,7 @@ def repair_look(pid):
 def repair_set(d):
     """Works toward the last thing you pressed (d["want"]) until every unit does it."""
     told, tries, why, was, units = set(), {}, {}, None, []
+    gap, turn = None, 0.0                 # started this far apart, so their repairs land evenly over a cycle; turn: when the next may start
     try:
         while True:
             want = d["want"]
@@ -4701,14 +4713,27 @@ def repair_set(d):
                         why[i] = m["offline_reason"]; continue
                     if tries.get(i, 0) >= 3:
                         continue
-                    tries[i] = tries.get(i, 0) + 1; waiting = True
+                    waiting = True
+                    if time.time() < turn and m.get("online"):
+                        continue
+                    tries[i] = tries.get(i, 0) + 1
                     if not m.get("online"):
                         r = gp.call("set_module_online", module_id=i, online=True)
                         if r.get("code") or r.get("offline_reason"):
                             why[i] = r.get("offline_reason") or plain_error(r).get("message") or r["code"]; continue
+                        if time.time() < turn:
+                            tries[i] -= 1; continue               # powered up already, for when its turn comes
+                    at = time.time()
                     r = gp.call("activate_module", module_id=i)
                     if r.get("code") or not r.get("active"):
                         why[i] = plain_error(r).get("message") or r.get("code") or r.get("note") or "it didn't start"
+                        continue
+                    why.pop(i, None)
+                    if gap is None:
+                        can = sum(not x.get("offline_reason") for x in units)
+                        gap = repair_cycle(i) / can if can > 1 else 0.0
+                        d["until"] = max(d["until"], at + gap * can + REPAIR_FOR_S)
+                    turn = at + gap
                 elif want and i in told:
                     waiting = True                                # told to stop a moment ago: it starts again once it has
                 elif not want and m.get("active"):
@@ -4732,8 +4757,10 @@ def repair_set(d):
                 return
             if d["want"] != want:
                 continue
-            d["status"] = "starting the repair units" if want else "repair units stop at the end of their cycle"
-            time.sleep(REPAIR_TICK_S)
+            d["status"] = ("starting the repair units" + (f", one every {gap:.1f} s".replace(".0 s", " s") + f" ({d['on']} of {d['n']} running)" if gap else "")) if want else "repair units stop at the end of their cycle"
+            rest = time.time() + (min(REPAIR_TICK_S, max(0.1, turn - time.time())) if want and turn > time.time() else REPAIR_TICK_S)
+            while d["want"] == want and time.time() < rest:       # pressed again: at once
+                time.sleep(max(0.05, min(0.25, rest - time.time())))
     except Exception as e:
         d["status"] = f"repair stopped on error: {e}"
     d["busy"] = False

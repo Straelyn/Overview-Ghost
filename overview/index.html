@@ -754,7 +754,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
   const rp = repairs();
   $('repb').classList.toggle('live', !!rp.on); $('repb').textContent = rp.on ? 'Stop repair' : 'Repair';
-  $('repb').dataset.t = `${rp.on ? 'Turn off' : 'Turn on'} every repair unit on the ship. ${rp.running||0} of ${rp.n||0} running now.${rp.on ? ' A unit stops at the end of its cycle.' : ''}`;
+  $('repb').dataset.t = `${rp.on ? 'Turn off' : 'Turn on'} every repair unit on the ship${rp.on ? '' : ', spread evenly over one repair cycle'}. ${rp.running||0} of ${rp.n||0} running now.${rp.on ? ' A unit stops at the end of its cycle.' : ''}`;
   if (rp.status && !gt.running && ((rp.busy && !jobOn && !fireOn) || (!rp.busy && lastRepair !== null && lastRepair !== rp.status))) msg(rp.status, rp.busy ? 'run' : rp.status.includes(' · ') || /^(no |repair:|repair stopped|repair off:|repair on: 0)/.test(rp.status) ? 'bad' : 'good');
   if (data) lastRepair = rp.busy ? '' : rp.status || '';
   if (Object.keys(denied).length && !$('msg').textContent) msg('Some buttons need more permissions: press Pair with game','bad');
