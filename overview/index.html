@@ -167,8 +167,8 @@
   .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
   .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
     background:linear-gradient(135deg,transparent 50%,var(--line2) 50%,var(--line2) 60%,transparent 60%,transparent 72%,var(--line2) 72%,var(--line2) 82%,transparent 82%)}
-  @media (max-width:640px){ .grid:not(.objs) #maint:not(.fixedw) :is(th,td):nth-child(5),#mrows td:nth-child(5),#mrows td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
-  @media (max-width:480px){ #maint:not(.fixedw) :is(.c-type,.c-sys),.grid:not(.objs) #maint:not(.fixedw) td:nth-child(4),#mrows td:nth-child(4){display:none} .tools input{width:110px} }
+  @media (max-width:640px){ .places #maint:not(.fixedw) :is(th,td):nth-child(5),#mrows td:nth-child(5),#mrows td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
+  @media (max-width:480px){ #maint:not(.fixedw):not(.picked) :is(.c-type,.c-seen),.places #maint:not(.fixedw) :is(th,td):nth-child(4),#mrows td:nth-child(4){display:none} .tools input{width:110px} }
 </style>
 <!-- FRONTIER//NEXUS look, the same as CRAFT//GHOST. Fonts load without holding up the page; offline the fallbacks do -->
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
@@ -240,7 +240,7 @@
   @media (max-width:820px){
     .tabs{gap:3px;padding:4px 5px} .tab{padding:4px 5px;letter-spacing:0;font-size:11.5px} .tab .n{margin-left:3px}
     .tools .lbl{display:none} .tools .seg button{padding:3px 5px;letter-spacing:0}
-    th,td{padding-left:4px;padding-right:4px} td{max-width:210px} td:nth-child(4),td:nth-child(5){max-width:128px}
+    th,td{padding-left:4px;padding-right:4px} td{max-width:210px} .places td:nth-child(4),.places td:nth-child(5),#mrows td:nth-child(4),#mrows td:nth-child(5),td.c-type,td.c-group,td.c-tribe{max-width:128px}
   }
   @media (max-width:640px){ .title b{font-size:15px;letter-spacing:.06em} .tools #count{display:none} .tools{gap:4px} td{max-width:190px} }
 
@@ -662,11 +662,11 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   const viewsH = views.length>1 ? views.map((v,i)=>`<button data-i="${i}" class="${v[1]===vw[1] && !!v[2]===mem ? 'on':''}">${v[0]}${v[2] || PANEL ? '' : ` ${counts[TABS.findIndex(t=>t[0]===v[1])]}`}</button>`).join('') : '';
   if ($('views')._h !== viewsH) $('views').innerHTML = $('views')._h = viewsH;
   $('filtb').classList.toggle('on', !!$('q').value.trim() || ui.range>0);
-  const cols = colList().filter(x=>x[1] || x[0]==='name').map(x=>x[0]);
+  const cols = shownCols('obj');
   const sortK = cols.includes(ui.sort) ? ui.sort : 'dist';        // never by a column you can't see
-  $('headt').hidden = mem; $('colb').hidden = !onObjs || mem;
+  $('headt').hidden = mem; $('colb').hidden = onPlaces || mem;
   document.body.classList.toggle('allcols', cols.length>4); document.body.classList.toggle('places', onPlaces);
-  if (onSites) drawHead('site', SITE_COLS, ui.ssort || 'dist', ui.sup!==false);
+  if (onSites) { const sc = shownCols('site'); drawHead('site', sc.map(k=>({k, ...SITE_COLS[k]})), siteSort(sc), ui.sup!==false); }
   else if (onObjs) drawHead('obj', cols.map(k=>({k, ...COLS[k]})), sortK, ui.up);
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
@@ -1176,32 +1176,43 @@ async function rockMemBtn(k){
   if (a==='forget') for (const y in kOpen) kOpen[y] = kOpen[y].filter(x=>x.id!==id);
 }
 // ---------- the sites you can cast to ----------
-const SITE_COLS = [{k:'icon',t:'',c:'ic',w:26},{k:'dist',t:'Distance',c:'r',w:84,s:r=>r.d},{k:'name',t:'Name',c:'nm',w:190,s:r=>r.name.toLowerCase()},{k:'type',t:'Type',w:120,s:r=>siteType(r).toLowerCase()},
-  {k:'temp',t:'Temp',c:'r',w:64,h:'How hot it is there',s:r=>r.temp ?? 1e9},{k:'seen',t:'Visited',w:70,s:r=>r.visited===true?1:0},{k:'act',t:'',w:150}];
+const SITE_COLS = {
+  icon: {n:'Icon', t:'', c:'ic', w:26, f:r=>r.kind==='Site' ? '<span class="sdot">◈</span>' : icon({group_name:r.kind})},
+  dist: {n:'Distance', c:'r', w:84, s:r=>r.d, f:r=>dist(r.d)},
+  name: {n:'Name', c:'nm', w:190, s:r=>r.name.toLowerCase(), f:r=>esc(r.name)},
+  type: {n:'Type', w:120, s:r=>siteType(r).toLowerCase(), f:r=>esc(siteType(r))},
+  group:{n:'Group', w:110, h:'Site, planet, moon, Lagrange point or stargate', s:r=>r.kind.toLowerCase(), f:r=>esc(r.kind)},
+  temp: {n:'Temperature (K)', t:'Temp', c:'r', w:64, h:'How hot it is there', s:r=>r.temp ?? 1e9, cf:r=>r.temp>400?'hot':'', f:r=>num(r.temp, v=>nf0.format(v)+' K')},
+  seen: {n:'Visited', w:70, s:r=>r.visited===true?1:0, f:r=>r.visited==null ? '' : r.visited ? 'Yes' : 'No'},
+  act:  {n:'Buttons', t:'', c:'act', w:150, f:(r,x)=>x.act(r)},
+};
+// both lists you can pick columns for: all its columns, the ones shown until you choose, the ones that always stay, and where your choice is kept
+const LISTS = {obj:{cols:COLS, on:COLS_ON, keep:['name'], key:'cl'}, site:{cols:SITE_COLS, on:['icon','dist','name','type','temp','seen','act'], keep:['name','act'], key:'scl'}};
+const shownCols = kind => colList(kind).filter(x=>x[1]).map(x=>x[0]);
 const siteType = r => r.kind==='Site' ? r.cls || 'Site' : r.kind;
 function siteRows(){ const all = ((data && data.sites) || {rows:[]}).rows; return [all.filter(r=>r.kind==='Site'), all]; }
+const siteSort = cols => cols.includes(ui.ssort) && SITE_COLS[ui.ssort].s ? ui.ssort : 'dist';
 function drawSites(q){
   const list = siteRows()[ui.tabName==='SitesAll' ? 1 : 0].filter(r=>!q || [r.name,r.kind,r.cls].join(' ').toLowerCase().includes(q));
-  const s = (SITE_COLS.find(c=>c.k===ui.ssort && c.s) || SITE_COLS[1]).s, up = ui.sup!==false ? 1 : -1;
+  const cols = shownCols('site'), s = SITE_COLS[siteSort(cols)].s, up = ui.sup!==false ? 1 : -1;
   list.sort((a,b)=>{ const x = s(a), y = s(b); return (x<y?-1:x>y?1:0)*up || a.d-b.d; });
   const jobOn = !!((data && data.job) || {}).running, gates = new Map(((data && data.objects) || []).filter(o=>o.group_name==='Stargate').map(o=>[String(o.item_id), String(o.ball_id)]));
   const btn = (k,label,title) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${jobOn && k.startsWith('goto')?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
   const html = list.map(r=>{ const id = 'site:'+r.id, g = r.kind==='Stargate' && gates.get(String(r.id));
-    return `<tr><td class="ic">${r.kind==='Site' ? '<span class="sdot">◈</span>' : icon({group_name:r.kind})}</td><td class="r">${dist(r.d)}</td><td class="nm">${esc(r.name)}</td><td>${esc(siteType(r))}</td>`+
-      `<td class="r${r.temp>400?' hot':''}">${r.temp!=null ? nf0.format(r.temp)+' K' : ''}</td><td>${r.visited==null ? '' : r.visited ? 'Yes' : 'No'}</td><td class="act">`+
-      (r.kind==='Stargate' ? (g ? `<button class="pb" data-g="${esc(g)}" title="Cast to just beside the gate. Shows the charge time and fuel first" ${jobOn?'disabled':''}>Cast to</button>` : '') : btn('goto|'+id,'Cast to','Cast there. Shows the charge time and fuel first, press again to go'))+
-      btn('point|'+id,'Point at','Draw a line toward it')+'</td></tr>'+
-      (kNote && kSure==='goto|'+id ? `<tr><td class="kt" colspan="7"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : ''); }).join('');
+    const act = () => (r.kind==='Stargate' ? (g ? `<button class="pb" data-g="${esc(g)}" title="Cast to just beside the gate. Shows the charge time and fuel first" ${jobOn?'disabled':''}>Cast to</button>` : '') : btn('goto|'+id,'Cast to','Cast there. Shows the charge time and fuel first, press again to go'))+btn('point|'+id,'Point at','Draw a line toward it');
+    return '<tr>'+cols.map(k=>{ const c = SITE_COLS[k]; return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(r):''}">${c.f(r,{act})}</td>`; }).join('')+'</tr>'+
+      (kNote && kSure==='goto|'+id ? `<tr><td class="kt" colspan="${cols.length}"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : ''); }).join('');
   const el = $('rows'); if (el._s !== html){ el.innerHTML = html; el._s = html; el._p = null; }      // no redraw under the cursor
   return list.length;
 }
 // ---------- column widths and choice ----------
 let heads = [], headKind = '', dragging = false, dragEnd = 0;
 const wKind = k => (PANEL ? 'hub-' : '')+k;                     // the hub's window is wider: its widths are its own
-function colList(){ const was = (ui.cl||[]).filter(x=>COLS[x[0]]); return was.concat(Object.keys(COLS).filter(k=>!was.some(x=>x[0]===k)).map(k=>[k, ui.cl ? false : COLS_ON.includes(k)])); }
+function colList(kind){ const L = LISTS[kind], own = ui[L.key], was = (own||[]).filter(x=>L.cols[x[0]]);
+  return was.concat(Object.keys(L.cols).filter(k=>!was.some(x=>x[0]===k)).map(k=>[k, !own && L.on.includes(k)])).map(([k,on])=>[k, on || L.keep.includes(k)]); }
 function applyWidths(){
   const w = (ui.colw||{})[headKind], t = $('maint');
-  t.classList.toggle('fixedw', !!w);
+  t.classList.toggle('fixedw', !!w); t.classList.toggle('picked', headKind===wKind('site') ? !!ui.scl : headKind===wKind('obj') && !!ui.cl);
   const ws = heads.map(c=>w ? w[c.k] || c.w : 0), html = w ? ws.map(x=>`<col style="width:${x}px">`).join('') : '';
   if ($('colg')._h !== html) $('colg').innerHTML = $('colg')._h = html;
   t.style.width = w ? ws.reduce((a,b)=>a+b,0)+'px' : '';
@@ -1233,23 +1244,25 @@ $('head').addEventListener('dblclick', e=>{
     r.selectNodeContents(c); if (tr===$('head')) r.setEndBefore(c.querySelector('.rz')); most = Math.max(most, r.getBoundingClientRect().width + (tr===$('head') ? 26 : 16)); }
   w[heads[i].k] = Math.min(900, Math.ceil(most)); applyWidths(); save();
 });
-function colMenu(e){
-  delete menu.dataset.b; const l = colList();
-  menu.innerHTML = '<div class="mh">Columns<span>Drag a header\'s right edge to resize it</span></div>'+l.map(([k,on],i)=>`<div class="ci"><button class="mi" data-ck="${k}" ${k==='name'?'disabled':''}><i>${on||k==='name'?'☑':'☐'}</i> ${esc(COLS[k].n)}</button>`+
+let menuKind = 'obj';
+function colMenu(e, kind){
+  if (kind) menuKind = kind;
+  delete menu.dataset.b; const l = colList(menuKind), L = LISTS[menuKind], stay = k => L.keep.includes(k);
+  menu.innerHTML = '<div class="mh">Columns<span>Drag a header\'s right edge to resize it</span></div>'+l.map(([k,on],i)=>`<div class="ci"><button class="mi" data-ck="${k}" ${stay(k)?'disabled':''}><i>${on?'☑':'☐'}</i> ${esc(L.cols[k].n)}</button>`+
     `<button class="mi mv" data-cm="${k}" data-d="-1" title="Move left" ${i?'':'disabled'}>◀</button><button class="mi mv" data-cm="${k}" data-d="1" title="Move right" ${i<l.length-1?'':'disabled'}>▶</button></div>`).join('')+
     '<div class="msep"></div><button class="mi" data-cr="1">Back to the standard columns</button>';
   if (e) showMenu(e);
 }
 menu.addEventListener('click', e=>{
   const b = e.target.closest('[data-ck],[data-cm],[data-cr]'); if (!b || b.disabled) return;
-  const l = colList(), at = l.findIndex(x=>x[0]===(b.dataset.ck||b.dataset.cm));
+  const l = colList(menuKind), at = l.findIndex(x=>x[0]===(b.dataset.ck||b.dataset.cm));
   if (b.dataset.ck) l[at][1] = !l[at][1];
   else if (b.dataset.cm){ const to = at + +b.dataset.d; [l[at],l[to]] = [l[to],l[at]]; }
-  if (b.dataset.cr){ delete ui.cl; if (ui.colw) delete ui.colw[wKind('obj')]; } else ui.cl = l;
+  if (b.dataset.cr){ delete ui[LISTS[menuKind].key]; if (ui.colw) delete ui.colw[wKind(menuKind)]; } else ui[LISTS[menuKind].key] = l;
   save(); render(); colMenu(); e.stopImmediatePropagation();
 }, true);
-$('colb').onclick = e => { const r = $('colb').getBoundingClientRect(); colMenu({clientX:r.left, clientY:r.bottom+2}); };
-$('head').addEventListener('contextmenu', e=>{ e.preventDefault(); if (wKind('obj')===headKind) colMenu(e); });
+$('colb').onclick = e => { const r = $('colb').getBoundingClientRect(); colMenu({clientX:r.left, clientY:r.bottom+2}, headKind===wKind('site') ? 'site' : 'obj'); };
+$('head').addEventListener('contextmenu', e=>{ e.preventDefault(); const k = Object.keys(LISTS).find(x=>wKind(x)===headKind); if (k) colMenu(e, k); });
 // ---------- saved places ----------
 let pEdit = null, pSure = null, pSureText = '', pRisks = 0, pSyncOpen = false;
 function placeDist(p){
