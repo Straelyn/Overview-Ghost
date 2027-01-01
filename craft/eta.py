@@ -2,7 +2,7 @@
 the engine does it (engine.start_steps and engine.ahead), in a simulation that never talks to the game."""
 import math
 
-START_S = 10      # setting up one job takes this long, one at a time (43 starts in a row in craft.log: middle one 10 s)
+START_S = 6       # setting up one job takes about this long, one at a time (10 s before the engine stopped looking at the facilities after every start)
 COLLECT_S = 4     # and so does collecting one
 MOST = 6000       # jobs at most: past this the queue is too long to be worth working out
 
