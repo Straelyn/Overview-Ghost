@@ -52,5 +52,16 @@ class Sentries(unittest.TestCase):
             self.assertEqual(len(q("point", 11)["at"]), 3); self.assertEqual(q("goto", 12)["code"], "gone"); self.assertEqual(q("forget", 11)["code"], "not_allowed")
             self.assertEqual(len(ov.sentry_rows()["rows"]), 2)
 
+    def test_the_page_gets_its_data(self):
+        """TEST72 opened with a dead overview: one known system name was enough to break everything the page asks for."""
+        import http.server, threading, urllib.request
+        self.go(0, [row(11)], mine((11, SYS), (13, FAR))); s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ov.H); threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.object(ov, "my_sentries", self.b), mock.patch.dict(ov.client, pid=1), mock.patch.dict(ov.sys_names, {SYS: "T.5XD.M61", FAR: "D.TKQ.M11"}), mock.patch.object(ov, "load_hostiles", lambda: None), \
+                    mock.patch.object(ov, "clients", lambda: []), mock.patch.object(ov.tribe_places, "start", lambda: None), mock.patch.object(ov, "gp", mock.Mock(call=lambda *a, **k: {})):
+                d = json.load(urllib.request.urlopen(f"http://127.0.0.1:{s.server_address[1]}/state", timeout=10))
+        finally: s.shutdown(); s.server_close()
+        self.assertEqual([r["sys_name"] for r in d["sentries"]["rows"]], ["T.5XD.M61", "D.TKQ.M11"])
+
 
 if __name__ == "__main__": unittest.main()

@@ -1322,7 +1322,7 @@ def note_sentries(pid, ship, objs, now):
 
 def sentry_rows():
     names = {p["sys"]: p["sys_name"] for p in own_places.list if p.get("sys_name")}
-    return {"rows": my_sentries.rows(client["pid"], dict(names, **{k: v for k, v in sys_names.items() if v})), "error": my_sentries.error}
+    return {"rows": my_sentries.rows(client["pid"], {**names, **{k: v for k, v in list(sys_names.items()) if v}}), "error": my_sentries.error}
 
 
 def sun_risks(me, to):
