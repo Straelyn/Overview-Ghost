@@ -19,6 +19,8 @@ EVE Frontier has no overview. This app reads what your ship can see through **Gh
 - Ships that are targeting you are pinned to the top in orange, and ships attacking you blink red. Locked targets and your active target are marked.
 - **Damage out** and **Damage in**, two lists under the buttons: every hit you land and take, newest first, with the weapon or how hard it hit, and that enemy's running total on the right. Hits that smash or wreck you are marked red. The totals run from when you logged in, or from the last **Clear**. It reads the game's own combat log in `Documents\Frontier\logs\Gamelogs`, which names enemies but doesn't number them, so enemies with the same name share one total. **Hide** folds the lists away.
 - Range buttons, a text filter, and columns you sort by clicking their headers.
+- **Columns**: pick which ones show and in what order, with the button next to **Filter** or a right-click on a header. They are the ones EVE Online has, as far as Frontier has the facts: Icon, Distance, Name, Type, Tribe (EVE's Corporation), Size, Velocity, Radial Velocity, Transversal Velocity and Angular Velocity, plus Group and Bearing. Drag a header's right edge to resize a column, double-click it to fit the text. The app works out the speeds from where things were over the last few seconds, so they settle after about 4 seconds and stay blank for slow things far away.
+- **Sites**: every site in this system your ship can cast to, such as Drifting Annex, Vestiges or Tallyport, with its distance, type, temperature and whether you have been there. **Cast to** shows the charge time and fuel first; press it again to go. **Everything** adds planets, moons, Lagrange points and gates.
 
 ## What it can do
 

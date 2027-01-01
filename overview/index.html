@@ -62,7 +62,7 @@
   tr.locking td.nm::before{content:"\25CC ";color:var(--dim)}
   tr.empty td{color:var(--dim)}
   tr.scen td{color:#9aa6ad;font-style:italic}
-  tr.near td:nth-child(2){color:var(--warn)}
+  tr.near td.c-dist{color:var(--warn)}
   .closing{color:#e7a95d}.opening{color:#6f9fb3}
   .foot{border-top:1px solid var(--line2);padding:6px 8px;display:flex;gap:8px;align-items:center;min-height:38px;
     background:#0c1114}
@@ -167,8 +167,8 @@
   .wbtn:hover{color:var(--hi)} .wbtn.x:hover{color:var(--hostile)}
   .grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
     background:linear-gradient(135deg,transparent 50%,var(--line2) 50%,var(--line2) 60%,transparent 60%,transparent 72%,var(--line2) 72%,var(--line2) 82%,transparent 82%)}
-  @media (max-width:640px){ th:nth-child(5),td:nth-child(5),th:nth-child(8),td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
-  @media (max-width:480px){ th:nth-child(4),td:nth-child(4){display:none} .tools input{width:110px} }
+  @media (max-width:640px){ .grid:not(.objs) #maint:not(.fixedw) :is(th,td):nth-child(5),#mrows td:nth-child(5),#mrows td:nth-child(8){display:none} .foot .lbl,#warpd,#orbd{display:none} }
+  @media (max-width:480px){ #maint:not(.fixedw) :is(.c-type,.c-sys),.grid:not(.objs) #maint:not(.fixedw) td:nth-child(4),#mrows td:nth-child(4){display:none} .tools input{width:110px} }
 </style>
 <!-- FRONTIER//NEXUS look, the same as CRAFT//GHOST. Fonts load without holding up the page; offline the fallbacks do -->
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
@@ -267,15 +267,19 @@
   .btn:hover{background:#5ad8d322} .btn:disabled,.btn:disabled:hover{border-color:transparent;background:#5ad8d30a}
   .btn.warn{border-color:transparent} .btn.updb{border-color:#3fa66a} .btn.pairb{border-color:var(--accent)}
   td,body.ov td{border-bottom:none;padding:1px 6px} thead th{padding:2px 6px;letter-spacing:.06em;text-transform:none}
-  .objs th:nth-child(2),.objs th:nth-child(n+6){text-align:right}
-  .objs tr:not(.kos):not(.atk) td:nth-child(n+4){color:var(--dim)}
+  thead th.r{text-align:right} thead th{position:sticky;overflow:hidden;text-overflow:ellipsis}
+  .rz{position:absolute;top:0;right:0;bottom:0;width:11px;cursor:col-resize;border-right:1px solid #5ad8d333;touch-action:none} .rz:hover{border-right:2px solid var(--cyan)}
+  #maint.fixedw{table-layout:fixed} #maint.fixedw :is(th,td){max-width:none!important}
+  .objs #rows tr:not(.kos):not(.atk) td:not(.c-dist):not(.nm):not(.ic),.objs #mrows td:nth-child(n+4){color:var(--dim)}
+  .sdot{color:var(--cyan)} td.hot{color:var(--warn)} #rows td.act{max-width:none} #rows .kq{white-space:normal;padding:3px 2px 5px;color:var(--ok,#7fd88f)} #rows .kq.bad{color:var(--bad,#ff7a70)} #rows td.kt{display:table-cell;max-width:none}
+  .cmenu .ci{display:flex} .cmenu .ci .mi:first-child{flex:1} .cmenu .ci .mi.mv{width:auto;padding-left:6px;padding-right:6px;color:var(--dim)} .cmenu .ci i{font-style:normal;color:var(--cyan)}
   .foot{gap:4px 10px;padding:4px 6px 6px;min-height:0}
   .foot .fline{flex:1 0 100%;display:flex;align-items:center;gap:10px;min-width:0;height:18px}
   .foot .who{flex:1 1 0;min-width:0} .foot .msg{flex:0 1 auto;min-width:0;max-width:62%} .msg.bad{padding:0 6px}
   .foot .fg{display:flex;align-items:center;gap:3px} .foot .fg.end{margin-left:auto;gap:6px}
   .foot .btn{padding:3px 7px} .foot .num{width:38px;padding:2px 4px} .unit{color:var(--dim);font-size:11px}
   .gtb{padding:3px 10px;letter-spacing:.06em}
-  @media (max-width:820px){ .objs th:nth-child(5),.objs td:nth-child(5){display:none} .tab{padding:3px 5px 4px} }
+  @media (max-width:820px){ .objs #mrows td:nth-child(5){display:none} .tab{padding:3px 5px 4px} }
   @media (max-width:640px){
     .title b{font-size:14px;letter-spacing:.04em} .tabs{padding:1px 3px 0} .tab{padding:2px 4px;font-size:11.5px}
     .tools input{flex:1 1 70px} #kosn,.gtl .wide{display:none}
@@ -317,7 +321,6 @@
   .lean #alpha,.lean #saintsb,.lean #kosb,.lean #kossnd{display:none}
   .lean .tools #q,.lean .tools #range,.lean .tools .lbl{display:none} .lean .tools.open #q{display:block} .lean .tools.open #range{display:flex}
   #filtb.on{color:var(--amber-pale);border-color:var(--accent)}
-  .lean:not(.allcols) .grid.objs th:nth-child(n+5),.lean:not(.allcols) .grid.objs #rows td:nth-child(n+5){display:none}
   .lean td{padding-top:3px;padding-bottom:3px}
   .lean #pnote,.lean #pcode,.lean #padd,.lean #psyncb,.lean #psyncs,.lean .ptools .brk{display:none}
   .lean #rpost:not(.ask),.lean #rpost:not(.ask)~#rline{display:none}
@@ -375,6 +378,7 @@
   <div class="tools">
     <div class="seg" id="views"></div>
     <button class="btn thrub" id="filtb" title="Show only rows with this text in the name or type, or within a range. Press again to show everything">Filter</button>
+    <button class="btn thrub" id="colb" title="Choose the columns and their order. Drag the edge of a header to resize it">Columns</button>
     <input id="q" placeholder="Filter name / type / group" autocomplete="off">
     <span class="lbl">Range</span>
     <div class="seg" id="range"></div>
@@ -402,11 +406,10 @@
     <button class="btn thrub" id="rpost" title="Send what your Material Analyzer found to the Saints' site: the selected rock, or the nearest one you analyzed. Press twice to send.">Send rock scan</button>
     <span class="ks" id="rline"></span>
   </div>
-  <div class="grid"><table>
-    <thead><tr id="head"></tr></thead>
+  <div class="grid"><table id="maint">
+    <colgroup id="colg"></colgroup><thead id="headt"><tr id="head"></tr></thead>
     <tbody id="rows"></tbody>
-    <tbody id="mrows"></tbody>
-  </table><div class="banner" id="banner" hidden></div></div>
+  </table><table id="memt"><tbody id="mrows"></tbody></table><div class="banner" id="banner" hidden></div></div>
   <div class="foot">
     <div class="fline"><div class="who" id="who">Click a row to select</div></div>
     <div class="fg">
@@ -541,11 +544,13 @@ const TABS = [
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
   ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
+  ['Sites', () => false],
+  ['SitesAll', () => false],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
 ];
 // Places always comes first (the player's rule); a tab with more than one view shows them as buttons under it: [label, the list it opens, remembered ones?]
 const PANEL = new URLSearchParams(location.search).get('panel');      // 'rec' or 'set': this page is a panel inside the hub
-const GROUPS = [['Places',[['','Places']]], ['All',[['Everything','General'],['Can hit','Collidable']]], ['Combat',[['All','Combat'],['Players','PvP'],['Hostiles','Hostiles']]], ['Mining',[['Around you','Mining'],['Remembered','Mining',1]]],
+const GROUPS = [['Places',[['','Places']]], ['Sites',[['Sites','Sites'],['Everything','SitesAll']]], ['All',[['Everything','General'],['Can hit','Collidable']]], ['Combat',[['All','Combat'],['Players','PvP'],['Hostiles','Hostiles']]], ['Mining',[['Around you','Mining'],['Remembered','Mining',1]]],
   ['Loot',[['','Loot']]], ['Sigs',[['Around you','Sigs'],['Remembered','Sigs',1]]], ['Structures',[['','Structures']]]];
 const RECS = [['Saved places','Places'],['Signatures','Sigs',1],['Rocks and mining log','Mining',1]];
 const isRock = o => o.group_name==='Asteroid' && !o.ghost;
@@ -557,31 +562,41 @@ const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
 const MINES = [['One rock',0],['Keep going',1]];
 const HOLDS = [['Now',0],['Full hold',1]];
 const ORBITS = [['5',5e3],['10',1e4],['20',2e4],['50 km',5e4]];
-const COLS = [
-  ['', null, 'ic'],
-  ['Distance', o=>o.distance, 'r'],
-  ['Name', o=>shown(o).toLowerCase(), 'nm'],
-  ['Type', o=>(o.type_name||'').toLowerCase(), ''],
-  ['Group', o=>(o.group_name||'').toLowerCase(), ''],
-  ['Rate m/s', o=>o.rate ?? 1e18, 'r'],
-  ['Size', o=>o.radius ?? -1, 'r'],
-  ['Bearing', o=>o.azimuth ?? 999, 'r'],
-];
+// The columns of the object list, as EVE Online has them where Frontier has the facts. n: full name, t: what fits in the header, w: width to start with, s: what it sorts by
+const num = (v,f) => v==null ? '' : f(v);
+const COLS = {
+  icon:  {n:'Icon', t:'', c:'ic', w:26, f:o=>icon(o)},
+  dist:  {n:'Distance', c:'r', w:84, s:o=>o.distance, f:o=>dist(o.distance)},
+  name:  {n:'Name', c:'nm', w:220, s:o=>shown(o).toLowerCase(), tip:o=>o.tribe, f:(o,x)=>`${tribeMark(o)}${esc(shown(o))}${x.next(o)?'<span class="nx" title="The next gate on your route">NEXT</span>':''}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}`},
+  type:  {n:'Type', w:150, s:o=>(o.type_name||'').toLowerCase(), cf:o=>o.holds?'gk':'', tip:o=>o.holds && 'Scanned: '+o.holds, f:o=>esc(o.holds||o.type_name)},
+  group: {n:'Group', w:120, s:o=>(o.group_name||'').toLowerCase(), f:o=>esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)},
+  tribe: {n:'Tribe', w:110, h:'The pilot\'s tribe (EVE\'s Corporation column)', s:o=>(o.tribe||'\uffff').toLowerCase(), f:o=>esc(o.tribe)},
+  size:  {n:'Size', c:'r', w:76, s:o=>o.radius ?? -1, f:o=>num(o.radius, v=>dist(v*2))},
+  vel:   {n:'Velocity (m/s)', t:'Velocity', c:'r', w:76, h:'Its own speed', s:o=>o.vel ?? -1, f:o=>num(o.vel, v=>nf0.format(v))},
+  rad:   {n:'Radial Velocity (m/s)', t:'Radial', c:'r', w:76, h:'How fast it comes closer (−) or moves away (+)', s:o=>o.rate ?? 1e18, f:o=>rate(o.rate)},
+  trans: {n:'Transversal Velocity (m/s)', t:'Transversal', c:'r', w:90, h:'How fast it moves sideways, seen from your ship', s:o=>o.trans ?? -1, f:o=>num(o.trans, v=>nf0.format(v))},
+  ang:   {n:'Angular Velocity (rad/s)', t:'Angular', c:'r', w:76, h:'How fast your guns have to turn to follow it', s:o=>o.ang ?? -1, f:o=>num(o.ang, v=>v.toFixed(4))},
+  bear:  {n:'Bearing', c:'r', w:96, s:o=>o.azimuth ?? 999, f:o=>num(o.azimuth, v=>`${nf0.format(v)}° / ${nf0.format(o.elevation)}°`)},
+};
+const COLS_ON = ['icon','dist','name','type'];
 
 const ui = JSON.parse(localStorage.getItem('gp-overview') || '{}');
 // The open tab is remembered by name, so moving tabs around doesn't switch it (older versions kept a number)
 const OLD_TABS = ['General','Combat','PvP','Hostiles','Sigs','Mining','Loot','Structures','Collidable','Places'];
 ui.tabName ??= OLD_TABS[ui.tab] || 'General';
 ui.tab = Math.max(0, TABS.findIndex(t=>t[0]===ui.tabName));
-ui.mine ??= 0; ui.hold ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.sort ??= 1; ui.up ??= true;
+ui.mine ??= 0; ui.hold ??= 0; ui.range ??= 0; ui.warp ??= 0; ui.orb ??= 0; if (ui.warp>2) ui.warp=0; ui.up ??= true;
+if (typeof ui.sort!=='string' || !COLS[ui.sort]) ui.sort = ['icon','dist','name','type','group','rad','size','bear'][ui.sort] || 'dist';      // it was a number once
+if (ui.cols && !ui.cl) ui.cl = ['icon','dist','name','type','group','rad','size','bear'].map(k=>[k,true]);      // had "All columns" on
+delete ui.cols;
 if (!ui.v2){ ui.v2 = 1; ui.dmg = false; ui.mem = 0; ui.range = 0; }
-const MINE = ['tab','tabName','mem','sort','up','v2'];      // which list is open belongs to each window; the other settings are shared by the overview and the hub
+const MINE = ['tab','tabName','mem','sort','up','ssort','sup','v2'];      // which list is open belongs to each window; the other settings are shared by the overview and the hub
 if (PANEL){ ui.tabName = 'Places'; ui.tab = TABS.findIndex(t=>t[0]==='Places'); ui.mem = 0; }
 document.body.classList.add(...(PANEL ? ['inhub','p-'+PANEL] : ['lean']));
 const save = () => { const o = {...ui}; if (PANEL){ const was = JSON.parse(localStorage.getItem('gp-overview') || '{}'); for (const k of MINE) if (k in was) o[k] = was[k]; else delete o[k]; }
   localStorage.setItem('gp-overview', JSON.stringify(o)); };
 addEventListener('storage', e => { if (e.key!=='gp-overview' || !e.newValue) return; const n = JSON.parse(e.newValue); for (const k of MINE) delete n[k]; Object.assign(ui, n); drawSegs(); if (document.activeElement!==$('scoopkm')) $('scoopkm').value = ui.scoop || '5'; drawVol(); drawSnd(); render(); });
-const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS[1]; return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
+const curView = () => { const g = GROUPS.find(g=>g[1].some(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem)) || GROUPS.find(g=>g[0]==='All'); return [g, g[1].find(v=>v[1]===ui.tabName && !!v[2]===!!ui.mem) || g[1][0]]; };
 function openView(v){ ui.tabName = v[1]; ui.mem = v[2] ? 1 : 0; ui.tab = TABS.findIndex(t=>t[0]===v[1]); save(); render(); }
 let data = null, selected = null, busy = false, lastJob = '', lastFire = '', lastReload = null, lastGt = null, gtBusy = false;
 
@@ -598,12 +613,13 @@ $('scoopkm').value = ui.scoop || '5';
 $('scoopkm').oninput = () => { const ok = scoopM()!=null; $('scoopkm').classList.toggle('bad', !ok); if (ok){ ui.scoop = $('scoopkm').value.trim(); save(); } };
 $('scoopkm').onkeydown = e => { if (e.key==='Enter' && !PANEL) document.querySelector('.foot [data-a="scoop"]').click(); };
 $('q').oninput = render;
-$('head').onclick = e => { if (ui.tab===PLACE_TAB) return; const th = e.target.closest('th'); if(!th || !COLS[+th.dataset.i][1]) return;
-  const i = +th.dataset.i; if (ui.sort===i) ui.up = !ui.up; else { ui.sort = i; ui.up = true; } save(); render(); };
+$('head').onclick = e => { const th = e.target.closest('th'); if (!th || e.target.closest('.rz') || ui.tab===PLACE_TAB || Date.now()-dragEnd<250) return;      // letting go of a resize isn't a click
+  const k = th.dataset.k, site = ui.tabName.startsWith('Sites'), [a,b] = site ? ['ssort','sup'] : ['sort','up']; if (!(heads.find(c=>c.k===k)||{}).s) return;
+  if ((heads.length && th.classList.contains('s') ? k : '')===k) ui[b] = ui[b]===false; else { ui[a] = k; ui[b] = true; } save(); render(); };
 $('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) openView(GROUPS[+t.dataset.i][1][0]); };
 $('views').onclick = e => { const b = e.target.closest('button'); if (b) openView((PANEL ? RECS : curView()[0][1])[+b.dataset.i]); };
 $('filtb').onclick = () => { const on = document.querySelector('.tools').classList.toggle('open'); if (on) $('q').focus(); else { $('q').value = ''; ui.range = 0; save(); drawSegs(); render(); } };
-$('rows').onclick = e => { const pb = e.target.closest('.pb'); if (pb) return placeBtn(pb);
+$('rows').onclick = e => { const pb = e.target.closest('.pb'); if (pb) return pb.dataset.g ? castGate(pb.dataset.g) : pb.dataset.r ? rockMemBtn(pb.dataset.r) : placeBtn(pb);
   const tr = e.target.closest('tr'); if(!tr || !tr.dataset.b) return; selected = tr.dataset.b; render(); };
 
 // ---------- formatting ----------
@@ -635,9 +651,10 @@ function render(){
   const counts = TABS.map(t => objs.filter(t[1]).length);
   const P = (data && data.places) || {own:[],tribe:[]};
   counts[PLACE_TAB] = P.own.length + P.tribe.length;
-  const onPlaces = ui.tab===PLACE_TAB;
+  const onPlaces = ui.tab===PLACE_TAB, onSites = ui.tabName.startsWith('Sites'), onObjs = !onPlaces && !onSites;
+  siteRows().forEach((r,i)=>{ counts[TABS.findIndex(t=>t[0]===['Sites','SitesAll'][i])] = r.length; });
   $('ptools').hidden = !onPlaces;
-  document.querySelector('.grid').classList.toggle('objs', !onPlaces);   // which columns drop out on narrow windows
+  document.querySelector('.grid').classList.toggle('objs', onObjs);   // which columns drop out on narrow windows
   $('rtools').hidden = TABS[ui.tab][0]!=='Mining'; drawRockTools();
 const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   const tabsH = GROUPS.map((g,i)=>{ const n = counts[TABS.findIndex(t=>t[0]===g[1][0][1])], kos = g[0]==='Combat' && counts[TABS.findIndex(t=>t[0]==='Hostiles')]; return `<div class="tab ${g===grp?'on':''}" data-i="${i}">${g[0]}<span class="n${n?'':' z'}"${kos?' style="color:#ff6b61"':''}>${n}</span></div>`; }).join('');
@@ -645,13 +662,17 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   const viewsH = views.length>1 ? views.map((v,i)=>`<button data-i="${i}" class="${v[1]===vw[1] && !!v[2]===mem ? 'on':''}">${v[0]}${v[2] || PANEL ? '' : ` ${counts[TABS.findIndex(t=>t[0]===v[1])]}`}</button>`).join('') : '';
   if ($('views')._h !== viewsH) $('views').innerHTML = $('views')._h = viewsH;
   $('filtb').classList.toggle('on', !!$('q').value.trim() || ui.range>0);
-  document.body.classList.toggle('allcols', !!ui.cols); document.body.classList.toggle('places', onPlaces);
-  if (!onPlaces) $('head').innerHTML = COLS.map((c,i)=>`<th data-i="${i}" class="${ui.sort===i?'s'+(ui.up?'':' up'):''}">${c[0]}</th>`).join('');
+  const cols = colList().filter(x=>x[1] || x[0]==='name').map(x=>x[0]);
+  const sortK = cols.includes(ui.sort) ? ui.sort : 'dist';        // never by a column you can't see
+  $('headt').hidden = mem; $('colb').hidden = !onObjs || mem;
+  document.body.classList.toggle('allcols', cols.length>4); document.body.classList.toggle('places', onPlaces);
+  if (onSites) drawHead('site', SITE_COLS, ui.ssort || 'dist', ui.sup!==false);
+  else if (onObjs) drawHead('obj', cols.map(k=>({k, ...COLS[k]})), sortK, ui.up);
 
   const q = $('q').value.trim().toLowerCase(), maxd = RANGES[ui.range][1];
   let rows = objs.filter(TABS[ui.tab][1]).filter(o => (o.distance??0) <= maxd)
     .filter(o => !q || [o.name,o.pilot_name,o.tribe,o.tribe_ticker,o.type_name,o.group_name,o.known,o.hint].join(' ').toLowerCase().includes(q));
-  const key = COLS[ui.sort][1];
+  const key = COLS[sortK].s || COLS.dist.s;
   rows.sort((a,b)=>{ // threats always on top, then the chosen column
     const ta = atk.has(String(a.ball_id))*4 + tby.has(String(a.ball_id))*2 + !!a.kos, tb = atk.has(String(b.ball_id))*4 + tby.has(String(b.ball_id))*2 + !!b.kos;
     if (ta!==tb) return tb-ta;
@@ -665,15 +686,14 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   if (mem) rows = [];
   let nPlaces = 0;
   if (onPlaces) nPlaces = drawPlaces(P, q);
-  else $('rows').innerHTML = rows.map(o=>{
-    const b = String(o.ball_id);
+  else if (onSites) nPlaces = drawSites(q);
+  else { $('rows')._s = null; $('rows').innerHTML = rows.map(o=>{
+    const b = String(o.ball_id), x = {next:nextGate};
     const cls = [hostile(o)&&'hostile', o.kos&&'kos', o.own_tribe&&!o.kos&&'own', tby.has(b)&&'tgt', atk.has(b)&&'atk', locked.has(b)&&'locked',
       active===b&&'active', locking.has(b)&&'locking', selected===b&&'sel', (o.emptied||o.empty)&&'empty', nextGate(o)&&'nextg', o.ghost&&'ghost', o.scenery&&'scen', o.collide&&o.distance<2000&&'near'].filter(Boolean).join(' ');
-    const az = o.azimuth!=null ? `${nf0.format(o.azimuth)}° / ${nf0.format(o.elevation)}°` : '';
-    return `<tr class="${cls}" data-b="${b}"${ui.cols?'':` title="${esc([o.group_name, o.rate!=null && Math.abs(o.rate)>=10 && (o.rate<0?'closing ':'opening ')+nf0.format(Math.abs(o.rate))+' m/s', o.radius!=null && 'size '+dist(o.radius*2), az && 'bearing '+az].filter(Boolean).join(' · '))}"`}><td class="ic">${icon(o)}</td><td class="r">${dist(o.distance)}</td>`+
-      `<td class="nm"${o.tribe?` title="${esc(o.tribe)}"`:''}>${tribeMark(o)}${esc(shown(o))}${nextGate(o)?'<span class="nx" title="The next gate on your route">NEXT</span>':''}${o.kos_why==='pilot'?`<span class="kw p${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS pilot</span>`:o.kos_why==='tribe'?`<span class="kw t${o.kos_shared?' s':''}"${o.kos_shared?' title="from the shared list"':''}>KOS tribe</span>`:''}${ghostTag(o)}</td><td${o.holds?` class="gk" title="Scanned: ${esc(o.holds)}"`:''}>${esc(o.holds||o.type_name)}</td><td>${esc(o.ghost==='blob' ? sigFacts(o) || o.group_name : o.group_name)}</td>`+
-      `<td class="r">${rate(o.rate)}</td><td class="r">${o.radius!=null?dist(o.radius*2):''}</td><td class="r">${az}</td></tr>`;
-  }).join('');
+    const tip = [o.group_name, o.rate!=null && Math.abs(o.rate)>=10 && (o.rate<0?'closing ':'opening ')+nf0.format(Math.abs(o.rate))+' m/s', o.radius!=null && 'size '+dist(o.radius*2), o.azimuth!=null && 'bearing '+COLS.bear.f(o)].filter(Boolean).join(' · ');
+    return `<tr class="${cls}" data-b="${b}" title="${esc(tip)}">`+cols.map(k=>{ const c = COLS[k], t = c.tip && c.tip(o); return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(o):''}"${t?` title="${esc(t)}"`:''}>${c.f(o,x)}</td>`; }).join('')+'</tr>';
+  }).join(''); }
 
   const ban = $('banner');
   const pr = (data && data.pairing) || {};
@@ -681,10 +701,11 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   $('pairb').hidden = !needPair && !pr.running;
   $('pairb').disabled = !!pr.running;
   $('pairb').textContent = pr.running ? 'Click Allow in the game…' : 'Pair with game';
-  if ((onPlaces && data && nPlaces) || ((onSigs || onRocks || onStruct) && nMem)){ ban.hidden = true; }
+  if (((onPlaces || onSites) && data && nPlaces) || ((onSigs || onRocks || onStruct) && nMem)){ ban.hidden = true; }
   else if (onPlaces && data){ ban.hidden = false; ban.textContent = q ? 'No place matches the filter.' : 'No saved places yet. Name the spot and press Save here, or right-click an object and pick Save its spot.'; }
   else if (!data || !data.ok){ ban.hidden=false; ban.textContent = data ? ((data.need_pair ? '' : 'No overview: ')+(data.error||'')) : 'Connecting to Ghost Protocol…';
     if (pr.status && !pr.running && pr.status!=='paired') ban.textContent += ' · ' + pr.status; }
+  else if (onSites){ const S = data.sites || {}; ban.hidden = false; ban.textContent = S.error || (!S.read ? 'Asking the game for the sites in this system…' : q ? 'No site matches the filter.' : 'The game lists no sites in this system.'); }
   else if (!rows.length){ ban.hidden=false; ban.textContent = ui.tab===COLL_TAB
       ? `No structures with hulls within ${nf0.format((data.coll_reach||20000)/1000)} km (the game reads hulls only that close).`
       : onSigs ? mem ? 'No signatures remembered yet.' : 'No signatures around you.'
@@ -693,7 +714,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
       : TABS[ui.tab][0]==='Hostiles' ? 'No known hostiles on grid. Edit it with the Hostile list button.' : 'Nothing matches this tab and range.'; }
   else ban.hidden = true;
 
-  $('count').textContent = mem ? '' : onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
+  $('count').textContent = mem || onSites ? '' : onPlaces ? `${nPlaces} shown` : data ? [rows.length<counts[ui.tab] && `${rows.length} of ${counts[ui.tab]} shown`, data.total>objs.length && `nearest ${objs.length} of ${data.total}`].filter(Boolean).join(' · ') : '';   // only when something is left out
   const s = data && data.ship;
   $('dot').className = 'dot' + (data && data.ok && Date.now()/1000 - data.t < 8 ? '' : ' off');
 // most important first: the end is cut off on a narrow window
@@ -1138,7 +1159,7 @@ async function rockMemBtn(k){
   const ask = (text, ms, note) => { kSure = k; kSureText = text; kNote = note || null; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, ms); };
   if ((a==='clear' || a==='forget') && kSure!==k){ ask('Sure?', 3000); return; }
   if (a==='goto' && kSure!==k){
-    const e = data.rockmem.here.concat((data.sentries||{rows:[]}).rows).find(x=>x.id===id), d = e ? placeDist(e) : 0;
+    const e = data.rockmem.here.concat((data.sentries||{rows:[]}).rows).find(x=>x.id===id), d = id.startsWith('site:') ? Infinity : e ? placeDist(e) : 0;      // a site is always a cast
     if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('rmem_quote', {id}); if (r.code) return;
@@ -1154,14 +1175,90 @@ async function rockMemBtn(k){
   if (a==='clear') delete kOpen[id];
   if (a==='forget') for (const y in kOpen) kOpen[y] = kOpen[y].filter(x=>x.id!==id);
 }
+// ---------- the sites you can cast to ----------
+const SITE_COLS = [{k:'icon',t:'',c:'ic',w:26},{k:'dist',t:'Distance',c:'r',w:84,s:r=>r.d},{k:'name',t:'Name',c:'nm',w:190,s:r=>r.name.toLowerCase()},{k:'type',t:'Type',w:120,s:r=>siteType(r).toLowerCase()},
+  {k:'temp',t:'Temp',c:'r',w:64,h:'How hot it is there',s:r=>r.temp ?? 1e9},{k:'seen',t:'Visited',w:70,s:r=>r.visited===true?1:0},{k:'act',t:'',w:150}];
+const siteType = r => r.kind==='Site' ? r.cls || 'Site' : r.kind;
+function siteRows(){ const all = ((data && data.sites) || {rows:[]}).rows; return [all.filter(r=>r.kind==='Site'), all]; }
+function drawSites(q){
+  const list = siteRows()[ui.tabName==='SitesAll' ? 1 : 0].filter(r=>!q || [r.name,r.kind,r.cls].join(' ').toLowerCase().includes(q));
+  const s = (SITE_COLS.find(c=>c.k===ui.ssort && c.s) || SITE_COLS[1]).s, up = ui.sup!==false ? 1 : -1;
+  list.sort((a,b)=>{ const x = s(a), y = s(b); return (x<y?-1:x>y?1:0)*up || a.d-b.d; });
+  const jobOn = !!((data && data.job) || {}).running, gates = new Map(((data && data.objects) || []).filter(o=>o.group_name==='Stargate').map(o=>[String(o.item_id), String(o.ball_id)]));
+  const btn = (k,label,title) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${jobOn && k.startsWith('goto')?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
+  const html = list.map(r=>{ const id = 'site:'+r.id, g = r.kind==='Stargate' && gates.get(String(r.id));
+    return `<tr><td class="ic">${r.kind==='Site' ? '<span class="sdot">◈</span>' : icon({group_name:r.kind})}</td><td class="r">${dist(r.d)}</td><td class="nm">${esc(r.name)}</td><td>${esc(siteType(r))}</td>`+
+      `<td class="r${r.temp>400?' hot':''}">${r.temp!=null ? nf0.format(r.temp)+' K' : ''}</td><td>${r.visited==null ? '' : r.visited ? 'Yes' : 'No'}</td><td class="act">`+
+      (r.kind==='Stargate' ? (g ? `<button class="pb" data-g="${esc(g)}" title="Cast to just beside the gate. Shows the charge time and fuel first" ${jobOn?'disabled':''}>Cast to</button>` : '') : btn('goto|'+id,'Cast to','Cast there. Shows the charge time and fuel first, press again to go'))+
+      btn('point|'+id,'Point at','Draw a line toward it')+'</td></tr>'+
+      (kNote && kSure==='goto|'+id ? `<tr><td class="kt" colspan="7"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : ''); }).join('');
+  const el = $('rows'); if (el._s !== html){ el.innerHTML = html; el._s = html; el._p = null; }      // no redraw under the cursor
+  return list.length;
+}
+// ---------- column widths and choice ----------
+let heads = [], headKind = '', dragging = false, dragEnd = 0;
+const wKind = k => (PANEL ? 'hub-' : '')+k;                     // the hub's window is wider: its widths are its own
+function colList(){ const was = (ui.cl||[]).filter(x=>COLS[x[0]]); return was.concat(Object.keys(COLS).filter(k=>!was.some(x=>x[0]===k)).map(k=>[k, ui.cl ? false : COLS_ON.includes(k)])); }
+function applyWidths(){
+  const w = (ui.colw||{})[headKind], t = $('maint');
+  t.classList.toggle('fixedw', !!w);
+  const ws = heads.map(c=>w ? w[c.k] || c.w : 0), html = w ? ws.map(x=>`<col style="width:${x}px">`).join('') : '';
+  if ($('colg')._h !== html) $('colg').innerHTML = $('colg')._h = html;
+  t.style.width = w ? ws.reduce((a,b)=>a+b,0)+'px' : '';
+}
+function drawHead(kind, list, sort, up){
+  headKind = wKind(kind); heads = list;
+  const html = list.map((c,i)=>`<th data-k="${c.k}" class="${c.c||''} c-${c.k}${sort===c.k?' s'+(up?'':' up'):''}" title="${esc([c.n||c.t, c.h].filter(Boolean).join(': '))}">${esc(c.t ?? c.n)}<i class="rz" data-i="${i}" title="Drag to resize. Double-click to fit the text."></i></th>`).join('');
+  if ($('head')._h !== html) $('head').innerHTML = $('head')._h = html;
+  if (!dragging) applyWidths();
+}
+function ownWidths(){                 // the first time: start from the widths on screen, so nothing jumps
+  ui.colw ??= {}; const w = ui.colw[headKind] ??= {}, th = $('head').children;
+  heads.forEach((c,i)=>{ if (!w[c.k]) w[c.k] = Math.round(th[i].getBoundingClientRect().width) || c.w; });
+  return w;
+}
+$('head').addEventListener('pointerdown', e=>{
+  const h = e.target.closest('.rz'); if (!h || e.button) return;
+  e.preventDefault(); e.stopPropagation();
+  const i = +h.dataset.i, k = heads[i].k, kind = headKind, x0 = e.clientX; let w = null, from = 0;
+  const move = v => { if (!w){ if (Math.abs(v.clientX-x0)<2) return; dragging = true; w = ownWidths(); from = w[k]; }
+    if (headKind!==kind) return; w[k] = Math.max(24, Math.min(900, Math.round(from + v.clientX - x0))); applyWidths(); };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); dragging = false; if (w){ dragEnd = Date.now(); save(); } };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+});
+$('head').addEventListener('dblclick', e=>{
+  const h = e.target.closest('.rz'); if (!h) return;
+  const i = +h.dataset.i, w = ownWidths(), r = document.createRange(); let most = 24;
+  for (const tr of [$('head'), ...$('rows').children]){ const c = tr.children[i]; if (!c || c.colSpan>1) continue;
+    r.selectNodeContents(c); if (tr===$('head')) r.setEndBefore(c.querySelector('.rz')); most = Math.max(most, r.getBoundingClientRect().width + (tr===$('head') ? 26 : 16)); }
+  w[heads[i].k] = Math.min(900, Math.ceil(most)); applyWidths(); save();
+});
+function colMenu(e){
+  delete menu.dataset.b; const l = colList();
+  menu.innerHTML = '<div class="mh">Columns<span>Drag a header\'s right edge to resize it</span></div>'+l.map(([k,on],i)=>`<div class="ci"><button class="mi" data-ck="${k}" ${k==='name'?'disabled':''}><i>${on||k==='name'?'☑':'☐'}</i> ${esc(COLS[k].n)}</button>`+
+    `<button class="mi mv" data-cm="${k}" data-d="-1" title="Move left" ${i?'':'disabled'}>◀</button><button class="mi mv" data-cm="${k}" data-d="1" title="Move right" ${i<l.length-1?'':'disabled'}>▶</button></div>`).join('')+
+    '<div class="msep"></div><button class="mi" data-cr="1">Back to the standard columns</button>';
+  if (e) showMenu(e);
+}
+menu.addEventListener('click', e=>{
+  const b = e.target.closest('[data-ck],[data-cm],[data-cr]'); if (!b || b.disabled) return;
+  const l = colList(), at = l.findIndex(x=>x[0]===(b.dataset.ck||b.dataset.cm));
+  if (b.dataset.ck) l[at][1] = !l[at][1];
+  else if (b.dataset.cm){ const to = at + +b.dataset.d; [l[at],l[to]] = [l[to],l[at]]; }
+  if (b.dataset.cr){ delete ui.cl; if (ui.colw) delete ui.colw[wKind('obj')]; } else ui.cl = l;
+  save(); render(); colMenu(); e.stopImmediatePropagation();
+}, true);
+$('colb').onclick = e => { const r = $('colb').getBoundingClientRect(); colMenu({clientX:r.left, clientY:r.bottom+2}); };
+$('head').addEventListener('contextmenu', e=>{ e.preventDefault(); if (wKind('obj')===headKind) colMenu(e); });
 // ---------- saved places ----------
 let pEdit = null, pSure = null, pSureText = '', pRisks = 0, pSyncOpen = false;
 function placeDist(p){
   const s = data && data.ship; if (!s || !s.position || s.solar_system_id!==p.sys) return null;
   return Math.hypot(...p.pos.map((v,i)=>v-s.position[i]));
 }
+const PLACE_COLS = [{k:'icon',t:'',c:'ic',w:26},{k:'dist',t:'Distance',c:'r',w:84},{k:'name',t:'Name',c:'nm',w:180},{k:'sys',t:'System',w:100},{k:'note',t:'Note',w:140},{k:'act',t:'',w:270}];
 function drawPlaces(P, q){
-  $('head').innerHTML = ['','Distance','Name','System','Note',''].map(t=>`<th>${t}</th>`).join('');
+  drawHead('place', PLACE_COLS);
   const jobOn = !!(data.job && data.job.running);
   const list = P.own.concat(P.tribe).filter(p=>!q || [p.name,p.note,p.sys_name].join(' ').toLowerCase().includes(q))
     .map(p=>({p, d:placeDist(p)}));
@@ -1177,7 +1274,7 @@ function drawPlaces(P, q){
       btn(p,'code','Copy','Copy its code to paste to a tribemate')+
       (p.tribe ? '' : btn(p,'edit','Edit','Change the name or note')+btn(p,'remove','Delete','Delete this place'))+'</td></tr>';
   }).join('');
-  if ($('rows')._p !== html || !$('rows').querySelector('.pb')){ $('rows').innerHTML = html; $('rows')._p = html; }   // no redraw under the cursor
+  if ($('rows')._p !== html || !$('rows').querySelector('.pb')){ $('rows').innerHTML = html; $('rows')._p = html; $('rows')._s = null; }   // no redraw under the cursor
   $('rows').querySelectorAll('.pd').forEach((c,i)=>{ c.textContent = list[i].d!=null ? dist(list[i].d) : '—'; });
   const sy = P.sync || {}, bad = sy.url && sy.status && sy.status!=='ok';
   $('psyncs').className = 'ks ' + (bad ? 'bad' : sy.status==='ok' ? 'ok' : '');
@@ -1452,21 +1549,19 @@ for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kv
 function msg(t,c){ const m=$('msg'); m.textContent=t; m.title=t; m.className='msg '+c; }
 
 async function tick(){
-  try{ data = await (await fetch('/state')).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
+  try{ data = await (await fetch('/state'+(ui.tabName.startsWith('Sites') ? '?sites=1' : ''))).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
   render();
 }
 if (PANEL==='set'){
   const P = $('setp'); P.hidden = false;
   const box = (t, rows) => { const f = document.createElement('fieldset'); f.innerHTML = `<legend>${t}</legend>`; for (const [label, ...els] of rows){ const r = document.createElement('div'); r.className = label==null ? '' : 'sr'; if (label!=null) r.innerHTML = `<span>${label}</span>`; r.append(...els); f.append(r); } P.append(f); return f; };
   const el = h => { const d = document.createElement('div'); d.innerHTML = h; return d.firstElementChild; };
-  const cols = el('<div class="seg"></div>'), snd = $('kossnd'), op = el('<div class="seg"></div>');
-  const drawCols = () => { cols.innerHTML = [['Slim',0],['All columns',1]].map(x=>`<button data-v="${x[1]}" class="${!!ui.cols===!!x[1]?'on':''}">${x[0]}</button>`).join(''); };
-  cols.onclick = e => { const b = e.target.closest('button'); if (b){ ui.cols = +b.dataset.v; save(); drawCols(); } }; drawCols();
+  const cols = el('<span class="ks">Press Columns in the overview to choose them. Drag the edge of a header to resize it.</span>'), snd = $('kossnd'), op = el('<div class="seg"></div>');
   const ALPHAS = [['100%',1],['90%',.9],['75%',.75],['60%',.6]];
   const opacity = async a => { const r = await placeCmd('suite_opacity', a==null ? {} : {a}); if (r.alpha!=null) op.innerHTML = ALPHAS.map(x=>`<button data-a="${x[1]}" class="${Math.abs(x[1]-r.alpha)<.01?'on':''}">${x[0]}</button>`).join(''); };
   op.onclick = e => { const b = e.target.closest('button'); if (b) opacity(+b.dataset.a); }; opacity();
   box('Ship', [['Set torches', $('torchd'), $('torchb')], ['GTFO by itself', $('gtfol')]]);
-  box('Overview window', [['List', cols], ['See-through', op]]);
+  box('Overview window', [['Columns', cols], ['See-through', op]]);
   box('Distances', [['Leap stops short by', $('warpd')], ['Orbit at', $('orbd')], ['Scoop within', $('scoopkm'), document.createTextNode('km')], ['Mine', $('mined')]]);
   const h = box('Hostile list and alarm', [['Alarm', snd], [null, $('kpanel')]]);
   addEventListener('load', () => { if (document.querySelector('.saints')){ box("The Saints' site", [[null, document.querySelector('.saints')]]); document.querySelector('.saints').hidden = false; } });

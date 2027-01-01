@@ -16,7 +16,9 @@ import damage as dm
 import arcs
 import guard as gd
 import rockmem as rm
+import motion
 import sentries
+import sites
 import mining as mn
 import handmine
 import minelog
@@ -410,7 +412,7 @@ main_gp = GP()
 action_gps = set()
 
 
-FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "scoop", "scoop_one", "dock_at", "mine", "autopilot"}
+FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "cast_site", "scoop", "scoop_one", "dock_at", "mine", "autopilot"}
 MOVES = {"fly_to", "approach", "activate_module", "set_throttle", "dock", "berth", "cast_plot", "cast_commit", "start_mining", "aim_mining"}
 
 
@@ -1325,6 +1327,84 @@ def sentry_rows():
     return {"rows": my_sentries.rows(client["pid"], {**names, **{k: v for k, v in list(sys_names.items()) if v}}), "error": my_sentries.error}
 
 
+# ---------- the sites you can cast to ----------
+SITES_S, SITES_SOON_S, SITES_MOVED_M = 60, 6, 1e9      # the list is read this often while it is open, and sooner once you are somewhere else
+SITES_OPEN_S = 8
+site_list = {"pid": None, "sys": None, "pos": None, "t": 0.0, "tried": 0.0, "rows": [], "facts": {}, "busy": False, "open": 0.0, "error": ""}
+
+
+def sites_view(is_open):
+    """For the page: the sites of this system. Starts a fresh reading on its own thread when it is time for one."""
+    s, ship, now = site_list, state.get("ship") or {}, time.time()
+    sysid, pos = ship.get("solar_system_id"), ship.get("position")
+    if is_open:
+        s["open"] = now
+    here = bool(sysid) and s["sys"] == sysid and s["pid"] == client["pid"]
+    if sysid and pos and ship.get("in_space") and not s["busy"]:
+        stale = not here or (is_open and (now - s["t"] > SITES_S or math.dist(s["pos"], pos) > SITES_MOVED_M
+                                          or any(r["kind"] == "Site" and r["id"] not in s["facts"] for r in s["rows"])))
+        if stale and now - s["tried"] > SITES_SOON_S:
+            s.update(busy=True, tried=now)
+            threading.Thread(target=on_own_client(ask_sites), args=(client["pid"], sysid, pos), daemon=True).start()
+    return {"rows": [dict(r, **s["facts"].get(r["id"], {})) for r in s["rows"]] if here else [], "read": here, "error": s["error"]}
+
+
+def ask_sites(pid, sysid, pos):
+    s = site_list
+    try:
+        same = lambda: client["pid"] == pid and (state.get("ship") or {}).get("solar_system_id") == sysid
+        rows = sites.read(gp.call)
+        if not same():
+            return
+        if rows is None:
+            s["error"] = "the game didn't list any sites: trying again"
+            return
+        if s["sys"] != sysid or s["pid"] != pid:
+            s["facts"] = {}
+        s.update(pid=pid, sys=sysid, pos=pos, t=time.time(), rows=rows, error="")
+        for r in rows:                    # once per site, and only while somebody looks at the list
+            if r["kind"] != "Site" or r["id"] in s["facts"]:
+                continue
+            if time.time() - s["open"] > SITES_OPEN_S or not same():
+                break
+            info = gp.call("get_map_info", item_id=r["id"])
+            s["facts"][r["id"]] = sites.facts(info) if not info.get("code") else {}
+            time.sleep(0.25)
+    except Exception as e:
+        s["error"] = f"sites: {type(e).__name__}: {e}"
+    finally:
+        s["busy"] = False
+
+
+def site_spot(tid):
+    """A listed site as cast_to takes it, or None when it isn't listed or the game can't say where it is."""
+    ship = state.get("ship") or {}
+    r = next((x for x in site_list["rows"] if str(x["id"]) == tid), None)
+    if not r or site_list["sys"] != ship.get("solar_system_id") or site_list["pid"] != client["pid"]:
+        return None
+    me, d = gp.call("get_ship_state").get("position"), gp.call("get_direction", ball_id=r["id"])
+    if not me or "direction" not in d:
+        return None
+    cd = d.get("centre_distance") or d["distance"]
+    return {"id": "site:" + tid, "name": r["name"], "sys": site_list["sys"], "sys_name": ship.get("solar_system_name") or "", "holds": "", "target": r["id"],
+            "pos": [me[i] + d["direction"][i] * cd for i in range(3)]}
+
+
+def cast_site(p):
+    """Cast to a site the way the game's cast view does: the game picks the landing spot."""
+    job.update(running=True, stop=False)
+    try:
+        why = cast_to(p)
+        if not job["stop"]:
+            jlog(f"can't cast to {p['name']}: {why}" if why else f"landed at {p['name']}")
+    except Exception as e:
+        jlog(f"cast stopped: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
 def sun_risks(me, to):
     """What the suns do to a cast there, in words. [] when nothing, or when the game doesn't say."""
     out = []
@@ -1355,6 +1435,12 @@ def rmem_cmd(cmd, req):
             return {"code": "gone", "message": "that sentry's spot isn't known"}
         if cmd not in ("rmem_point", "rmem_quote", "rmem_goto"):
             return {"code": "not_allowed"}
+    elif eid.startswith("site:"):
+        if cmd not in ("rmem_point", "rmem_quote", "rmem_goto", "rmem_spot"):
+            return {"code": "not_allowed"}
+        e = site_spot(eid[5:])
+        if not e:
+            return {"code": "gone", "message": "the game doesn't list that site right now: try again"}
     else:
         e = rock_memory.get(eid)
     if not e:
@@ -1374,7 +1460,7 @@ def rmem_cmd(cmd, req):
         me = gp.call("get_ship_state").get("position")
         if not me:
             return {"code": "no_position", "message": "no ship position"}
-        p = rock_stop(e, me)
+        p = e if e.get("target") else rock_stop(e, me)
         return {"quote": dict(cast_quote(p, me), risks=sun_risks(me, p["pos"]))}
     if cmd == "rmem_goto":
         if job["running"]:
@@ -1383,7 +1469,8 @@ def rmem_cmd(cmd, req):
         if not me:
             return {"code": "no_position", "message": "no ship position"}
         job["running"] = True
-        threading.Thread(target=on_own_client(goto_place), daemon=True, args=(rock_stop(e, me),)).start()
+        go, to = (cast_site, e) if e.get("target") else (goto_place, rock_stop(e, me))
+        threading.Thread(target=on_own_client(go), daemon=True, args=(to,)).start()
         return {"started": True}
     return {"code": "not_allowed"}
 
@@ -1412,6 +1499,9 @@ def poll_rest(took, scooping):
     """How long to leave the game alone after a pass. A site full of wrecks makes a pass slow, and going on at once made it
     stutter (a tribemate's report, 2026-12-30): then a pass may take a third of the time at most. Never blind for long, though."""
     return max(0.2, (SCOOP_POLL_S if scooping else POLL_S) - took, min(POLL_REST_MAX_S, 2 * took))
+
+
+moving = motion.Motion()
 
 
 def poll():
@@ -1461,6 +1551,11 @@ def poll():
             repair_look(now_on)
             note_sentries(now_on, ship, objs, now)
             remember_and_match(objs, ship, sigs["list"], now, sig_known)
+            if ship.get("position") and "objects" in ov:
+                try:
+                    moving.observe((now_on, ship.get("solar_system_id")), ship["position"], ship.get("velocity") or [0, 0, 0], objs, now)
+                except Exception:         # only three columns: never worth losing the overview over
+                    pass
             kos = flag_hostiles(objs)
             if client["pid"] != now_on:
                 continue
@@ -4957,7 +5052,7 @@ def scoop_one(ball):
 
 
 # ---------- Mine: fly to a rock, cut it, take the ore, go on to the next (mining.py) ----------
-SITE_IDS = 900000000       # cast targets from here on are sites; below are planets, moons, Lagrange points, stars and gates
+SITE_IDS = sites.SITE_IDS
 
 
 FLEE_LEAPS, FLEE_LEAP_M = 4, 200000      # too hot to cast: so many Leaps at most, each this far
@@ -5494,7 +5589,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, route=route_view(), job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
                                                    cut={"on": cut["on"], "status": cut["status"]}, mining=mining["on"], minelog={"rows": mine_log.summary(), "error": mine_log.error},
-                                                   sentries=sentry_rows(),
+                                                   sentries=sentry_rows(), sites=sites_view("sites=1" in self.path),
                                                    rockmem=rock_memory.info((state.get("ship") or {}).get("solar_system_id")),
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
