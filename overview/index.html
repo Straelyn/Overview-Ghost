@@ -817,7 +817,7 @@ function actsFor(o, route){
   else if (canScoop(o)) add('scoop_one', 'scoop', far ? 'leap_to' : 'approach');
   else add(far ? 'leap_to' : 'approach', 'dock', 'shade');
   if (route && route.next) add('autopilot');
-  if (ctx.fireOn || ctx.active || ctx.threat) add('fire');      // in a fight it stays, whatever row is picked
+  if (ctx.fireOn || ctx.active || ctx.threat || curView()[0][0]==='All') add('fire');      // in a fight it stays, whatever row is picked; on the All tab it is always there (the user, 2027-01-01)
   if (cutOn()) add('salvage');
   add('scoop');                                    // always there, whatever is picked
   if (repairs().n) add('repair');                  // so is this, on a ship with repair units
