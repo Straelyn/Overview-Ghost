@@ -711,7 +711,7 @@ can = {"key": None, "queue": None, "rows": None, "t": 0, "engine": None}
 
 def can_queue():
     """What the counts depend on in the queue."""
-    return json.dumps([[q["name"], q.get("qty"), q.get("goals") or {}, bool(q.get("open"))] for q in settings["queue"]], sort_keys=True)
+    return json.dumps([[q["name"], q.get("qty"), list((q.get("goals") or {}).items()), bool(q.get("open"))] for q in settings["queue"]])      # in order: the stat starred first decides close calls
 
 
 def can_drop(keep=False):

@@ -350,10 +350,10 @@ function canHTML(q, i){      // how many the hold is good for, at the stats pick
 }
 function wantHTML(q, i){      // which stats this item should be good at
   const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
-  const g = q.goals || {};
+  const g = q.goals || {}, stars = Object.keys(g).filter(n => g[n] === 3);
   return `<div class="want" data-i="${i}"><div class="chips">${st.map(x => { const w = g[x.name] || 0;
-    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★ ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
-    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = must have: the plan holds out for the best material you can mine.' : 'None picked: all count the same. Click the ones you want, twice for ★ must have.'}</span></div>`;
+    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★' + (stars.length > 1 ? stars.indexOf(x.name) + 1 : '') + ' ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
+    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = must have: the plan holds out for the best material you can mine.' + (stars.length > 1 ? ' When your ★ stats pull apart, it takes the best for all of them together, and ★1 decides close calls.' : '') : 'None picked: all count the same. Click the ones you want, twice for ★ must have.'}</span></div>`;
 }
 const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
   stepOf = name => (targets.find(t => t.name === name) || {}).step || 1;   // fuel is queued by the kg
@@ -391,7 +391,7 @@ $('queue').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.stat){      // off -> wanted -> top priority -> off
     const q = queue[+b.closest('.want').dataset.i], g = {...(q.goals || {})}, n = b.dataset.stat;
-    if (!g[n]) g[n] = 1; else if (g[n] === 1) g[n] = 3; else delete g[n];
+    if (!g[n]) g[n] = 1; else if (g[n] === 1){ delete g[n]; g[n] = 3; } else delete g[n];      // the order of the stars counts: the first one decides close calls
     q.goals = g; saveQ();
     if (S && (S.plan || S.shopping || replan)){ clearTimeout(replan); replan = setTimeout(replanNow, 1200); msg('updating the plan and shopping list…'); }
     return;
@@ -521,6 +521,10 @@ function betterHTML(it){
   return it.better.map(b => `<div class="better"><span class="warn">Better material:</span> <b>${esc(b.better)}</b> instead of ${esc(b.use)} in ${esc(b.part)} (${esc(b.input)})
     <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.options.length ? ' Mine ' + b.options.map(o => `~${fmt(o.units)} ${esc(o.ore)}${o.material !== b.better ? ` (gives ${esc(o.material)})` : ''}`).join(', or ') + ', then plan again. Rocks are in the Shopping tab.' : ''}</div></div>`).join('');
 }
+function clashHTML(it){      // starred stats that can't all be had from one material: what it took, and what the other choice would do
+  return (it.clashes || []).map(c => `<div class="better"><span class="warn">★ stats pull apart:</span> <b>${esc(c.use)}</b> in ${esc(c.part)} (${esc(c.input)})
+    ${c.pulls.map(p => `<div>${esc(p.better)} instead: ${gainHTML(p)}</div>`).join('')}<div class="alts">The one starred first decides close calls. To favor one fully, take the star off the other.</div></div>`).join('');
+}
 function mixedHTML(it){      // what the hold can't do in the best material throughout, and parts that are used as they are
   return (it.mixed || []).map(m => `<div class="note" style="margin:5px 0 0">${esc(m.part)}: ${esc(m.use)} for ${fmt(m.runs)} of ${fmt(m.of)} runs, then ${esc(m.rest)}. There isn't enough ${esc(m.use)} for all.</div>`).join('')
     + ((it.made || []).length ? `<div class="note" style="margin:5px 0 0">Already made, used as they are: ${it.made.map(esc).join(', ')}. For better ones, take the old ones out of the hold and plan again.</div>` : '');
@@ -546,7 +550,7 @@ function planHTML(){
       <span class="cnt" title="The time counts from now until this one is made, with everything before it in the queue">${fin ? '' : etaOf(i)}${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
     ${it.steps.map(stepHTML).join('')}
     ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
-    ${fin ? '' : betterHTML(it) + mixedHTML(it)}
+    ${fin ? '' : betterHTML(it) + clashHTML(it) + mixedHTML(it)}
     ${(it.have || []).length ? `<div class="sub">From the hold when planned</div>` + it.have.map(h => `<div class="step"><span class="nm">${esc(h.name)}</span><span class="f"></span><span class="st">${fmt(h.use, 1)} of ${fmt(h.hold, 1)}${h.use > h.hold + 1e-6 ? ' + jobs' : ''}</span></div>`).join('') : ''}</div>`; }).join('');
 }
 function stepHTML(s){

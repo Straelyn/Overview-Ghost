@@ -415,6 +415,8 @@ class Miner:
             if more > 0:
                 g = self.rec["ore"].setdefault(n, {"n": 0, "m3": 0})
                 g["n"] = round(g["n"] + more, 3); g["m3"] = round(g["m3"] + max(0, self.vol.get(n, 0) - vol.get(n, 0)), 3)
+                if getattr(self.x, "tick", None):
+                    self.x.tick(n, more)
         return boxes
 
     def begin(self, name, ball):

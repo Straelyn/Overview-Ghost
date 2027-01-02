@@ -217,7 +217,7 @@
   .seg{border-color:var(--line2)} .seg button{background:var(--panel);color:var(--silver);border-right-color:#5ad8d333;font-size:11px;padding:3px 7px}
   .seg button:hover{color:var(--hi)}
   .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 8px #5ad8d333,inset 0 -2px 0 var(--cyan)}
-  #repb.live, #torchb.live{border-color:var(--accent);color:var(--amber-pale);background:#5a3a10}
+  #repb.live, #gunsb.live, #torchb.live{border-color:var(--accent);color:var(--amber-pale);background:#5a3a10}
   .btn.stopb.live{border-color:var(--accent);color:var(--amber-pale);background:#3a2a14}
   .btn.fireb.live{border-color:var(--accent);color:var(--amber-pale);background:#4a3519}
   .gtb{font-weight:700;padding:4px 12px;letter-spacing:.1em}
@@ -309,9 +309,10 @@
   .dr{display:grid;grid-template-columns:auto 5ch minmax(0,1fr) auto;gap:8px;line-height:1.45;font-variant-numeric:tabular-nums}
   .dr>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .dt,.dw{color:var(--dim)} .dn,.ds{text-align:right}
   .dn{font-weight:600} .ds{color:var(--amber-pale)} .dn.weak{opacity:.6} .dn.hard{color:#fff!important;background:#e0443a80}
-  .de{color:var(--dim)}
-  @media (max-width:640px){ .dr{grid-template-columns:5ch minmax(0,1fr) auto;gap:6px} .dt{display:none} .dh{gap:5px} }
-  @media (max-height:420px){ .dmg{height:78px} } @media (max-height:290px){ .dmg{display:none} }   /* small window: the overview comes first */
+  .de{color:var(--dim)} .dmg[hidden]{display:none!important}
+  .mine .dh b,.mine .dn{color:#8fe08a} .mine .cut .dn{color:var(--silver);font-weight:400} .mine .cut{opacity:.75} #minedl .dr{grid-template-columns:auto 7ch minmax(0,1fr) auto}
+  @media (max-width:640px){ #minedl .dr{grid-template-columns:7ch minmax(0,1fr) auto} .dr{grid-template-columns:5ch minmax(0,1fr) auto;gap:6px} .dt{display:none} .dh{gap:5px} }
+  @media (max-height:420px){ .dmg{height:78px} } @media (max-height:290px){ .dmg{display:none!important} }   /* small window: the overview comes first */
   @media (max-width:480px){ .title{gap:5px} .title b{font-size:13px;letter-spacing:.02em} .title .ovonly{margin-left:0!important} .title .thrub,.title .seg button{padding:2px 3px} }
   /* slim layout: one row of buttons that follows the selected row, everything else in the hub */
   .lean .foot{display:block;padding:5px 8px} .lean .fline{margin-bottom:5px} .lean .fg{display:contents}
@@ -445,11 +446,16 @@
     <button class="btn" id="moreb" title="Everything you can do with this row, the same list as a right click">More</button>
     <div class="fg end">
       <span class="msg" id="msg"></span>
+      <button class="btn thrub" id="mineb" hidden title="Everything you mine, tick by tick. Click to open or close the list"></button>
       <button class="btn thrub" id="dmgb" title="Every hit you land and take. Click to open or close the lists"></button>
       <button class="btn stopb" data-a="stop_travel" title="Stop everything at once: guns, salvage and mining lasers, and flight">Stop</button>
       <button class="gtb" id="gtfo" title="Emergency cast straight ahead, at least 100,000 km and far enough to land somewhere cold. If the sun is that way, it turns to a cold spot first. The game takes a while to charge and form the cast; press again to cancel while it charges.">GTFO</button>
       <label class="gtl" id="gtfol" title="Do GTFO by itself when a pilot or tribe on your hostile list shows up on grid. Not while you're docked."><input type="checkbox" id="gtfoa"> Auto<span class="wide"> on hostile</span></label>
     </div>
+  </div>
+  <div class="dmg mine" id="minedl" hidden>
+    <div><div class="dh">Mined <b id="mnsum">0</b></div><div class="dl" id="mnl"></div></div>
+    <div><div class="dh">In total<span class="sp"></span><button class="btn" id="mnclr" title="Empty the mined and damage lists and start the totals from zero">Clear</button></div><div class="dl" id="mnt"></div></div>
   </div>
   <div class="dmg" id="dmg">
     <div class="dout"><div class="dh">Damage out <b id="dosum">0</b></div><div class="dl" id="dol"></div></div>
@@ -732,7 +738,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
     esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
 
   if (!PANEL) kosAlarm(data && data.ok ? data.kos || [] : null, (data && data.hostiles) || []);      // one window sounds the alarm, not two
-  drawDamage();
+  drawDamage(); drawMined();
   if (!$('kpanel').hidden && document.activeElement!==$('kurl')) drawShared();
   if (data && data.version) document.querySelector('.title b').title = 'OVERVIEW//GHOST v' + data.version;
   drawChars();
@@ -1545,7 +1551,27 @@ function drawDamage(){
       || `<div class="de">${d.log ? none : 'No combat log found for this character.'}</div>`;
   }
 }
-$('dmgb').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
+// ---------- the mining ticker ----------
+ui.mined ??= true;
+let mineKey = '';
+function drawMined(){      // one list at a time: the space under the buttons is small
+  const m = (data && data.mined) || {rows:[], ore:[]}, any = !!m.rows.length, open = any && !!ui.mined, key = m.id + '|' + open + '|' + any;
+  if (key === mineKey) return;
+  mineKey = key;
+  $('mineb').hidden = !any; $('minedl').hidden = !open; $('dmg').hidden = open;
+  $('mineb').textContent = `Mined ${nf0.format(m.sum||0)}`; $('mineb').classList.toggle('live', open);
+  $('mnsum').textContent = nf0.format(m.sum||0);
+  if (!open) return;
+  const u = (n, w) => `${w}${n===1?'':'s'}`;
+  $('mnl').innerHTML = m.rows.map(r => r.how==='cut'
+    ? `<div class="dr cut" title="${esc(r.at)} · cut loose from the rock. How much is in a pile shows once it is aboard"><span class="dt">${esc(r.at)}</span><span class="dn">${r.n} ${u(r.n,'pile')}</span><span>${esc(r.ore)}</span><span></span></div>`
+    : `<div class="dr" title="${esc(r.at)} · ${nf0.format(r.n)} ${esc(r.ore)} ${r.how==='log'?'mined':'came aboard'} · ${nf0.format(r.sum)} in total"><span class="dt">${esc(r.at)}</span><span class="dn">+${nf0.format(r.n)}</span><span>${esc(r.ore)}${r.how==='aboard'?' <span class="dw">aboard</span>':''}</span><span class="ds">${nf0.format(r.sum)}</span></div>`).join('');
+  $('mnt').innerHTML = m.ore.map(o => `<div class="dr" title="${esc(o.ore)}: ${nf0.format(o.n)} units${o.piles?`, ${o.piles} ${u(o.piles,'pile')} cut`:''}"><span class="dt"></span><span class="dn">${nf0.format(o.n)}</span><span>${esc(o.ore)}</span><span class="ds">${o.min!=null?nf0.format(o.min)+'/min':''}</span></div>`).join('');
+}
+const redrawLists = () => { save(); dmgKey = mineKey = ''; drawDamage(); drawMined(); };
+$('mineb').onclick = () => { ui.mined = !ui.mined; redrawLists(); };
+$('mnclr').onclick = async () => { await placeCmd('damage_clear', {}); tick(); };
+$('dmgb').onclick = () => { if (!$('minedl').hidden){ ui.mined = false; ui.dmg = true; } else ui.dmg = !ui.dmg; redrawLists(); };
 $('dtog').onclick = () => { ui.dmg = !ui.dmg; save(); drawDamage(); };
 $('dclr').onclick = async () => { await placeCmd('damage_clear', {}); tick(); };
 // ---------- several game clients: a button per logged-in character ----------
@@ -1645,6 +1671,26 @@ if (PANEL==='set'){
   const opacity = async a => { const r = await placeCmd('suite_opacity', a==null ? {} : {a}); if (r.alpha!=null) op.innerHTML = ALPHAS.map(x=>`<button data-a="${x[1]}" class="${Math.abs(x[1]-r.alpha)<.01?'on':''}">${x[0]}</button>`).join(''); };
   op.onclick = e => { const b = e.target.closest('button'); if (b) opacity(+b.dataset.a); }; opacity();
   box('Ship', [['Set torches', $('torchd'), $('torchb')], ['GTFO by itself', $('gtfol')]]);
+  // ---------- switch guns: pick the weapon and the sides, see the plan, press again ----------
+  const GL = [['One side','same'],['Top and bottom','updown'],['Left and right','leftright'],['As before','before']], gt = el('<div class="seg"></div>'), gl = el('<div class="seg"></div>'),
+    gb = el('<button class="btn" id="gunsb" title="Takes your mining lasers off and puts the picked weapon on, one by one, then links the Rack, Handling Room and Fire Control and loads the ammo. Pick Cutting Laser to go back. The first press only shows the plan">Switch guns</button>'), gs = el('<span class="ks" id="gunss"></span>');
+  let guns = [], gto = null, gask = 0, gbusy = false, gran = false;
+  const gdraw = () => {
+    gt.innerHTML = guns.filter(g=>g.held).map(g=>`<button data-g="${esc(g.name)}" class="${g.name===gto?'on':''}">${esc(g.name)} ×${g.held}</button>`).join('') || '<span class="ks">No weapon in your hold</span>';
+    gl.innerHTML = GL.map((x,i)=>`<button data-i="${i}" class="${(ui.gunl||0)===i?'on':''}">${x[0]}</button>`).join('');
+    gb.textContent = gbusy ? 'Working…' : gask>Date.now() ? 'Do it' : 'Switch guns'; gb.classList.toggle('live', gask>Date.now()); gb.disabled = gbusy || !gto; };
+  const glook = async () => { const r = await placeCmd('rearm_look'); guns = r.guns || []; if (!guns.some(g=>g.held && g.name===gto)) gto = (guns.find(g=>g.held)||{}).name || null; gask = 0; gdraw(); };
+  gt.onclick = e => { const b = e.target.closest('button'); if (b){ gto = b.dataset.g; gask = 0; gs.textContent = ''; gdraw(); } };
+  gl.onclick = e => { const b = e.target.closest('button'); if (b){ ui.gunl = +b.dataset.i; save(); gask = 0; gs.textContent = ''; gdraw(); } };
+  gb.onclick = async () => {
+    if (gask > Date.now()){ gask = 0; gbusy = true; gdraw(); const r = await placeCmd('rearm_go'); if (r.code){ gbusy = false; gs.textContent = r.message||r.code; } else gran = true; gdraw(); return; }
+    gbusy = true; gs.textContent = 'Looking at your ship, this takes a few seconds…'; gdraw();
+    const r = await placeCmd('rearm_plan', {to:gto, layout:GL[ui.gunl||0][1]}), p = r.plan || {ok:false, why:r.message||r.code}; gbusy = false;
+    gs.textContent = p.ok ? [p.text, ...p.notes].map(x=>x[0].toUpperCase()+x.slice(1)).join('. ') + '. Nothing changed yet: press Do it' : "Can't: " + p.why; gask = p.ok ? Date.now()+150000 : 0; gdraw(); };
+  setInterval(() => { const j = (data && data.job) || {};
+    if (gran && /^guns: /.test(j.status||'')) gs.textContent = j.status.slice(6);
+    if (gran && !j.running){ gran = gbusy = false; glook(); } else if (gask && gask<Date.now()){ gask = 0; gs.textContent = ''; gdraw(); } }, 1000);
+  box('Switch guns', [['Put on', gt], ['Where', gl], [null, gb], [null, gs]]); gdraw(); setTimeout(glook, 1500); addEventListener('focus', () => { if (!gask && !gbusy) glook(); });
   box('Overview window', [['Columns', cols], ['See-through', op]]);
   box('Distances', [['Leap stops short by', $('warpd')], ['Orbit at', $('orbd')], ['Scoop within', $('scoopkm'), document.createTextNode('km')], ['Mine', $('mined')]]);
   const h = box('Hostile list and alarm', [['Alarm', snd], [null, $('kpanel')]]);

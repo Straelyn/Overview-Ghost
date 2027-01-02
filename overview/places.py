@@ -4,7 +4,7 @@ Your own places live in places.json. A place travels as one readable line, made 
     [place] Name | 30000001 System name | x y z | note
 The tribe's list is a page of such lines behind a key (discord-sync). It is kept in memory only.
 """
-import json, os, re, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import base64, ctypes, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
 NAME_MAX, NOTE_MAX, KEEP_MAX = 60, 160, 1000
 SYNC_S = 300
@@ -116,6 +116,38 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class SecureOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):        # following on is fine, but never to an open http:// address
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if safe_url(newurl) else None
+
+
+def safe_url(url):
+    """https, or this PC itself: nobody on the way can read or change what comes back."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        return bool(u.hostname) and (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")))
+    except ValueError:
+        return False
+
+
+def dpapi(data, lock):
+    """Lock or unlock a key the way Windows keeps passwords: only this Windows user can read it."""
+    if os.name != "nt":
+        return data
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_ulong), ("p", ctypes.POINTER(ctypes.c_char))]
+    raw = ctypes.create_string_buffer(data, len(data))
+    a, b = Blob(len(data), ctypes.cast(raw, ctypes.POINTER(ctypes.c_char))), Blob()
+    f = ctypes.windll.crypt32.CryptProtectData if lock else ctypes.windll.crypt32.CryptUnprotectData
+    if not f(ctypes.byref(a), None, None, None, None, 1, ctypes.byref(b)):
+        raise OSError("Windows could not lock or unlock the key")
+    try:
+        return ctypes.string_at(b.p, b.n)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(b.p, ctypes.c_void_p))
+
+
 class Tribe:
     """The tribe's list: read with a key every few minutes, never written to disk."""
     def __init__(self, path):
@@ -126,8 +158,18 @@ class Tribe:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             self.url, self.key = str(d.get("url") or ""), str(d.get("key") or "")
+            if d.get("locked"):
+                self.key = dpapi(base64.b64decode(d["locked"]), False).decode()
+            elif self.key:                          # saved as plain text up to 2.8.0: lock it now
+                self._save(self.url, self.key)
         except Exception:
             pass
+
+    def _save(self, url, key):
+        text = json.dumps({"url": url, "locked": base64.b64encode(dpapi(key.encode(), True)).decode() if key else ""})
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(self.path + ".tmp", self.path)
 
     def start(self):
         if not self.started:
@@ -144,7 +186,7 @@ class Tribe:
         url, key = str(url or "").strip(), str(key or "").strip()
         if url:
             u = urllib.parse.urlsplit(url)
-            if not u.hostname or not (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"))):
+            if not safe_url(url):
                 return {"code": "bad_url", "message": "the tribe list address must start with https://"}
             if not key and u.hostname != urllib.parse.urlsplit(self.url).hostname:
                 return {"code": "no_key", "message": "type the tribe key too"}   # never send a saved key to a new address
@@ -155,8 +197,7 @@ class Tribe:
                 return {"code": "bad_key", "message": "the key can't have spaces or special letters"}
         else:
             key = ""
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump({"url": url, "key": key}, f)
+        self._save(url, key)
         with self.lock:
             self.url, self.key, self.list, self.t, self.status = url, key, [], 0, ""
         self.start()

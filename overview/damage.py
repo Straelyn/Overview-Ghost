@@ -3,12 +3,13 @@
 The log names each enemy but gives no id, so several enemies with one name share a running total.
 Hits are told apart by the color the game writes them in, so other game languages work too.
 """
-import collections, json, os, re, threading, time
+import calendar, collections, json, os, re, threading, time
 
 KEEP = 100                # hits kept per list
 LOOK_S = 3                # look for a newer log this often (a relog starts one)
 OUT, IN = "0xff00ffff", "0xffcc0000"
 HIT = re.compile(r"^\[ [\d.]+ ([\d:]+) \] \(combat\) <color=(0x\w+)><b>([\d.,\s]+)</b>.*?<b><color=0xffffffff>(.*?)</b>(.*)$")
+MINED = re.compile(r"^\[ ([\d.]+ [\d:]+) \] \(mining\) \D*?([\d.,]+) (?:\D* )?units? of (.+?)\s*$")
 FILE = re.compile(r"^\d{8}_\d{6}_\d+\.txt$")
 
 
@@ -38,6 +39,20 @@ def parse(line):
     name, tag = who(m[4])
     return {"dir": "out" if m[2] == OUT else "in", "t": m[1], "n": int(re.sub(r"\D", "", m[3]) or 0),
             "key": m[4].strip(), "name": name, "tag": tag, "how": how}
+
+
+def parse_mined(line):
+    """'You mined 3 units of Crude' -> {t: Unix seconds, ore, n} or None. English game only: other languages fall back on what comes aboard."""
+    if "(mining)" not in line:
+        return None
+    m = MINED.match(re.sub(r" +", " ", re.sub(r"<[^>]*>", " ", line)))
+    if not m:
+        return None
+    try:
+        t = calendar.timegm(time.strptime(m[1], "%Y.%m.%d %H:%M:%S"))      # the game's clock is UTC
+    except ValueError:
+        return None
+    return {"t": t, "ore": m[3], "n": int(re.sub(r"\D", "", m[2]) or 0)}
 
 
 class Damage:
@@ -77,7 +92,7 @@ class Damage:
 
     @staticmethod
     def _empty(pos=0):
-        return {"pos": pos, "seq": 0, "per": {"out": {}, "in": {}}, "sum": {"out": 0, "in": 0},
+        return {"pos": pos, "seq": 0, "per": {"out": {}, "in": {}}, "sum": {"out": 0, "in": 0}, "mined": collections.deque(maxlen=3000),
                 "hits": {"out": collections.deque(maxlen=KEEP), "in": collections.deque(maxlen=KEEP)}}
 
     def _read(self, f):
@@ -97,6 +112,10 @@ class Damage:
                 per[d][k] = h["sum"] = per[d].get(k, 0) + h["n"]
                 s["sum"][d] += h["n"]; s["seq"] += 1
                 s["hits"][d].appendleft(h)
+                continue
+            m = parse_mined(line)
+            if m:
+                s["mined"].append(m)
         return s
 
     def view(self, name):
@@ -110,6 +129,12 @@ class Damage:
             except OSError:
                 return {"log": False}
             return {"log": True, "id": f"{f}:{s['seq']}", "sum": dict(s["sum"]), "out": list(s["hits"]["out"]), "in": list(s["hits"]["in"])}
+
+    def mined(self, name):
+        """(the log's file, what it says you mined [{t, ore, n}]), as of the last view."""
+        with self.lock:
+            f = self._file(name) if name else None
+            return f or "", list((self.logs.get(f) or {}).get("mined") or ())
 
     def clear(self, name):
         with self.lock:

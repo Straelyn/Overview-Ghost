@@ -13,6 +13,7 @@ Every round of a build:
 When a collect is refused for room, leftovers nobody in the plan needs (Olivine, Pyroxene...) go into ONE can.
 """
 import copy, json, math, re, time, threading, zlib
+from stats import weights as stat_weights
 
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
@@ -619,6 +620,7 @@ class Engine:
         steps, missing = [], []
         self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
         self.want_ore, self.want_type, self.better = {}, {}, []
+        self.clashes = []    # where starred stats pull apart, for the Plan tab
         self.mixed = []      # where the best material on board covers only some of the runs, for the Plan tab
         self.choices = []      # every material choice that changes a wanted stat: (input, material, {material: how good})
         item, goals = self.out_name(t_rid), self.goal[1]
@@ -687,6 +689,9 @@ class Engine:
             def chose(T):
                 if not Q: return
                 self.want_type.setdefault((rid, inp["name"]), T); self.choices.append(((rid, inp["name"]), T, Q))
+                if sum(v >= 3 for v in goals.values()) > 1:
+                    row = {"part": self.REC[rid]["name"], "input": re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]), "use": T, "pulls": self.statbook.clash(item, goals, rid, slot, list(Q), T, picks)}
+                    if row["pulls"] and row not in self.clashes: self.clashes.append(row)
                 if T in sid: picks.setdefault(f"{rid}:{slot['i']}", sid[T])
             top = max(Q.values(), default=0)
             fine = lambda n: not Q or Q.get(n, -9) >= top - 0.005      # within half a percent of the best is as good
@@ -726,8 +731,10 @@ class Engine:
             ready = [n for n in quals if trials[n][0] <= 1e-6]
             can_get = [n for n in quals if ref.get(n) or n in printed]
             star = {s: v for s, v in goals.items() if v >= 3}      # a top priority stat is a must: the best material that can be mined, carried or not
-            must = [n for n in quals if n in Q and (n in ready or n in printed or any(ore_tier(ore) for _, _, ore in ref.get(n, [])))] \
-                if star and Q and self.statbook.rank(item, star, rid, slot, list(Q), picks) else []
+            S = self.statbook.rank(item, star, rid, slot, list(Q), picks) if star and Q else {}
+            must = [n for n in quals if n in S and (n in ready or n in printed or any(ore_tier(ore) for _, _, ore in ref.get(n, [])))]
+            if must:      # hold out for the starred stat only: what you carry and is as good for it will do
+                top = max(S[n] for n in must); must = [n for n in must if S[n] >= top - 0.005]; must = [n for n in must if n in ready] or must
             if must: T = min(must, key=lambda n: (level(n),) + order(n))
             elif ready: T = min(ready, key=lambda n: (level(n),) + order(n))      # what you carry covers it: the best of those
             elif goals and Q and can_get: T = min(can_get, key=lambda n: (level(n),) + order(n))    # to mine anyway: what the picked stats want
@@ -966,7 +973,7 @@ class Engine:
         """The shopping list for wants = [(recipe, amount)], with what waits in your base taken off it: planned again as if the
         base's things were on their way like a running job's. "fetch" = what of it the plan would use."""
         if not self.base or not missing: return self.shopping(missing, items)
-        keep = {k: copy.deepcopy(getattr(self, k)) for k in ("want_ore", "want_type", "better", "mixed", "choices", "plan_used", "_picks", "goal") if hasattr(self, k)}
+        keep = {k: copy.deepcopy(getattr(self, k)) for k in ("want_ore", "want_type", "better", "mixed", "clashes", "choices", "plan_used", "_picks", "goal") if hasattr(self, k)}
         try:
             more = dict(pend)
             for n, q in self.base.items(): more[n] = more.get(n, 0) + q
@@ -1050,7 +1057,7 @@ class Engine:
                                    "facs": list(self.REC[r]["facs"])} for d, r, n in self.merge_steps(steps)],
                         "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],
                         "goals": dict(self.goal[1]), "better": self.better_view(), "judged": bool(self.want_type),
-                        "mixed": self.mixed, "made": sorted(n for n in self.plan_used if any(self.REC[r]["kind"] != "refine" for r, _ in self.MAKES.get(n, []))),
+                        "mixed": self.mixed, "clashes": self.clashes, "made": sorted(n for n in self.plan_used if any(self.REC[r]["kind"] != "refine" for r, _ in self.MAKES.get(n, []))),
                         "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
@@ -1174,7 +1181,7 @@ class Engine:
         if not item: return None
         if rid is not None and self.out_name(rid) == item:      # the item itself: only the picked stats count, if the game lists any of them
             got = {k[1] for _, _, st in cands for k in st if k[0] == item}
-            w = {n: v for n, v in goals.items() if n in got}
+            w = {n: v for n, v in stat_weights(goals).items() if n in got}
             if w: return {id(st): sum(v * st.get((item, n), (0,))[0] / (max(abs(c[2].get((item, n), (0,))[0]) for c in cands) or 1)
                                       * (-1 if self.lower_is_better(item, n) else 1) for n, v in w.items()) for _, _, st in cands}
         if not self.statbook: return None
@@ -1216,7 +1223,7 @@ class Engine:
     PICK_S = 600      # how long a choice of stacks holds for more jobs of the same batch
 
     def pick_key(self, rid):
-        return rid, self.goal[0], tuple(sorted((self.goal[1] or {}).items())), tuple(sorted((k[1], v) for k, v in self.want_type.items() if k[0] == rid))
+        return rid, self.goal[0], tuple((self.goal[1] or {}).items()), tuple(sorted((k[1], v) for k, v in self.want_type.items() if k[0] == rid))
 
     def pick_for(self, mod, rid, k, total):
         """The stacks for a job of k runs that is part of a batch of total runs. They are compared once for the whole batch, and

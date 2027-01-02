@@ -18,7 +18,7 @@ ORES = {"Inkstone", "Bitumen", "Greenstone", "Adamant", "Fieldstone", "Clinker",
 
 class HandMining:
     def __init__(self, call, memory, log):
-        self.call, self.memory, self.log = call, memory, log
+        self.call, self.memory, self.log, self.tick = call, memory, log, None      # tick(pid, ore, units): the mining ticker listens in
         self.pid, self.rec, self.t, self.mods, self.mods_t, self.error = None, None, 0, [], -1e9, ""
 
     def observe(self, pid, ship, now, busy):
@@ -107,6 +107,8 @@ class HandMining:
             if 0 < q - q0 <= MOVED and (n.startswith("Crude") if self.kind == "rift" else n in ORES):
                 g = self.rec["ore"].setdefault(n, {"n": 0, "m3": 0})
                 g["n"] = round(g["n"] + q - q0, 3); g["m3"] = round(g["m3"] + max(0, v - v0), 3)
+                if self.tick:
+                    self.tick(self.pid, n, q - q0)
                 self.last = now
         self.was = new
 

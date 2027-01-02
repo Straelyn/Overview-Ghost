@@ -22,6 +22,8 @@ import sites
 import mining as mn
 import handmine
 import minelog
+import mineticks
+import rearm
 import rockshape as rs
 import sunshade as ss
 import assemblies
@@ -242,6 +244,7 @@ def grid_visit(ship):
     return v["n"]
 
 
+mine_ticks = mineticks.Ticks()
 damage = dm.Damage(clear_file=os.path.join(DATA, "damage-cleared.json"))
 
 sys_names = {}            # solar_system_id -> name (list_landmarks gives it; once per system)
@@ -997,7 +1000,7 @@ def fetch_shared():
         shared.update(names=[], keys=frozenset(), status="", t=0); return
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "OverviewGhost", "Cache-Control": "no-cache"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.build_opener(pl.SecureOnly).open(req, timeout=10) as r:
             raw = r.read(SHARED_MAX + 1)
         if len(raw) > SHARED_MAX:
             raise ValueError("file too big (over 256 KB)")
@@ -1022,7 +1025,10 @@ def start_shared():
     if shared["thread"]:
         return
     try:
-        shared["url"] = open(SHARED_URL_FILE, encoding="utf-8").read().strip()
+        url = open(SHARED_URL_FILE, encoding="utf-8").read().strip()
+        if url.lower().startswith("http://") and not pl.safe_url(url):      # saved before only https was taken: the same list, read safely
+            url = "https://" + url[7:]
+        shared["url"] = url
     except OSError:
         pass
     shared["thread"] = True
@@ -1031,7 +1037,7 @@ def start_shared():
 
 def set_shared_url(url):
     url = (url or "").strip()
-    if url and not url.lower().startswith(("https://", "http://")):
+    if url and not pl.safe_url(url):
         return {"code": "bad_url", "message": "the shared list URL must start with https://"}
     with open(SHARED_URL_FILE, "w", encoding="utf-8") as f:
         f.write(url)
@@ -1267,6 +1273,11 @@ rock_memory = rm.Memory(os.path.join(DATA, "rocks-seen.json"))     # every rock 
 ROCK_SCAN_S = 10          # look at one rock's analysis this often...
 ROCK_SCAN_M = 15000       # ...of those close enough to have been analyzed from here
 rock_scans = {"t": 0, "at": {}}       # when each rock's analysis was last looked at
+
+
+def mined_view():
+    f, log = damage.mined(client["name"])
+    return mine_ticks.view(client["pid"], log, f)
 
 
 def note_mining(pid, ship, now):
@@ -1854,6 +1865,7 @@ def poll():
                 note_rocks(now_on, ship, seen, not ov.get("truncated"), now)
                 if client["pid"] != now_on:
                     continue
+                mine_ticks.sight(now_on, ship.get("solar_system_id"), [o for o in seen if is_pile(o)], bool(mining.d(now_on)["on"] or hand_mining.rec and hand_mining.pid == now_on), now)
             repair_look(now_on)
             note_sentries(now_on, ship, objs, now)
             if "objects" in ov:
@@ -3693,6 +3705,63 @@ def set_torches():
         job["stop"] = False
 
 
+# ---------- Switch guns ----------
+REARM_FILE = os.path.join(DATA, "guns-before.json")         # where guns were when they came off, per ship
+rearm_plans = {}                                            # client pid -> (the plan last shown, when)
+try:
+    guns_before = json.load(open(REARM_FILE, encoding="utf-8"))
+    guns_before = guns_before if isinstance(guns_before, dict) else {}
+except Exception:
+    guns_before = {}
+
+
+def rearmer():
+    return rearm.Rearm(gp.call, time.sleep, lambda t: jlog("guns: " + t), lambda: job["stop"], guns_before)
+
+
+def rearm_save():
+    with open(REARM_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(guns_before, f)
+    os.replace(REARM_FILE + ".tmp", REARM_FILE)
+
+
+def rearm_plan(to, layout):
+    """What Switch guns would do. Changes nothing; the plan is kept for the second press."""
+    rearm_plans.pop(client["pid"], None)
+    try:
+        why = torch_busy()
+        if why:
+            raise rearm.No(why)
+        p = rearmer().plan(to, layout)
+    except rearm.No as e:
+        return {"ok": False, "why": str(e)}
+    rearm_plans[client["pid"]] = p, time.time()
+    return {"ok": True, "text": p["text"], "notes": p["notes"]}
+
+
+def rearm_reload(type_id):
+    if reload_job["on"]:
+        return "a reload was running already: press Reload guns"
+    reload_job.update(on=True, status="")
+    reload_with(type_id)                                     # clears "on" itself
+    return reload_job["status"]
+
+
+def switch_guns():
+    """The second press."""
+    try:
+        p, t = rearm_plans.pop(getattr(_tls, "pid", None) or client["pid"], (None, 0))
+        why = torch_busy()
+        if not p or time.time() - t > 180:
+            why = "the plan is too old: press Switch guns again"
+        jlog("guns: " + (why or rearmer().run(p, rearm_save, rearm_reload)))
+    except Exception as e:
+        jlog(f"guns: stopped: {e}")
+    finally:
+        job["running"] = False
+        job["stop"] = False
+
+
 # ---------- GTFO: an emergency cast to open space ----------
 # It goes straight ahead, so there's no turn to wait for: only the charge, and the game forming the Aperture after it.
 # Short on purpose: 5,000 light-seconds takes twice as long to charge.
@@ -4554,6 +4623,7 @@ cut_out = {}              # pieces cut out: ball id -> when
 cut = Slot(on=False, status="", stop=False, held=())
 mine_log = minelog.Log(os.path.join(DATA, "mining-log.jsonl"))
 hand_mining = handmine.HandMining(lambda *a, **k: gp.call(*a, **k), rock_memory, lambda row: mine_log.add(row))      # looked up when used: the Saints link listens in on it
+hand_mining.tick = mine_ticks.aboard
 mining = Slot(on=False, held={})      # the lasers Mine holds: module id -> where on the rock
 
 
@@ -5560,6 +5630,7 @@ class MineTools:
         self.pid, self.memory, self.held = getattr(_tls, "pid", None), rock_memory, mining["held"]
         self.guard = gd.Guard(gp.call, gd.Crew(), cleared)
         self.call, self.leap_point, self.piles, self.log = gp.call, leap_point, list_piles, mine_log.add
+        self.tick = lambda ore, n: mine_ticks.aboard(self.pid or client["pid"], ore, n)
 
     def stopped(self):
         return job["stop"]
@@ -6109,7 +6180,7 @@ class H(BaseHTTPRequestHandler):
                                                    repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]))))
+                                                   places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]), mined=mined_view())))
         if self.path.split("?")[0] == "/page.js":
             return self._send(200, page_js(), "text/javascript; charset=utf-8")
         if self.path.startswith("/sound/"):
@@ -6331,6 +6402,22 @@ class H(BaseHTTPRequestHandler):
             job.update(running=True, stop=False, status="torches: checking")
             threading.Thread(target=on_own_client(set_torches), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd == "rearm_look":
+            try:
+                return self._send(200, json.dumps({"guns": rearmer().choices()}))
+            except Exception as e:
+                return self._send(200, json.dumps({"code": "no_guns", "message": str(e)}))
+        if cmd in ("rearm_plan", "rearm_go"):
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
+            if cmd == "rearm_plan":
+                try:
+                    return self._send(200, json.dumps({"plan": rearm_plan(str(req.get("to")), str(req.get("layout")))}))
+                except Exception as e:
+                    return self._send(200, json.dumps({"code": "no_plan", "message": f"can't work it out: {e}"}))
+            job.update(running=True, stop=False, status="guns: checking")
+            threading.Thread(target=on_own_client(switch_guns), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
         if cmd in ("warp_check", "warp_go"):
             return self._send(200, json.dumps(warp_cmd(cmd, req)))
         if cmd == "gate_quote":
@@ -6345,6 +6432,7 @@ class H(BaseHTTPRequestHandler):
             threading.Thread(target=on_own_client(cast_gate), args=(str(req.get("ball_id")), int(req.get("risks") or 0)), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
         if cmd == "damage_clear":
+            mine_ticks.clear(client["pid"])
             return self._send(200, json.dumps(damage.clear(client["name"])))
         if cmd == "scoop":
             if job["running"]:

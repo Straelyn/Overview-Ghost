@@ -11,6 +11,16 @@ LOWER = {"Duration", "Reactivation Delay", "Railgun Reactivation Delay", "Activa
          "Beam Ramp Duration", "Asteroid Specialization Duration Multiplier", "Capacitor Need Bonus", "Power Draw",
          "Timing Jitter", "Capacitor Self-Discharge"}
 MASS = 142
+MUST = 3          # a starred stat ("must have") has at least this weight
+STEP = 0.005      # half a percent: closer than this is as good
+CAP = 0.25        # of two starred stats, one that swings by 190% counts like one that swings by this much
+EVEN = 0.02       # starred stats together this close: the one starred first decides
+
+
+def weights(goals):
+    """The weights for comparing stacks of one material: next to a starred stat the others hardly count, and the one starred first a little more."""
+    star = [n for n, v in (goals or {}).items() if v >= MUST]
+    return {n: (110 if len(star) > 1 and n == star[0] else 100) if n in star else v for n, v in (goals or {}).items()}
 
 
 def interp(bp, x):
@@ -194,9 +204,44 @@ class StatBook:
         c = self._ctx(picks)
         for d, _ in self._wanted(item, goals): self._der(d, item, c)
         if key not in c["used"]: return {}
-        for m in mats:
-            if self.sid.get(m) in slot["c"]: out[m] = self._score(item, goals, {**picks, key: self.sid[m]})
+        score = lambda g: {m: self._score(item, g, {**picks, key: self.sid[m]}) for m in mats if self.sid.get(m) in slot["c"]}
+        have = {d["n"] for d in self._defs(item)}
+        star, rest = ({n: v for n, v in (goals or {}).items() if n in have and (v >= MUST) == s} for s in (True, False))
+        if len(star) > 1: score, one = lambda g: self._share(list(g), one) if g is star else one(g), score
+        if not star: out = score(goals)
+        elif not rest: out = score(star)
+        else:      # a must comes first, whatever the others gain: they only choose between what is as good for it
+            a, b = score(star), score(rest)
+            if a:
+                far = 2 + (max(b.values()) - min(b.values())) / STEP
+                out = {m: round(a[m] / STEP) * STEP * far + b[m] for m in a}; low = min(out.values())
+                out = {m: v - low for m, v in out.items()}      # never below 0: a material without a score counts as worst
         return out if len(out) > 1 and max(out.values()) - min(out.values()) > 1e-6 else {}
+
+    @staticmethod
+    def _share(stars, score):
+        """{material: score} for several starred stats, which can pull apart (range against damage): the one that gains the most over all
+        of them. When that is about even, the stat starred first decides, then the next."""
+        by = [score({n: MUST}) for n in stars]; total = {}
+        for s in by:
+            span = max(s.values(), default=0) - min(s.values(), default=0); k = min(1, CAP / span) if span else 0
+            for m, v in s.items(): total[m] = total.get(m, 0) + v * k
+        if not total: return {}
+        top = max(total.values()); near = [m for m in total if total[m] >= top - EVEN]
+        order = sorted({tuple(round(s[m] / STEP) for s in by) for m in near})
+        return {**total, **{m: top + 2 * STEP * order.index(tuple(round(s[m] / STEP) for s in by)) for m in near}}
+
+    def clash(self, item, goals, rid, slot, mats, use, picks):
+        """Starred stats that pull apart here: [{"stat", "better": the material best for it, "stats": what that changes in the starred stats}],
+        for every starred stat the material in use isn't best for."""
+        star, out = [n for n, v in (goals or {}).items() if v >= MUST], []
+        if len(star) < 2 or self.sid.get(use) not in slot["c"]: return out
+        for n in star:
+            s = self.rank(item, {n: MUST}, rid, slot, mats, picks); B = max(s, key=s.get) if s else None
+            if B is None or s[B] - s.get(use, 0) <= STEP: continue
+            ch = [c for c in self.compare(item, rid, slot, use, B, picks) if c["name"] in star]
+            if any(not c["good"] for c in ch): out.append({"stat": n, "better": B, "stats": ch})
+        return out
 
     def compare(self, item, rid, slot, a, b, picks):
         """What changes in the item's stats with material b instead of a: [{name, pct, good}], biggest first."""
@@ -218,4 +263,4 @@ class StatBook:
                 if x <= 0: continue
                 over[(part, pid)] = math.log10(x)
             else: over[(part, pid)] = v + dv
-        return self._score(item, goals, {}, over)
+        return self._score(item, weights(goals), {}, over)

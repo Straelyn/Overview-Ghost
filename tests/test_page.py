@@ -33,6 +33,9 @@ class Page(unittest.TestCase):
         bad = [s for sel in re.findall(r"([^{}]+)\{display:none\}", css) for s in sel.split(",") if "#mrows td:nth-child" in s and ":not(.mb)" not in s]
         self.assertEqual(bad, [])
 
+    def test_no_id_is_used_twice(self):
+        ids = re.findall(r'\sid="([^"$]+)"', open(os.path.join(ov.RES, "index.html"), encoding="utf-8").read()); self.assertEqual(sorted({i for i in ids if ids.count(i) > 1}), [])
+
     def test_the_page_loads_it_first(self):
         h = open(os.path.join(ov.RES, "index.html"), encoding="utf-8").read(); self.assertLess(h.index('src="/page.js"'), h.index("localStorage.getItem('gp-overview')"))
 
