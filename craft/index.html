@@ -88,9 +88,10 @@
   .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--cyan);box-shadow:0 0 6px #5ad8d388}
   .bar i.pend{background:#5ad8d34a;box-shadow:none}
   .prog span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .q{display:flex;align-items:center;gap:3px;padding:5px 0 4px}
+  .q{display:flex;flex-wrap:wrap;align-items:center;gap:4px 3px;padding:7px 0 4px}
   .q .n{width:18px;flex:none;color:var(--dim)}
-  .q .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .q .nm{flex:1 0 calc(100% - 21px);max-width:calc(100% - 21px);overflow-wrap:anywhere;color:var(--hi);font-weight:600}      /* the whole name on its own line, the buttons under it: cut short, you forget what you're building (the user, 2027-01-01) */
+  .q .nm+*{margin-left:21px}
   .q.cur .nm{color:var(--hi)}
   .q.cur .n::before{content:"\25B8";color:var(--cyan)}
   .q.cur .n span{display:none}

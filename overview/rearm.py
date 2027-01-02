@@ -284,13 +284,31 @@ class Rearm:
 
     # ---------- doing it ----------
     def off(self, mid):
-        """Take a module off, into the hold. "" when it's there."""
-        r = self.call("uninstall_module", module_id=mid)
-        for _ in range(8 if not r.get("code") else 3):
-            self.sleep(1.2)
-            if mid not in self.mods():
+        """Take a module off, into the hold. "" when it's there. One that stays on gets its lens or ammo taken out first (a pilot's
+        second extractor kept its lens and stayed fitted, 2027-01-01)."""
+        why = lens = ""
+        for n in range(3):
+            r = self.call("uninstall_module", module_id=mid)
+            for _ in range(8 if not r.get("code") else 3):
+                self.sleep(1.2)
+                if mid not in self.mods():
+                    return ""
+            why = r.get("message") or "it is still fitted"
+            if n < 2:
+                lens = self.unload(mid)
+        return why + (f" (its lens or ammo won't unload: {lens})" if lens else "")
+
+    def unload(self, mid):
+        """Lens or ammo out of a gun, into the hold. "" when it's empty, else why not."""
+        r = self.call("unload_charge", module_id=mid)
+        if r.get("code") in ("empty", "no_charges"):
+            return ""
+        for _ in range(3 if r.get("code") else 8):            # it takes a moment to leave the gun
+            self.sleep(1)
+            c = self.call("list_charges", module_id=mid)
+            if not c.get("code") and not (c.get("loaded") or {}).get("type_id"):
                 return ""
-        return r.get("message") or "it is still fitted"
+        return r.get("message") or r.get("code") or "it is still loaded"
 
     def on(self, item, name, cmd, tries):
         """Fit one thing. Returns (its module id, "") or (None, why not)."""

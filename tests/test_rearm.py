@@ -14,7 +14,7 @@ SPOTS = [(x, y, 0, f) for f, xs in (("up", (-1, 0, 1)), ("down", (-1, 0, 1)), ("
 class Ship:
     def __init__(self, fitted, hold, links=(), inside=1, no_off=False, lose_spot=None):
         self.m = {i: {"module_id": i, "type_name": n, "online": True, "active": False, "placement": p} for i, (n, p) in fitted.items()}
-        self.hold, self.l, self.inside, self.no_off, self.lose_spot, self.did = dict(hold), {tuple(x) for x in links}, inside, no_off, lose_spot, []
+        self.hold, self.l, self.inside, self.no_off, self.lose_spot, self.did = dict(hold), {tuple(x) for x in links}, inside, no_off, lose_spot, []; self.lens = {}      # lens: {gun: how many times it must be unloaded before the lens is out, 0 = never}
     def used(self, i, way): return [x for x in self.l if x[0 if way == "output" else 1] == i]
     def rows(self, src):
         out = []
@@ -43,9 +43,17 @@ class Ship:
             s = [{"section_id": 5, "x": k[0], "y": k[1], "level": k[2], "facing": k[3], "quarter_turns": 0} for k in SPOTS if k not in taken]; return {"count": len(s), "spots": s[a["offset"]:a["offset"] + 60]}
         if c == "list_fit_spots": return {"spots": [{"section_id": 5, "x": 0, "y": 0, "level": 0, "rotation": 0}] if self.inside else []}
         self.did.append((c, a))
+        if c == "list_charges": return {"loaded": {"type_id": 5} if a["module_id"] in self.lens else None}
+        if c == "unload_charge":
+            i = a["module_id"]
+            if i not in self.lens: return {"code": "empty", "message": "nothing loaded"}
+            self.lens[i] -= 1
+            if self.lens[i] < 0: self.lens[i] = 0; return {"code": "refused", "message": "no cargo room"}
+            if not self.lens[i]: del self.lens[i]
+            return {}
         if c == "uninstall_module":
             i = a["module_id"]; n = self.m[i]["type_name"]
-            if self.no_off: return no
+            if self.no_off or i in self.lens: return no
             self.inside += n not in OUTSIDE; del self.m[i]; self.hold[i] = n; self.l = {x for x in self.l if i not in x}; return {}
         if c in ("install_module", "install_exterior_module"):
             i = a["item_id"]; n = self.hold.pop(i); self.inside -= n not in OUTSIDE
@@ -164,6 +172,15 @@ class Rearm(unittest.TestCase):
     def test_a_stopped_switch_can_be_finished(t):
         s = miner(); t.go(s, layout="keep", stop=lambda: any(m["type_name"] == "Railgun" for m in s.m.values())); s.l.add((2, next(i for i, m in s.m.items() if m["type_name"] == "Railgun")))
         t.go(s, layout="keep"); t.assertEqual(t.at(s, "Railgun"), ["x+", "x-"]); t.assertEqual(t.at(s, "Cutting Laser"), []); t.assertTrue({(22, 2), (2, 20), (2, 21)} <= s.l, s.l)
+
+    def test_a_lens_that_stays_in_is_unloaded_first(t):
+        for tries in (1, 2):
+            s = t.mixed({20: "Railgun", 21: "Railgun", 22: "Slug Rack"}); s.lens = {13: tries}; p, said, *_ = t.go(s, layout="keep", only=[12, 13])
+            t.assertEqual(t.at(s, "Railgun"), ["down", "down"]); t.assertEqual(sum(c == "unload_charge" for c, _ in s.did), tries); t.assertNotIn(13, s.m)
+
+    def test_a_lens_that_never_comes_out_says_why(t):
+        s = t.mixed({20: "Railgun", 21: "Railgun", 22: "Slug Rack"}); s.lens = {12: 0, 13: 0}; r = t.go(s, layout="keep", only=[12, 13])
+        t.assertIn("won't unload: no cargo room", str(r)); t.assertEqual(t.at(s, "Crude Matter Extractor"), ["down", "down"])
 
     def test_old_spots_are_offered_only_once_known(t):
         s, mem = miner(), {}; R = rearm.Rearm(s.call, lambda x: None, print, before=mem); k = lambda: {c["name"]: c["before"] for c in R.choices()}
