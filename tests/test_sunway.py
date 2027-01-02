@@ -3,7 +3,8 @@ had no check). Follows the real path from Go to down to the orders the game gets
 import math, os, sys, unittest
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+H = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, next(d for d in (os.path.join(H, "..", "overview"), os.path.join(H, "..")) if os.path.exists(os.path.join(d, "server.py"))))
 import server as ov
 
 FAR = 6e11

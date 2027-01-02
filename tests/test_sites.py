@@ -87,7 +87,7 @@ class Server(unittest.TestCase):
 
     def test_cast_goes_at_the_site_itself(self):
         self.settle(); got = []; done = threading.Event()
-        with mock.patch.object(ov, "cast_to", lambda p: (got.append(p), done.set(), "")[2]), mock.patch.object(ov, "jlog", lambda t: None):
+        with mock.patch.object(ov, "cast_there", lambda p: (got.append(p), done.set(), "")[2]), mock.patch.object(ov, "jlog", lambda t: None):
             self.assertEqual(ov.rmem_cmd("rmem_goto", {"id": "site:901418631"}), {"started": True}); done.wait(3)
         self.assertEqual(ov.cast_aim(got[0], [0, 0, 0]), {"target_id": 901418631})
 
