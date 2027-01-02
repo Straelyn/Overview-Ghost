@@ -16,22 +16,23 @@ def gap(a, b, s):
 
 
 class SunWay(unittest.TestCase):
-    def fly(self, suns, arrival=1, site=False, sunread=None, stop_after=None, held=100):
+    def fly(self, suns, arrival=1, site=False, sunread=None, stop_after=None, held=100, fuel=1e9, lost=0):
         """Returns the legs cast as [(from, to)], with a game that moves the ship where the cast points."""
         at, legs, said, plot = [[0.0, 0.0, 0.0]], [], [], [None]
         p = {"name": "Bookmark", "sys": 30001, "pos": [FAR, 0.0, 0.0]}
         if site: p["target"] = 901
-        job = {"running": False, "stop": False, "status": ""}; cap = [held]
+        job = {"running": False, "stop": False, "status": ""}; cap = [held]; tank = [fuel]; self.tank = tank; bad = [lost]
         def end(a): return p["pos"] if a.get("target_id") else [at[0][i] + (a["xyz"[i]] - at[0][i]) * a["distance"] / math.dist(at[0], [a[c] for c in "xyz"]) for i in range(3)]
         def call(c, **a):
             if c == "get_ship_state": return {"position": list(at[0]), "solar_system_id": 30001}
             if c == "list_landmarks": return ({"landmarks": [{"position": s} for s in suns]} if sunread is None else sunread) if a["kind"] == "sun" else {"landmarks": []}
             if c == "get_cast_quote":
+                if bad[0] and a.get("distance"): bad[0] -= 1; return {"code": "timeout", "message": "no reply"}
                 if cap[0] < 100: cap[0] += 50; return {"castable": False, "charge_need": 100, "charge_held": cap[0] - 50}
-                return {"castable": True, "fuel_kg": 1, "arrival": arrival if any(gap(at[0], end(a), s) < 5e9 for s in suns) else 1}
+                need = (a.get("distance") or math.dist(at[0], p["pos"])) / 1e9; return {"castable": need <= tank[0], "why_not": "no fuel", "fuel_short": need > tank[0], "fuel_kg": need, "fuel_held_kg": tank[0], "charge_s": 10, "arrival": arrival if any(gap(at[0], end(a), s) < 5e9 for s in suns) else 1}
             if c == "cast_plot": plot[0] = end(a)
             if c == "cast_commit":
-                legs.append((list(at[0]), plot[0])); at[0] = plot[0]; cap[0] = held
+                legs.append((list(at[0]), plot[0])); tank[0] -= math.dist(*legs[-1]) / 1e9; self.assertGreaterEqual(tank[0], 0); at[0] = plot[0]; cap[0] = held
                 if stop_after == len(legs): job["stop"] = True
             if c == "get_cast_status": return {"plotted": True, "plot": {"aligned": True}}
             if c == "get_flight_input": return {"guided": {"flight": None, "last_end": "arrived"}}
@@ -40,6 +41,9 @@ class SunWay(unittest.TestCase):
         with mock.patch.object(ov, "gp", SimpleNamespace(call=call)), mock.patch.object(ov, "job", job), mock.patch.object(ov, "jlog", lambda t, *a, **k: said.append(t)), mock.patch.object(ov, "time", tm), \
              mock.patch.object(ov, "nap", lambda j, s: tm.sleep(s)), mock.patch.object(ov, "near_hull", lambda: None), mock.patch.object(ov, "leap_point", lambda *a: None), mock.patch.object(ov, "sun_cache", {}):
             (ov.cast_site if site else ov.goto_place)(p)
+        with mock.patch.object(ov, "gp", SimpleNamespace(call=call)), mock.patch.object(ov, "time", tm), mock.patch.object(ov, "nap", lambda j, s: tm.sleep(s)), mock.patch.object(ov, "sun_cache", {}), \
+             mock.patch.object(ov, "MineTools", lambda: SimpleNamespace(suns=lambda: suns, heat_k=lambda: None)):
+            at[0] = [0.0, 0.0, 0.0]; tank[0] = fuel; cap[0] = 100; bad[0] = lost; job["stop"] = False; self.q = ov.sun_quote(p, at[0])
         self.said, self.job = said, job
         return legs
 
@@ -59,6 +63,21 @@ class SunWay(unittest.TestCase):
         self.assertEqual(len(self.fly([[3e11, 2e9, 0.0]])), 1); self.assertEqual(len(self.fly([[3e11, 2e9, 0.0]], arrival=.98)), 2)
 
     def test_waits_for_the_capacitors_between_the_casts(self): self.assertEqual(len(self.fly([[3e11, 0.0, 0.0]], held=0)), 2, self.said)
+
+    def test_no_start_without_fuel_for_both_casts(self):
+        """Each of the two casts here burns 424 kg and the straight one 600. Before 2.7.7 it left with enough for the first only."""
+        sun = [[3e11, 0.0, 0.0]]
+        for site in (False, True):
+            for fuel in (300, 500, 700, 848, 880):
+                self.assertEqual(self.fly(sun, fuel=fuel, site=site), [], fuel); self.assertFalse(self.q["ok"]); self.assertIn("fuel", self.q["why"])
+                if fuel >= 700: self.assertIn("not enough fuel to go around the sun: the two casts burn about 849 kg", " ".join(self.said)); self.assertIn(f"you have {fuel} kg", self.q["why"])
+            self.assertEqual(len(self.fly(sun, fuel=900, site=site)), 2, self.said); self.assertTrue(self.q["ok"]); self.assertAlmostEqual(self.q["fuel_kg"], 848.5, 0); self.assertEqual(self.q["charge_s"], 20)
+        self.assertEqual(len(self.fly([], sunread={"landmarks": []}, fuel=610)), 1)      # no sun: one cast, one cast's fuel
+
+    def test_fuel_that_cannot_be_read(self):
+        sun = [[3e11, 0.0, 0.0]]
+        self.assertEqual(len(self.fly(sun, site=True, lost=2)), 2, self.said)
+        self.assertEqual(self.fly(sun, site=True, lost=99), []); self.assertIn("can't tell how much fuel", " ".join(self.said)); self.assertFalse(self.q["ok"])
 
     def test_never_casts_blind(self):
         self.assertEqual(self.fly([], sunread={"code": "timeout"}), []); self.assertIn("won't cast blind", " ".join(self.said))

@@ -1452,13 +1452,33 @@ def sun_blocks(near, passing, q):
     return passing and (near < SUN_FLOWN_M or near < SUN_NEVER_M and not ap.whole(q))
 
 
+def note_round(q, me, to, who="cast"):
+    """The quote of a cast that goes around a sun: what both casts take, and not ok when the fuel won't do for both."""
+    q["notes"].append("goes around the sun with an extra cast")
+    if not q["ok"] and not q["settle_s"]:
+        return q                                          # it can't cast at all, and that is what the page says
+    pilot = ap.Pilot(PilotTools(who), keep=0)
+    try:
+        via = pilot.way_round(me, to)
+        if not via:
+            raise ap.Stop("no way around the sun from here: cast somewhere else first")
+        c = pilot.round_cost(me, via, to)
+        if c["short"]:
+            raise ap.Stop(c["short"])
+        q.update(fuel_kg=c["fuel"], charge_s=c["charge_s"])
+        q["notes"][-1] += ", so this is for both casts"
+    except ap.Stop as e:
+        q.update(ok=False, settle_s=0, why=str(e))
+    return q
+
+
 def sun_quote(p, me):
     """The cast's quote with what the suns do to it, in words: risks (think twice) and notes (good to know)."""
     q = dict(cast_quote(p, me), risks=[], notes=[])
     try:
         t = MineTools(); suns, to = t.suns() or suns_sure(gp.call("get_ship_state").get("solar_system_id")), p["pos"]
         if sun_blocks(*suns_gap(me, to, suns), q):
-            q["notes"].append("goes around the sun with an extra cast, so about twice the fuel")
+            note_round(q, me, to)
         k, line = t.heat_k(), gp.call("get_temperature").get("overheat_at") or 500
         there = sun_heat(k, to, suns) if k and suns else 0
         if there > mn.HOT_K:
@@ -2675,8 +2695,7 @@ def gate_check(p, me):
     if suns:
         near, passing = suns_gap(me, p["pos"], suns)
         if passing and (near < SUN_FLOWN_M or near < SUN_NEVER_M and not ap.whole(q)):
-            q["notes"].append("goes around the sun with an extra cast, so about twice the fuel")
-            return q
+            return note_round(q, me, p["pos"])
     if not ap.whole(q):
         q["risks"].append(f"only {q['arrival']:.1%} likely to arrive whole")
     if near_hull():

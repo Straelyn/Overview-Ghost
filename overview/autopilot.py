@@ -19,6 +19,7 @@ CLEAR_M = 5000             # a cast right beside a big hull can fail and still b
 KEEP_FUEL = 0.15           # stop before a cast that leaves less than this in the tanks
 SAFE = 0.9999              # cast only when the game quotes no chance of coming apart on the way (the user's rule)
 CHARGE_S = 900             # the longest wait for Emitters and Capacitors
+SPARE = 1.05               # two casts around a sun: the second is quoted from here, so plan a little over
 LOADING_S = 10             # the far system usually needs about this long to load (the user, 2026-12-30)
 LOADING_TRIES = 36         # so up to six minutes, as before
 
@@ -181,12 +182,46 @@ class Pilot:
         a = {"target_id": aim["target"]} if "target" in aim else dict(zip("xyz", aim["pos"]), target_id=0, distance=math.dist(self.ship()["position"], aim["pos"]))
         return self.x.call("get_cast_quote", **a)
 
-    def detour(self, me, pos, no, name):
-        """One extra cast that takes us round the sun, clear of every other one too. no: why the straight way isn't safe."""
+    def way_round(self, me, pos):
+        """The spot to cast to first, clear of every sun, or None."""
         ok = [v for v in arounds(me, pos, self.x.suns()) if not self.x.unsafe(me, v) and not self.x.unsafe(v, pos)]
-        via = next((v for v in ok if not self.x.sunny(me, v) and not self.x.sunny(v, pos)), ok[0] if ok else None)      # well clear of every sun if there is such a way
+        return next((v for v in ok if not self.x.sunny(me, v) and not self.x.sunny(v, pos)), ok[0] if ok else None)      # well clear of every sun if there is such a way
+
+    def round_cost(self, me, via, pos):
+        """What both casts around the sun take together: {fuel, held, charge_s, short}. short: why there isn't enough, or "". The game only
+        quotes from where the ship is, and by distance, so the second cast is quoted as a hop that long from here."""
+        qs = []
+        for d in (math.dist(me, via), math.dist(via, pos)):
+            for n in range(3):
+                q = self.x.call("get_cast_quote", target_id=0, distance=d, x=via[0], y=via[1], z=via[2])
+                if not q.get("code"):
+                    break
+                if n < 2:
+                    self.x.sleep(1)
+            else:
+                raise Stop(f"can't tell how much fuel the way around the sun takes: {q.get('message') or q['code']}")
+            qs.append(q)
+        fuel, held, floor = sum(q.get("fuel_kg") or 0 for q in qs), qs[0].get("fuel_held_kg"), 0
+        if fuel and (held is None or self.keep):
+            v = self.x.call("get_vitals")
+            if v.get("fuel") is None:
+                raise Stop("can't read how much fuel you have")
+            held = v["fuel"] if held is None else min(held, v["fuel"])
+            floor = self.keep * (v.get("fuel_capacity") or 0)
+        short = "" if not fuel or fuel * SPARE + floor <= held else \
+            f"not enough fuel to go around the sun: the two casts burn about {fuel:,.0f} kg and you have {held:,.0f} kg" + (f", and {self.keep:.0%} of the tank stays in reserve" if floor else "")
+        return {"fuel": fuel if any(q.get("fuel_kg") is not None for q in qs) else None, "held": held, "short": short,
+                "charge_s": sum(q["charge_s"] for q in qs) if all(q.get("charge_s") is not None for q in qs) else None}
+
+    def detour(self, me, pos, no, name):
+        """One extra cast that takes us round the sun, clear of every other one too. no: why the straight way isn't safe.
+        Not begun without the fuel for both casts: the ship would be stuck at the halfway spot."""
+        via = self.way_round(me, pos)
         if not via:
             raise Stop(no)
+        short = self.round_cost(me, via, pos)["short"]
+        if short:
+            raise Stop(short)
         self.x.say(f"autopilot: the sun is in the way to {name}, going around it with an extra cast")
         self.clear(None, via)
         spot = {"name": "a spot beside the sun's line", "exact": True, "pos": via}
