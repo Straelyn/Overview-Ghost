@@ -34,7 +34,7 @@ class Server(unittest.TestCase):
             self.calls.append(c)
             return {"list_cast_targets": {"targets": LIST}, "get_map_info": MAP, "get_ship_state": {"position": me}, "get_direction": {"direction": [1, 0, 0], "distance": 3e12, "centre_distance": 3e12}}.get(c, {})
         fresh = {"pid": None, "sys": None, "pos": None, "t": 0.0, "tried": 0.0, "rows": [], "facts": {}, "busy": False, "open": 0.0, "error": ""}
-        for p in (mock.patch.object(ov, "gp", mock.Mock(call=call)), mock.patch.object(ov, "on_own_client", lambda f: f), mock.patch.dict(ov.client, pid=1, name="Ann"), mock.patch.object(ov, "visits", self.visits()), mock.patch.dict(ov.site_list, fresh),
+        for p in (mock.patch.object(ov, "gp", mock.Mock(call=call)), mock.patch.object(ov, "on_own_client", lambda f: f), mock.patch.dict(ov.client, pid=1, name="Ann"), mock.patch.object(ov, "site_visits", self.visits()), mock.patch.dict(ov.site_list, fresh),
                   mock.patch.dict(ov.state, ship={"position": me, "solar_system_id": SYS, "in_space": True}), mock.patch.object(ov.time, "sleep", lambda s: None)):
             p.start(); self.addCleanup(p.stop)
     def visits(self):
