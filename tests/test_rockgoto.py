@@ -2,7 +2,7 @@
 import math, os, sys, unittest
 from types import SimpleNamespace
 from unittest import mock
-for d in ('..', os.path.join('..', 'overview')): sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), d))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server as ov
 
 AU = 1.496e11
@@ -32,7 +32,7 @@ class RockGoto(unittest.TestCase):
         self.assertIn("starts to hurt", self.ask("rmem_quote", [[5e10, 5e10, 0.0]])["quote"]["risks"][0])
 
     def test_any_sun_on_the_way(self):
-        r = self.ask("rmem_quote", [[0.0, 9e12, 0.0], [2.5e10, 3e8, 0.0]], k=1)["quote"]["risks"]; self.assertEqual(len(r), 1); self.assertIn("past a sun", r[0])
+        r = self.ask("rmem_quote", [[0.0, 9e12, 0.0], [2.5e10, 3e8, 0.0]], k=1)["quote"]; self.assertEqual(r["risks"], []); self.assertIn("around the sun", r["notes"][0])
 
     def test_a_check_that_fails_is_said(self):
         def bad(): raise KeyError("x")
@@ -47,7 +47,7 @@ class RockGoto(unittest.TestCase):
             def go(what, r=None): did.append(what); at[0] = [p["pos"][0] - 2000, 0.0, 0.0]; return r
             call = lambda c, **a: {"get_ship_state": {"position": at[0], "solar_system_id": 30001}, "get_flight_input": {"guided": {"flight": None, "last_end": "arrived"}}}.get(c, {})
             with mock.patch.object(ov, "gp", SimpleNamespace(call=call)), mock.patch.object(ov, "job", {"running": False, "stop": False, "status": ""}), mock.patch.object(ov, "jlog", lambda *a, **k: None), \
-                 mock.patch.object(ov, "cast_to", lambda p: go("cast", "")), mock.patch.object(ov, "leap_point", lambda *a: go("leap")), mock.patch.object(ov, "time", mock.Mock(time=lambda: 0.0)):
+                 mock.patch.object(ov, "cast_there", lambda p: go("cast", "")), mock.patch.object(ov, "leap_point", lambda *a: go("leap")), mock.patch.object(ov, "time", mock.Mock(time=lambda: 0.0)):
                 ov.goto_place(p)
             self.assertEqual(did, want, km)
         page = open(os.path.join(os.path.dirname(ov.__file__), "index.html"), encoding="utf-8").read()

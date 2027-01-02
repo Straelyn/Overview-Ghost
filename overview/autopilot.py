@@ -183,7 +183,8 @@ class Pilot:
 
     def detour(self, me, pos, no, name):
         """One extra cast that takes us round the sun, clear of every other one too. no: why the straight way isn't safe."""
-        via = next((v for v in arounds(me, pos, self.x.suns()) if not self.x.unsafe(me, v) and not self.x.unsafe(v, pos)), None)
+        ok = [v for v in arounds(me, pos, self.x.suns()) if not self.x.unsafe(me, v) and not self.x.unsafe(v, pos)]
+        via = next((v for v in ok if not self.x.sunny(me, v) and not self.x.sunny(v, pos)), ok[0] if ok else None)      # well clear of every sun if there is such a way
         if not via:
             raise Stop(no)
         self.x.say(f"autopilot: the sun is in the way to {name}, going around it with an extra cast")

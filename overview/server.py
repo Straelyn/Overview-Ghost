@@ -1436,7 +1436,7 @@ def cast_site(p):
     """Cast to a site the way the game's cast view does: the game picks the landing spot."""
     job.update(running=True, stop=False)
     try:
-        why = cast_to(p)
+        why = cast_there(p)
         if not job["stop"]:
             jlog(f"can't cast to {p['name']}: {why}" if why else f"landed at {p['name']}")
     except Exception as e:
@@ -1447,21 +1447,53 @@ def cast_site(p):
             jlog("stopped")
 
 
-def sun_risks(me, to):
-    """What the suns do to a cast there, in words. [] when nothing, or when the game doesn't say."""
-    out = []
+def sun_blocks(near, passing, q):
+    """Must a cast go around that sun? As for gates: always below SUN_FLOWN_M, and below SUN_NEVER_M with any chance of breaking."""
+    return passing and (near < SUN_FLOWN_M or near < SUN_NEVER_M and not ap.whole(q))
+
+
+def sun_quote(p, me):
+    """The cast's quote with what the suns do to it, in words: risks (think twice) and notes (good to know)."""
+    q = dict(cast_quote(p, me), risks=[], notes=[])
     try:
-        t = MineTools(); suns = t.suns()
-        near, passing = suns_gap(me, to, suns)
-        if passing and near < SUN_FLOWN_M:
-            out.append(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past a sun")
+        t = MineTools(); suns, to = t.suns(), p["pos"]
+        if sun_blocks(*suns_gap(me, to, suns), q):
+            q["notes"].append("goes around the sun with an extra cast, so about twice the fuel")
         k, line = t.heat_k(), gp.call("get_temperature").get("overheat_at") or 500
         there = sun_heat(k, to, suns) if k and suns else 0
         if there > mn.HOT_K:
-            out.append(f"about {there:,.0f} K there in open sun" + (f", and {line:,.0f} K starts to hurt you" if there > line - mn.OWN_K else ""))
+            q["risks"].append(f"about {there:,.0f} K there in open sun" + (f", and {line:,.0f} K starts to hurt you" if there > line - mn.OWN_K else ""))
     except Exception as e:
-        out.append(f"couldn't check the sun ({type(e).__name__})")
-    return out
+        q["risks"].append(f"couldn't check the sun ({type(e).__name__})")
+    return q
+
+
+def cast_there(p):
+    """cast_to for Go to: looks at every sun first, and goes around one in the way with an extra cast, as the autopilot does.
+    Until 2.7.5 it cast straight at a saved place whatever stood between."""
+    pilot, turns = ap.Pilot(PilotTools("cast"), keep=0), 0
+    try:
+        while True:
+            sh = pilot.ship(); me, sysid = sh["position"], sh["solar_system_id"]
+            suns = suns_pos(sysid)
+            if not suns and gp.call("list_landmarks", kind="sun").get("code"):
+                return "can't see where the suns are, so it won't cast blind: try again"
+            near, passing = suns_gap(me, p["pos"], suns)
+            close = passing and near < SUN_NEVER_M
+            if close or turns:                            # the Capacitors may need filling, and only a full quote tells the chance of breaking
+                d = math.dist(me, p["pos"]); part = max(0.0, d - CAST_SHORT_M) / d
+                aim = {"target": p["target"]} if p.get("target") else {"pos": [me[i] + (p["pos"][i] - me[i]) * part for i in range(3)]}
+            if not close or near >= SUN_FLOWN_M and not sun_blocks(near, passing, pilot.ready(aim, p["name"], True)):
+                if turns and not close:
+                    pilot.ready(aim, p["name"], True)
+                return cast_to(p)
+            turns += 1
+            no = f"the way there runs {near / LIGHT_S:,.0f} light-seconds past a sun"
+            if turns > 2:
+                return no
+            pilot.detour(me, p["pos"], no, p["name"])
+    except ap.Stop as e:
+        return str(e).replace("the gate", p["name"])
 
 
 def rmem_cmd(cmd, req):
@@ -1503,7 +1535,7 @@ def rmem_cmd(cmd, req):
         if not me:
             return {"code": "no_position", "message": "no ship position"}
         p = e if e.get("target") else rock_stop(e, me)
-        return {"quote": dict(cast_quote(p, me), risks=sun_risks(me, p["pos"]))}
+        return {"quote": sun_quote(p, me)}
     if cmd == "rmem_goto":
         if job["running"]:
             return {"code": "busy", "message": "already travelling: Stop first"}
@@ -3545,7 +3577,7 @@ def goto_place(p):
             return math.dist(sh["position"], p["pos"])
         d = ship_at()
         if d > CAST_MIN_M:
-            why = cast_to(p)
+            why = cast_there(p)
             if job["stop"]:
                 return
             d = ship_at()
@@ -3632,7 +3664,7 @@ def place_cmd(cmd, req):
         return point_at(None, p["pos"])
     if cmd == "place_quote":
         me = gp.call("get_ship_state").get("position")
-        return {"quote": cast_quote(p, me)} if me else {"code": "no_position", "message": "no ship position"}
+        return {"quote": sun_quote(p, me)} if me else {"code": "no_position", "message": "no ship position"}
     if cmd == "place_goto":
         if job["running"]:
             return {"code": "busy", "message": "already travelling: Stop first"}

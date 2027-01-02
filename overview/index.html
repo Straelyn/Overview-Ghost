@@ -1168,7 +1168,7 @@ async function rockMemBtn(k){
       const q = r.quote, bad = q.risks.slice(); if (q.arrival!=null && q.arrival<.995) bad.push(`only ${nf0.format(q.arrival*100)}% to arrive whole`);
       if (!q.ok && !(q.settle_s>0)){ msg("can't cast: "+q.why, 'bad'); if (d<=2e6) ask('Leap?', 8000, {text:`Can't cast: ${q.why}. Press again to Leap there instead.`, bad:1}); return; }
       msg('press again to cast', bad.length ? 'bad' : 'good');
-      ask(bad.length ? 'Cast anyway?' : 'Cast?', bad.length ? 15000 : 8000, {bad:bad.length, text:(bad.length ? 'Careful: '+bad.join('; ')+'. ' : '')+[q.charge_s!=null && nf0.format(q.charge_s)+' s charge', q.fuel_kg!=null && nf0.format(q.fuel_kg)+' kg fuel', 'press again to cast'].filter(Boolean).join(', ')}); return;
+      ask(bad.length ? 'Cast anyway?' : 'Cast?', bad.length ? 15000 : 8000, {bad:bad.length, text:(bad.length ? 'Careful: '+bad.join('; ')+'. ' : '')+[...q.notes, q.charge_s!=null && nf0.format(q.charge_s)+' s charge', q.fuel_kg!=null && nf0.format(q.fuel_kg)+' kg fuel', 'press again to cast'].filter(Boolean).join(', ')}); return;
     }
   }
   kSure = null; endHold = 0;
@@ -1337,9 +1337,10 @@ async function placeBtn(b){
     if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('place_quote', {id}); if (r.code) return;
-      const q = r.quote; ms = 6000;
-      if (q.ok || q.settle_s>0){ text = `Cast? ${q.charge_s!=null ? nf0.format(q.charge_s)+' s charge' : ''}${q.fuel_kg!=null ? ', '+nf0.format(q.fuel_kg)+' kg fuel' : ''}`;
-        msg(q.arrival!=null && q.arrival<.995 ? `only ${nf0.format(q.arrival*100)}% to arrive whole: press again to cast` : 'press again to cast', q.arrival!=null && q.arrival<.995 ? 'bad' : 'good'); }
+      const q = r.quote, bad = q.risks.slice(), fine = q.notes.map(x=>x+' · ').join(''); if (q.arrival!=null && q.arrival<.995) bad.push(`only ${nf0.format(q.arrival*100)}% to arrive whole`);
+      ms = bad.length || fine ? 15000 : 6000;
+      if (q.ok || q.settle_s>0){ const cost = [q.charge_s!=null && nf0.format(q.charge_s)+' s charge', q.fuel_kg!=null && nf0.format(q.fuel_kg)+' kg fuel'].filter(Boolean).join(', '); text = bad.length ? 'Cast anyway?' : 'Cast? '+cost;
+        msg((bad.length ? `careful: ${bad.join('; ')} · ` : '')+fine+(bad.length && cost ? cost+' · ' : '')+'press again to cast', bad.length ? 'bad' : 'good'); $('msg').title = $('msg').textContent; }
       else if (d<=2e6){ text = 'Leap instead?'; msg("can't cast: "+q.why, 'bad'); }
       else { msg("can't cast: "+q.why, 'bad'); return; }
     }
