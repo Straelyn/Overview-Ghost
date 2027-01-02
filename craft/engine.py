@@ -1328,6 +1328,15 @@ class Engine:
             w = self.want_type.get((rid, x["name"]))
             mine = [i for i in x["stacks"] if i.get("type_name") == w]
             if w and sum(sorted((i["quantity"] for i in mine), reverse=True)[:STACK_CAP]) >= x["per_run"] * runs - 1e-9: x["stacks"] = mine
+        # An input draws from ONE material, and a stack named for it is all it may use. So a material that can't cover the job by itself
+        # is never named: with none that can, the game fills the input (236 kg of spare Magnetite stopped every Girder and Plate for
+        # 20 minutes, next to 938 t of Nickel-iron, 2027-01-01).
+        for x in inps:
+            if x.get("type_id"): continue
+            by = {}
+            for i in x["stacks"]: by.setdefault(i.get("type_name"), []).append(i["quantity"])
+            enough = {n for n, q in by.items() if sum(sorted(q, reverse=True)[:STACK_CAP]) >= x["per_run"] * runs - 1e-9}
+            x["stacks"] = [i for i in x["stacks"] if i.get("type_name") in enough]
         inps = [x for x in inps if x["stacks"]]
         if auto and not self.fills_right(mod, rid, runs, list(dict.fromkeys(x for inp in inps for x in cover(inp))), auto, type_of):
             return self.pick_best(mod, rid, runs, False)      # asked before comparing any stacks, or all of that is done twice
