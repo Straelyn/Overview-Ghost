@@ -111,6 +111,11 @@ class Pilot(unittest.TestCase):
             r = self.go(far=8e10, sun=sun); self.assertTrue(r.out[1], (sun, r.out)); self.assertEqual(r.casts, ["exact"] * 6); self.assertGreaterEqual(r.hot, 4e10 * .99)
         r = self.go(far=8e10, sun=[4e10, 9e9, 0]); self.assertEqual(r.casts, ["exact"] * 3)      # well clear: straight there
 
+    def test_fuel_for_both_casts_around_the_sun(self):      # each burns 145 kg; the autopilot also keeps 10% of 2,000 kg, as for any cast
+        for keep, fuel, casts in ((0, 300, 0), (0, 310, 2), (ap.KEEP_FUEL, 300 + ap.KEEP_FUEL * 2000, 0), (ap.KEEP_FUEL, 310 + ap.KEEP_FUEL * 2000, 2)):
+            r = Road(far=8e10, sun=[4e10, 0, 0]); r.fuel = fuel; out = ap.Pilot(r, keep=keep).land("10", 60000010, "N2"); self.assertEqual((len(r.casts), out[1]), (casts, bool(casts)), (keep, fuel, out))
+            if not casts: self.assertIn("not enough fuel to go around the sun", out[0])
+
     def test_no_cast_with_any_chance_to_break(self):      # the user's rule, 2026-12-30
         r = self.go(arrival=.999); self.assertFalse(r.out[1]); self.assertEqual(r.casts, []); self.assertIn("0.1%", r.out[0])
         r = self.go(far=8e10, sun=[4e10, 6e9, 0], near=True); self.assertTrue(r.out[1], r.out); self.assertEqual(r.casts, ["exact"] * 6)      # quoted 99% past the sun: goes around
