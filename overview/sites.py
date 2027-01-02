@@ -1,7 +1,10 @@
 """The sites of the system you are in that your ship can cast to, as the game's cast view lists them (list_cast_targets):
 ruins, belts' sites, Tallyports and so on, and also planets, moons, Lagrange points and gates.
 """
+import json
+import os
 import re
+import time
 
 SITE_IDS = 900000000       # cast targets from here on are sites; below are planets, moons, Lagrange points, stars and gates
 PAGES_MAX = 10             # 60 a page
@@ -37,9 +40,41 @@ def read(call):
 
 
 def facts(info):
-    """What the star map's panel says about a site: {cls, temp, visited}."""
+    """What the star map's panel says about a site: {cls, temp}. It also says VISITED, but that
+    stays for good once you have been there, so visits are kept in Visits instead."""
     b = {str(x.get("caption")): str(x.get("text") or "") for x in info.get("body") or []}
     m = re.match(r"\s*([\d,.]+)\s*K", b.get("Local Temperature", ""))
-    s = b.get("Status", "").upper()
-    return {"cls": b.get("Classification", "").capitalize()[:30], "temp": float(m.group(1).replace(",", "")) if m else None,
-            "visited": None if not s else "UNVISITED" not in s and "VISITED" in s}
+    return {"cls": b.get("Classification", "").capitalize()[:30], "temp": float(m.group(1).replace(",", "")) if m else None}
+
+
+NEAR_M = 1e6              # this close to a site counts as being there (a cast lands a few km out)
+VISIT_S = 24 * 3600       # ... and it counts for this long
+
+
+class Visits:
+    """When each pilot was last at a site: {pilot: {site id: time}}. Kept on this PC, forgotten after a day."""
+    def __init__(self, path):
+        self.path, self.d = path, {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.d = {str(p): {str(i): float(t) for i, t in v.items()} for p, v in json.load(f).items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.d = {}
+
+    def mark(self, pilot, rows, now=None):
+        """Note the sites you are at, out of the rows just read."""
+        now = now or time.time()
+        at = {str(r["id"]): now for r in rows if r["kind"] == "Site" and r["d"] < NEAR_M}
+        if not at or not pilot:
+            return
+        keep = {p: {i: t for i, t in v.items() if now - t < VISIT_S} for p, v in self.d.items()}
+        keep[pilot] = dict(keep.get(pilot, {}), **at)
+        self.d = {p: v for p, v in keep.items() if v}
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(self.d, f)
+        os.replace(self.path + ".tmp", self.path)
+
+    def when(self, pilot, tid, now=None):
+        """When this pilot was last there, or None when that is over a day ago."""
+        t = self.d.get(pilot, {}).get(str(tid))
+        return t if t and (now or time.time()) - t < VISIT_S else None

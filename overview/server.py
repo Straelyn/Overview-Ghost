@@ -1360,6 +1360,8 @@ def page_js():
 # ---------- the sites you can cast to ----------
 SITES_S, SITES_SOON_S, SITES_MOVED_M = 60, 6, 1e9      # the list is read this often while it is open, and sooner once you are somewhere else
 SITES_OPEN_S = 8
+SITES_LANDED_M, SITES_SLOW = 3e5, 1e5      # moved this far and no longer casting (m/s): see which site you are at, also with the list closed
+visits = sites.Visits(os.path.join(DATA, "site-visits.json"))
 site_list = {"pid": None, "sys": None, "pos": None, "t": 0.0, "tried": 0.0, "rows": [], "facts": {}, "busy": False, "open": 0.0, "error": ""}
 
 
@@ -1371,15 +1373,16 @@ def sites_view(is_open):
         s["open"] = now
     here = bool(sysid) and s["sys"] == sysid and s["pid"] == client["pid"]
     if sysid and pos and ship.get("in_space") and not s["busy"]:
-        stale = not here or (is_open and (now - s["t"] > SITES_S or math.dist(s["pos"], pos) > SITES_MOVED_M
+        landed = here and math.dist(s["pos"], pos) > SITES_LANDED_M and (ship.get("speed") or 0) < SITES_SLOW
+        stale = not here or landed or (is_open and (now - s["t"] > SITES_S or math.dist(s["pos"], pos) > SITES_MOVED_M
                                           or any(r["kind"] == "Site" and r["id"] not in s["facts"] for r in s["rows"])))
         if stale and now - s["tried"] > SITES_SOON_S:
             s.update(busy=True, tried=now)
-            threading.Thread(target=on_own_client(ask_sites), args=(client["pid"], sysid, pos), daemon=True).start()
-    return {"rows": [dict(r, **s["facts"].get(r["id"], {})) for r in s["rows"]] if here else [], "read": here, "error": s["error"]}
+            threading.Thread(target=on_own_client(ask_sites), args=(client["pid"], client["name"], sysid, pos), daemon=True).start()
+    return {"rows": [dict(r, been=visits.when(client["name"], r["id"]), **s["facts"].get(r["id"], {})) for r in s["rows"]] if here else [], "read": here, "error": s["error"]}
 
 
-def ask_sites(pid, sysid, pos):
+def ask_sites(pid, name, sysid, pos):
     s = site_list
     try:
         same = lambda: client["pid"] == pid and (state.get("ship") or {}).get("solar_system_id") == sysid
@@ -1391,7 +1394,16 @@ def ask_sites(pid, sysid, pos):
             return
         if s["sys"] != sysid or s["pid"] != pid:
             s["facts"] = {}
+        else:                             # the game leaves out what is within 10 km: a site that is gone from the list may be the one you are at
+            ids = {r["id"] for r in rows}
+            for r in [r for r in s["rows"] if r["kind"] == "Site" and r["id"] not in ids][:5]:
+                d = gp.call("get_direction", ball_id=r["id"]).get("distance")
+                if d is not None and d < sites.NEAR_M:
+                    rows.insert(0, dict(r, d=d))
+            if not same():
+                return
         s.update(pid=pid, sys=sysid, pos=pos, t=time.time(), rows=rows, error="")
+        visits.mark(name, rows)
         for r in rows:                    # once per site, and only while somebody looks at the list
             if r["kind"] != "Site" or r["id"] in s["facts"]:
                 continue

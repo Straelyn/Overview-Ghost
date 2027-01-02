@@ -271,7 +271,7 @@
   .rz{position:absolute;top:0;right:0;bottom:0;width:11px;cursor:col-resize;border-right:1px solid #5ad8d333;touch-action:none} .rz:hover{border-right:2px solid var(--cyan)}
   #maint.fixedw{table-layout:fixed} #maint.fixedw :is(th,td){max-width:none!important}
   .objs #rows tr:not(.kos):not(.atk) td:not(.c-dist):not(.nm):not(.ic),.objs #mrows td:nth-child(n+4){color:var(--dim)}
-  .sdot{color:var(--cyan)} td.hot{color:var(--warn)} #rows td.act{max-width:none;position:sticky;right:0;background:#070b0c} .places #rows td.act{white-space:normal;min-width:196px} .places #rows td.act .pb{margin-bottom:2px} #rows .kq{white-space:normal;padding:3px 2px 5px;color:var(--ok,#7fd88f)} #rows .kq.bad{color:var(--bad,#ff7a70)} #rows td.kt{display:table-cell;max-width:none}
+  .sdot{color:var(--cyan)} td.hot{color:var(--warn)} #rows tr.been td:not(.act),#rows tr.been .sdot{color:#56615f!important} #rows td.act{max-width:none;position:sticky;right:0;background:#070b0c} .places #rows td.act{white-space:normal;min-width:196px} .places #rows td.act .pb{margin-bottom:2px} #rows .kq{white-space:normal;padding:3px 2px 5px;color:var(--ok,#7fd88f)} #rows .kq.bad{color:var(--bad,#ff7a70)} #rows td.kt{display:table-cell;max-width:none}
   .cmenu .ci{display:flex} .cmenu .ci .mi:first-child{flex:1} .cmenu .ci .mi.mv{width:auto;padding-left:6px;padding-right:6px;color:var(--dim)} .cmenu .ci i{font-style:normal;color:var(--cyan)}
   .foot{gap:4px 10px;padding:4px 6px 6px;min-height:0}
   .foot .fline{flex:1 0 100%;display:flex;align-items:center;gap:10px;min-width:0;height:18px}
@@ -1185,7 +1185,7 @@ const SITE_COLS = {
   type: {n:'Type', w:120, s:r=>siteType(r).toLowerCase(), f:r=>esc(siteType(r))},
   group:{n:'Group', w:110, h:'Site, planet, moon, Lagrange point or stargate', s:r=>r.kind.toLowerCase(), f:r=>esc(r.kind)},
   temp: {n:'Temperature (K)', t:'Temp', c:'r', w:64, h:'How hot it is there', s:r=>r.temp ?? 1e9, cf:r=>r.temp>400?'hot':'', f:r=>num(r.temp, v=>nf0.format(v)+' K')},
-  seen: {n:'Visited', w:70, s:r=>r.visited===true?1:0, f:r=>r.visited==null ? '' : r.visited ? 'Yes' : 'No'},
+  seen: {n:'Visited', w:80, h:'When you were last there. Forgotten after 24 hours', s:r=>-(r.been||0), f:r=>r.been ? ago(r.been) : ''},
   act:  {n:'Buttons', t:'', c:'act', w:150, f:(r,x)=>x.act(r)},
 };
 // both lists you can pick columns for: all its columns, the ones shown until you choose, the ones that always stay, and where your choice is kept
@@ -1202,7 +1202,7 @@ function drawSites(q){
   const btn = (k,label,title) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${jobOn && k.startsWith('goto')?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
   const html = list.map(r=>{ const id = 'site:'+r.id, g = r.kind==='Stargate' && gates.get(String(r.id));
     const act = () => (r.kind==='Stargate' ? (g ? `<button class="pb" data-g="${esc(g)}" title="Cast to just beside the gate. Shows the charge time and fuel first" ${jobOn?'disabled':''}>Cast to</button>` : '') : btn('goto|'+id,'Cast to','Cast there. Shows the charge time and fuel first, press again to go'))+btn('point|'+id,'Point at','Draw a line toward it');
-    return '<tr>'+cols.map(k=>{ const c = SITE_COLS[k]; return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(r):''}">${c.f(r,{act})}</td>`; }).join('')+'</tr>'+
+    return `<tr${r.been ? ` class="been" title="You were here ${ago(r.been)}"` : ''}>`+cols.map(k=>{ const c = SITE_COLS[k]; return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(r):''}">${c.f(r,{act})}</td>`; }).join('')+'</tr>'+
       (kNote && kSure==='goto|'+id ? `<tr><td class="kt" colspan="${cols.length}"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : ''); }).join('');
   const el = $('rows'); if (el._s !== html){ el.innerHTML = html; el._s = html; el._p = null; }      // no redraw under the cursor
   return list.length;

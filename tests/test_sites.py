@@ -1,5 +1,5 @@
 """The Sites tab and the speed columns. Run: py -m unittest tests.test_sites"""
-import http.server, json, math, os, sys, threading, time, unittest, urllib.request
+import http.server, json, math, os, sys, tempfile, threading, time, unittest, urllib.request
 from unittest import mock
 H = os.path.dirname(os.path.abspath(__file__))
 for d in ("..", os.path.join("..", "overview")): sys.path.insert(0, os.path.join(H, d))
@@ -23,8 +23,8 @@ class Sites(unittest.TestCase):
     def test_no_answer(self): self.assertIsNone(sites.read(lambda c, **k: {"code": "timeout"}))
 
     def test_facts(self):
-        self.assertEqual(sites.facts(MAP), {"cls": "Ruins", "temp": 1028.0, "visited": False})
-        self.assertIs(sites.facts({"body": [{"caption": "Status", "text": "VISITED"}]})["visited"], True); self.assertEqual(sites.facts({}), {"cls": "", "temp": None, "visited": None})
+        self.assertEqual(sites.facts(MAP), {"cls": "Ruins", "temp": 1028.0})
+        self.assertEqual(sites.facts({}), {"cls": "", "temp": None})
 
 
 class Server(unittest.TestCase):
@@ -34,13 +34,45 @@ class Server(unittest.TestCase):
             self.calls.append(c)
             return {"list_cast_targets": {"targets": LIST}, "get_map_info": MAP, "get_ship_state": {"position": me}, "get_direction": {"direction": [1, 0, 0], "distance": 3e12, "centre_distance": 3e12}}.get(c, {})
         fresh = {"pid": None, "sys": None, "pos": None, "t": 0.0, "tried": 0.0, "rows": [], "facts": {}, "busy": False, "open": 0.0, "error": ""}
-        for p in (mock.patch.object(ov, "gp", mock.Mock(call=call)), mock.patch.object(ov, "on_own_client", lambda f: f), mock.patch.dict(ov.client, pid=1), mock.patch.dict(ov.site_list, fresh),
+        for p in (mock.patch.object(ov, "gp", mock.Mock(call=call)), mock.patch.object(ov, "on_own_client", lambda f: f), mock.patch.dict(ov.client, pid=1, name="Ann"), mock.patch.object(ov, "visits", self.visits()), mock.patch.dict(ov.site_list, fresh),
                   mock.patch.dict(ov.state, ship={"position": me, "solar_system_id": SYS, "in_space": True}), mock.patch.object(ov.time, "sleep", lambda s: None)):
             p.start(); self.addCleanup(p.stop)
+    def visits(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); self.f = os.path.join(t.name, "v.json"); return sites.Visits(self.f)
+    def at(self, d, speed=0):
+        """The pilot is somewhere else now, with a site d meters away, and the list is closed."""
+        real = ov.gp.call; ov.gp.call = lambda c, **k: {"targets": [{"target_id": 901418631, "name": "Vestiges", "distance": d, "kind": "site"}]} if c == "list_cast_targets" else real(c, **k)
+        ov.state["ship"] = dict(ov.state["ship"], position=[5e10, 0.0, 0.0], speed=speed); ov.site_list["tried"] = 0; return {r["name"]: r for r in self.settle(False)["rows"]}["Vestiges"]["been"]
+
+    def test_a_visit_counts_for_a_day(self):
+        self.assertEqual({r["been"] for r in self.settle()["rows"]}, {None}); t = self.at(4000); self.assertAlmostEqual(t, ov.time.time(), delta=5)
+        again = sites.Visits(self.f)                                # after a restart, and in any system
+        for who, later, want in (("Ann", 23 * 3600, t), ("Ann", 25 * 3600, None), ("Bob", 0, None)): self.assertEqual(again.when(who, 901418631, t + later), want)
+        again.mark("Bob", [{"id": 5, "kind": "Site", "d": 9.0}, {"id": 6, "kind": "Moon", "d": 9.0}], t + 25 * 3600); self.assertEqual(list(sites.Visits(self.f).d.items()), [("Bob", {"5": t + 25 * 3600})])
+
+    def test_the_site_you_sit_at_is_not_in_the_games_list(self):
+        """Casts land 2-6 km out, and the game lists only what is 10 km away or more."""
+        for d, n in ((3000.0, True), (4e12, False)):
+            self.settle(); real = ov.gp.call
+            ov.gp.call = lambda c, **k: {"targets": LIST[1:]} if c == "list_cast_targets" else {"distance": d} if c == "get_direction" else real(c, **k)
+            ov.state["ship"] = dict(ov.state["ship"], position=[5e10, 0.0, 0.0], speed=0); ov.site_list["tried"] = 0; rows = {r["name"]: r for r in self.settle(False)["rows"]}
+            self.assertEqual("Vestiges" in rows, n); ov.gp.call = real
+            if n: self.assertTrue(rows["Vestiges"]["been"]); self.assertIsNone(rows["Drifting Annex"]["been"]); ov.state["ship"]["position"] = [0.0, 0.0, 0.0]; ov.site_list["tried"] = 0
+
+    def test_not_from_far_away_or_while_casting(self):
+        self.settle(); self.assertIsNone(self.at(5e6)); ov.site_list["pos"] = [0, 0, 0]; self.assertIsNone(self.at(4000, speed=1e9))
+
+    def test_a_broken_visits_file(self):
+        v = self.visits()
+        for bad in ("{", "[]", '{"a": 3}'):
+            with open(self.f, "w") as f: f.write(bad)
+            self.assertEqual(sites.Visits(self.f).d, {})
+
     def settle(self, is_open=True):
         ov.sites_view(is_open)
-        for _ in range(10 ** 6):
+        for _ in range(2000):
             if not ov.site_list["busy"]: break
+            threading.Event().wait(0.002)
         return ov.sites_view(False)
 
     def test_open_tab_gets_sites_with_facts(self):
