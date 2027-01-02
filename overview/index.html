@@ -100,6 +100,8 @@
     padding:4px 12px;font:inherit;cursor:pointer}
   .cmenu .mi:hover:not(:disabled){background:var(--sel);color:var(--hi)}
   .cmenu .mi:disabled{color:#3d4850;cursor:default}
+  .cmenu .mt{padding:5px 10px 6px;max-width:280px;color:var(--text);white-space:normal} .cmenu .mt.bad{color:var(--warn)}
+  .cmenu .mrow.warp{white-space:nowrap} .cmenu .mrow.warp .mi{padding:4px 3px}
   .cmenu .ammo span{display:block;color:var(--dim);font-size:10px;margin-top:1px}
   .cmenu .ammo i{font-style:normal;color:var(--accent);font-size:10px}
   .cmenu .mrow{display:flex;flex-wrap:wrap;max-width:330px;align-items:center;padding:0 6px 0 12px}
@@ -544,7 +546,7 @@ const TABS = [
   ['Sigs',    o => !!o.ghost],
   ['Mining',  o => kind(o)==='rock' || kind(o)==='rift'],
   ['Loot',    o => o.lootable],
-  ['Structures', o => ['struct','celestial','sentry'].includes(kind(o))],
+  ['Structures', o => ['struct','celestial','sentry'].includes(kind(o)) || (o.type_name==='Assembly' && !!o.empty)],
   ['Sites', () => false],
   ['SitesAll', () => false],
   ['Collidable', o => o.collide && !['ship','drone','rock'].includes(kind(o))],
@@ -560,6 +562,7 @@ const COLL_TAB = TABS.findIndex(t=>t[0]==='Collidable');
 const CAST_M = 4e5;      // Go to casts beyond this; server.py has it too, as CAST_MIN_M
 const RANGES = [['All',Infinity],['100',1e5],['1,000',1e6],['10,000 km',1e7]];
 const WARPS = [['2',2e3],['10',1e4],['30 km',3e4]];
+const WARP_KM = [10,20,30,40,50,60,70,80,90,100];      // right-click: land this far from it; server.py has them too
 const MINES = [['One rock',0],['Keep going',1]];
 const HOLDS = [['Now',0],['Full hold',1]];
 const ORBITS = [['5',5e3],['10',1e4],['20',2e4],['50 km',5e4]];
@@ -958,7 +961,8 @@ const menu = document.createElement('div'); menu.className = 'cmenu'; menu.hidde
 function closeMenu(){ menu.hidden = true; }
 $('rows').addEventListener('contextmenu', e=>{
   const tr = e.target.closest('tr'); if(!tr) return;
-  e.preventDefault(); if (!tr.dataset.b) return; selected = tr.dataset.b; render(); rowMenu(e);
+  e.preventDefault(); if (tr.dataset.wr){ spotMenu(e, tr.dataset.wr, tr.dataset.n, tr.dataset.sub, !tr.dataset.away); return; }
+  if (!tr.dataset.b) return; selected = tr.dataset.b; render(); rowMenu(e);
 });
 $('moreb').onclick = e => { e.stopPropagation(); const r = $('moreb').getBoundingClientRect(); rowMenu({clientX:r.left, clientY:r.top}); };
 function rowMenu(e){
@@ -969,7 +973,7 @@ function rowMenu(e){
     it('lock_target','Lock')+it('unlock_target','Unlock')+it('select_target','Make active')+(canShoot(o) ? it('fire_at','Fire at this (no lock needed)') : '')+
     (o.ghost ? it('dscan','D-scan it (5° cone)') : '')+(o.mem ? `<button class="mi" data-k="sforget" data-id="${esc(o.mem)}">Forget what it is</button>` : '')+
     (isWreck(o) ? '<div class="msep"></div>'+it('salvage', cutOn() ? 'Stop salvage lasers' : 'Fire salvage lasers') : '')+
-    '<div class="msep"></div>'+it('approach','Approach')+(canScoop(o) ? it('scoop_one','Scoop it') : '')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+it('point_at','Point at (line in space)')+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
+    '<div class="msep"></div>'+it('approach','Approach')+(canScoop(o) ? it('scoop_one','Scoop it') : '')+(!o.ghost && ['ship','struct','other'].includes(kind(o)) ? it('dock','Dock') : '')+row('orbit','Orbit',ORBITS)+row('leap_to','Leap to',WARPS)+(o.ghost==='blob' ? (o.mem ? warpRow('sig:'+o.mem) : '') : warpRow('ball:'+b))+it('point_at','Point at (line in space)')+(isGate(o) ? it('cast_gate','Cast to this gate') : '')+(o.collide && !o.player ? it('shade','Hide behind this (shade)') : '')+
     (o.pilot_name ? '<div class="msep"></div>'+(o.kos_why==='pilot' ? (o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">On the shared list</button>` : `<button class="mi" data-k="del">Remove from hostiles</button>`) : `<button class="mi" data-k="add">Mark hostile</button>`)+
       (o.tribe && !o.own_tribe ? (o.kos_why==='tribe' && o.kos_shared ? `<button class="mi" disabled title="Edit the pinned list in Discord, then /sync-enemies">Tribe ${esc(o.tribe_ticker||o.tribe)} is on the shared list</button>` : o.kos_why==='tribe' ? `<button class="mi" data-k="tdel">Remove tribe ${esc(o.tribe_ticker||o.tribe)} from hostiles</button>` : `<button class="mi" data-k="tadd">Mark whole tribe hostile: ${esc(o.tribe_ticker||o.tribe)}</button>`) : '') : '')+
     (isRock(o) ? '<div class="msep"></div>'+it('mine','Mine this rock',0)+it('mine','Mine it, then others like it',1)+
@@ -977,6 +981,30 @@ function rowMenu(e){
       `<button class="mi" data-k="map" ${canDo('mine',b)?'':'disabled'} title="Sweeps your Material Analyzer over the rock and notes which material sits where. It scans the side facing you, then flies round to do the others (not where the sun is too hot). A few seconds a spot; Stop keeps what it has">${o.mapped?'Finish its map':'Map its materials'}</button>`+'<button class="mi" data-k="rock">Send its scan to The Saints</button>' : '')+
     '<div class="msep"></div><button class="mi" data-k="spot">Save its spot to Places</button>'+it('stop_travel', ctx.jobOn ? 'Stop travel' : 'Stop ship');
   menu.dataset.b = b;
+  showMenu(e);
+}
+// land 10 to 100 km from anything: near by it Leaps at once, farther it casts, and the menu shows the cost first
+const warpRow = ref => `<div class="mrow warp"><span class="ml">Warp to</span>${WARP_KM.map(k=>`<button class="mi" data-k="warp" data-w="${esc(ref)}" data-km="${k}" ${((data && data.job) || {}).running?'disabled':''} title="Land ${k} km from it">${k}${k===100?' km':''}</button>`).join('')}</div>`;
+let warpN = 0;
+async function warpPick(ref, km, at){
+  const n = ++warpN; msg('checking the way…','run');
+  const r = await placeCmd('warp_check', {ref, km}); if (r.code || n!==warpN) return;
+  const go = async () => { const g = await placeCmd('warp_go', {ref, km}); if (!g.code) msg('on the way…','run'); };
+  if (r.near){ go(); return; }
+  const q = r.quote, can = q.ok || q.settle_s>0, cost = [...q.notes, q.charge_s!=null && nf0.format(q.charge_s)+' s charge', q.fuel_kg!=null && nf0.format(q.fuel_kg)+' kg fuel'].filter(Boolean).join(', ');
+  msg('','');
+  if (!can && !r.leap){ msg("can't cast: "+q.why, 'bad'); $('msg').title = q.why; return; }
+  delete menu.dataset.b; warpGo = go;
+  const bad = can ? q.risks : ["can't cast: "+q.why];
+  menu.innerHTML = `<div class="mh">Warp to ${esc(r.name)}</div><div class="mt ${bad.length?'bad':''}">${esc([bad.length && (can?'Careful: ':'')+bad.join('; '), can && cost].filter(Boolean).join(' · '))}</div>`+
+    `<button class="mi" data-k="warpgo">${!can ? 'Leap there instead' : bad.length ? 'Cast anyway' : 'Cast'}</button><button class="mi" data-k="warpno">Cancel</button>`;
+  showMenu(at); setTimeout(()=>{ if (n===warpN && menu.querySelector('[data-k="warpgo"]')) closeMenu(); }, 20000);
+}
+let warpGo = null;
+// saved places and sites: no row of the overview, so their own small menu
+function spotMenu(e, ref, name, sub, here){
+  delete menu.dataset.b;
+  menu.innerHTML = `<div class="mh">${esc(name)}<span>${esc(sub)}</span></div>`+(here ? warpRow(ref)+`<button class="mi" data-k="wpoint" data-w="${esc(ref)}">Point at (line in space)</button>` : '<button class="mi" disabled>In another system</button>');
   showMenu(e);
 }
 function showMenu(e){
@@ -1005,8 +1033,8 @@ $('mrows').addEventListener('contextmenu', e=>{
     e.preventDefault(); delete menu.dataset.b;
     const id = rk.dataset.rk, on = !!((data && data.job) || {}).running, it = (a,label,off) => `<button class="mi" data-k="rk" data-r="${a}|${esc(id)}" ${off?'disabled':''}>${label}</button>`;
     menu.innerHTML = `<div class="mh">${esc(rk.dataset.w)}<span>${esc(rk.dataset.holds || 'not scanned')}</span></div>`+
-      (rk.dataset.here ? it('goto','Go to (stops 5 km short)',on)+(rk.dataset.kind==='rock' ? it('mine','Mine',on) : '')+it('point','Point at (line in space)') : '')+
-      it('spot','Save its spot to Places')+'<div class="msep"></div>'+it('forget','Forget this rock');
+      (rk.dataset.here ? it('goto','Go to (stops 5 km short)',on)+warpRow(id)+(rk.dataset.kind==='rock' ? it('mine','Mine',on) : '')+it('point','Point at (line in space)') : '')+
+      (rk.dataset.kind==='sentry' ? '' : it('spot','Save its spot to Places'))+(rk.dataset.keep ? '' : '<div class="msep"></div>'+it('forget', id.startsWith('asm:') ? 'Forget this assembly' : 'Forget this rock'));
     showMenu(e); return;
   }
   const tr = e.target.closest('tr[data-e]'); if (!tr) return;
@@ -1014,13 +1042,17 @@ $('mrows').addEventListener('contextmenu', e=>{
   const id = tr.dataset.e, mi = (k,label) => `<button class="mi" data-k="${k}" data-id="${esc(id)}">${label}</button>`;
   delete menu.dataset.b;
   menu.innerHTML = `<div class="mh">${esc(tr.querySelector('.nm b').textContent)}<span>${esc(tr.dataset.w || 'not identified')}</span></div>`+
-    mi('mspot','Save its spot to Places')+(tr.dataset.here ? mi('mpoint','Point at (line in space)') : '')+'<div class="msep"></div>'+mi('sforget','Forget this signature');
+    mi('mspot','Save its spot to Places')+(tr.dataset.here ? warpRow('sig:'+id)+ mi('mpoint','Point at (line in space)') : '')+'<div class="msep"></div>'+mi('sforget','Forget this signature');
   showMenu(e);
 });
 menu.addEventListener('click', e=>{
   const m = e.target.closest('.mi'); if(!m || m.disabled) return;
   const w = m.dataset.a && wayOut(m.dataset.a); if (w){ closeMenu(); halt(w); return; }
   if (m.dataset.k==='rock'){ const b = menu.dataset.b; closeMenu(); ui.tab = TABS.findIndex(t=>t[0]==='Mining'); ui.tabName = 'Mining'; save(); render(); rockPost(b); return; }
+  if (m.dataset.k==='warp'){ const r = menu.getBoundingClientRect(); closeMenu(); warpPick(m.dataset.w, +m.dataset.km, {clientX:r.left, clientY:r.top}); return; }
+  if (m.dataset.k==='warpgo'){ closeMenu(); const g = warpGo; warpGo = null; if (g) g(); return; }
+  if (m.dataset.k==='warpno'){ closeMenu(); return; }
+  if (m.dataset.k==='wpoint'){ closeMenu(); const w = m.dataset.w; placeCmd(w.startsWith('place:') ? 'place_point' : 'rmem_point', {id:w.startsWith('place:') ? w.slice(6) : w}); return; }
   if (m.dataset.k==='ammo'){ closeMenu(); doAct('reload', null, undefined, m.dataset.t); return; }
   if (m.dataset.k==='rk'){ closeMenu(); const r = m.dataset.r; if (r.startsWith('forget|')) kSure = r; rockMemBtn(r); return; }
   if (m.dataset.k==='sforget'){ closeMenu(); const id = m.dataset.id; for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id); placeCmd('sig_forget', {id}); return; }
@@ -1101,15 +1133,25 @@ function drawSentries(q, maxd){
   let html = list.length ? `<tr class="mhd"><td colspan="8">Your sentries elsewhere <i>${list.length}</i></td></tr>` : '';
   html += list.map(({e,here})=>{
     const where = [!here && (e.sys_name || 'system '+e.sys), e.site].filter(Boolean).join(' · ') || (e.pos ? 'in this system' : '');
-    return `<tr data-w="${esc(e.name)}"><td class="ic">${icon({group_name:'Payload',type_name:e.type})}</td><td class="r md"></td>`+
+    return `<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}" data-kind="sentry" data-holds="${esc(e.type)}" data-keep="1" ${here && e.pos?'data-here="1"':''}><td class="ic">${icon({group_name:'Payload',type_name:e.type})}</td><td class="r md"></td>`+
       `<td class="nm" title="${esc(e.pos ? 'last seen '+new Date(e.seen*1000).toLocaleString('en-US') : 'The game says it is out there, but not where. Its spot is remembered as soon as the overview shows it once.')}"><b>${esc(e.name)}</b>${e.seen ? ` <span class="gt">${ago(e.seen)}</span>` : ''}${e.state ? ` <span class="gt">${esc(e.state)}</span>` : ''}</td>`+
       `<td class="gk" colspan="2" title="${esc(where)}">${esc(where)}${e.pos ? '' : `${where?' · ':here?'in this system · ':''}spot not known yet`}</td><td class="mb" colspan="3">`+
       (here && e.pos ? btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 400 km away (shows the fuel first), Leaps when it is over 20 km')+btn('point|'+e.id,'Point at','Draw a line toward it') : '')+'</td></tr>'+
       (kNote && kSure==='goto|'+e.id ? `<tr><td class="kt" colspan="8"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : '');
   }).join('');
-  if (S.error) html += `<tr class="mhd"><td colspan="8"><i>${esc(S.error)}</i></td></tr>`;
+  // the assemblies of this system that are not on the overview right now: where each was last seen
+  const A = (data && data.assemblies) || {rows:[]};
+  const far = A.rows.filter(e=>!e.live).map(e=>({e, d:e.pos ? placeDist(e) : e.d ?? null})).filter(x=>(!q || [x.e.name,x.e.owner,'assembly'].join(' ').toLowerCase().includes(q)) && (x.d==null || x.d<=maxd));
+  far.sort((a,b)=>(a.d??Infinity)-(b.d??Infinity));
+  if (far.length) html += `<tr class="mhd"><td colspan="8"><span title="Parked ones you have been near, and structures the game shows you. It doesn't list the rest">Assemblies in this system</span> <i>${far.length}</i></td></tr>`;
+  html += far.map(({e})=>`<tr data-rk="${esc(e.id)}" data-w="${esc(e.name)}" data-kind="asm" data-holds="${esc(e.owner||'owner not known')}" ${e.id.startsWith('vis:')?'data-keep="1"':''} data-here="1"><td class="ic">${icon({group_name:'Modular',type_name:'Assembly'})}</td><td class="r md"></td>`+
+    `<td class="nm" title="${esc(e.seen ? 'last seen '+new Date(e.seen*1000).toLocaleString('en-US')+'. It may have moved since' : 'from the game\'s own list')}"><b>${esc(e.name)}</b>${e.seen ? ` <span class="gt">${ago(e.seen)}</span>` : ''}${e.state ? ` <span class="gt">${esc(e.state)}</span>` : ''}</td>`+
+    `<td class="gk" colspan="2" title="${esc(e.owner)}">${esc(e.owner)}</td><td class="mb" colspan="3">`+btn('goto|'+e.id,'Go to','Go there and stop 5 km short: casts when it is over 400 km away (shows the fuel first), Leaps when it is over 20 km')+btn('point|'+e.id,'Point at','Draw a line toward it')+'</td></tr>'+
+    (kNote && kSure==='goto|'+e.id ? `<tr><td class="kt" colspan="8"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : '')).join('');
+  for (const t of [S.error, A.error]) if (t) html += `<tr class="mhd"><td colspan="8"><i>${esc(t)}</i></td></tr>`;
   if (el._h !== html){ el.innerHTML = html; el._h = html; }
-  el.querySelectorAll('.md').forEach((c,i)=>{ c.textContent = list[i].d!=null ? dist(list[i].d) : '—'; });
+  const ds = list.concat(far).map(x=>x.d);
+  el.querySelectorAll('.md').forEach((c,i)=>{ c.textContent = ds[i]!=null ? dist(ds[i]) : '—'; });
   return html ? 1 : 0;
 }
 // ---------- remembered rocks ----------
@@ -1161,7 +1203,7 @@ async function rockMemBtn(k){
   const ask = (text, ms, note) => { kSure = k; kSureText = text; kNote = note || null; render(); setTimeout(()=>{ if (kSure===k){ kSure = null; render(); } }, ms); };
   if ((a==='clear' || a==='forget') && kSure!==k){ ask('Sure?', 3000); return; }
   if (a==='goto' && kSure!==k){
-    const e = data.rockmem.here.concat((data.sentries||{rows:[]}).rows).find(x=>x.id===id), d = id.startsWith('site:') ? Infinity : e ? placeDist(e) : 0;      // a site is always a cast
+    const e = data.rockmem.here.concat((data.sentries||{rows:[]}).rows, (data.assemblies||{rows:[]}).rows).find(x=>x.id===id), d = id.startsWith('site:') ? Infinity : e ? e.pos ? placeDist(e) : e.d ?? Infinity : 0;      // a site is always a cast
     if (d>CAST_M){                                  // a cast burns fuel: show the game's quote before going
       msg('asking the game for a cast quote…','');
       const r = await placeCmd('rmem_quote', {id}); if (r.code) return;
@@ -1202,7 +1244,7 @@ function drawSites(q){
   const btn = (k,label,title) => `<button class="pb ${kSure===k?'sure':''}" data-r="${esc(k)}" title="${title}" ${jobOn && k.startsWith('goto')?'disabled':''}>${kSure===k?esc(kSureText||'Sure?'):label}</button>`;
   const html = list.map(r=>{ const id = 'site:'+r.id, g = r.kind==='Stargate' && gates.get(String(r.id));
     const act = () => (r.kind==='Stargate' ? (g ? `<button class="pb" data-g="${esc(g)}" title="Cast to just beside the gate. Shows the charge time and fuel first" ${jobOn?'disabled':''}>Cast to</button>` : '') : btn('goto|'+id,'Cast to','Cast there. Shows the charge time and fuel first, press again to go'))+btn('point|'+id,'Point at','Draw a line toward it');
-    return `<tr${r.been ? ` class="been" title="You were here ${ago(r.been)}"` : ''}>`+cols.map(k=>{ const c = SITE_COLS[k]; return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(r):''}">${c.f(r,{act})}</td>`; }).join('')+'</tr>'+
+    return `<tr data-wr="${esc(id)}" data-n="${esc(r.name)}" data-sub="${esc(siteType(r))}"${r.been ? ` class="been" title="You were here ${ago(r.been)}"` : ''}>`+cols.map(k=>{ const c = SITE_COLS[k]; return `<td class="c-${k} ${c.c||''} ${c.cf?c.cf(r):''}">${c.f(r,{act})}</td>`; }).join('')+'</tr>'+
       (kNote && kSure==='goto|'+id ? `<tr><td class="kt" colspan="${cols.length}"><div class="kq ${kNote.bad?'bad':''}">${esc(kNote.text)}</div></td></tr>` : ''); }).join('');
   const el = $('rows'); if (el._s !== html){ el.innerHTML = html; el._s = html; el._p = null; }      // no redraw under the cursor
   return list.length;
@@ -1282,7 +1324,7 @@ function drawPlaces(P, q){
     return `<button class="pb ${pSure===k?'sure':''}" data-a="${a}" data-id="${esc(p.id)}" title="${title}" ${off?'disabled':''}>${pSure===k?esc(pSureText||'Sure?'):label}</button>`; };
   const html = list.map(({p,d})=>{
     const here = d!=null;
-    return `<tr class="${here?'':'away'}${p.tribe?' ptribe':''}"><td class="ic" title="${p.tribe?'from the tribe list':'yours'}">${p.tribe?'◆':'◇'}</td><td class="r pd"></td>`+
+    return `<tr class="${here?'':'away'}${p.tribe?' ptribe':''}" data-wr="place:${esc(p.id)}" data-n="${esc(p.name)}" data-sub="${esc(p.sys_name||p.sys)}" ${here?'':'data-away="1"'}><td class="ic" title="${p.tribe?'from the tribe list':'yours'}">${p.tribe?'◆':'◇'}</td><td class="r pd"></td>`+
       `<td class="nm">${esc(p.name)}</td><td>${esc(p.sys_name||p.sys)}</td><td title="${esc(p.note)}">${esc(p.note)}</td><td class="act">`+
       (here ? btn(p,'goto','Go to',d>CAST_M?'Cast there, then fly the last bit':d>2e4?'Leap there, then fly the last bit':'Fly there',jobOn)+btn(p,'point','Point at','Draw a line toward it')
             : btn(p,'toward','Cast toward','Cast as far as your ship can along the straight line to its system. Shows the distance and cost first; press again to go',jobOn)+btn(p,'route','Add to route','Add its system to the end of your route'))+
@@ -1565,7 +1607,7 @@ for (const id of ['kosb','kossnd','kosack','ksave','kclose','kedit','kedit2','kv
 function msg(t,c){ const m=$('msg'); m.textContent=t; m.title=t; m.className='msg '+c; }
 
 async function tick(){
-  try{ data = await (await fetch('/state'+(ui.tabName.startsWith('Sites') ? '?sites=1' : ''))).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
+  try{ data = await (await fetch('/state'+(ui.tabName.startsWith('Sites') ? '?sites=1' : ui.tabName==='Structures' ? '?structs=1' : ''))).json(); }catch(e){ data = {ok:false,error:'overview server not running'}; }
   render();
 }
 if (PANEL==='set'){

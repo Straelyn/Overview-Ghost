@@ -1,6 +1,7 @@
 """The autopilot on a made-up road of gates. Run from overview: py -m unittest tests.test_autopilot"""
 import math, os, sys, unittest
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+H = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, next(d for d in (os.path.join(H, "..", "overview"), os.path.join(H, "..")) if os.path.exists(os.path.join(d, "autopilot.py"))))
 import autopilot as ap
 
 HULL = 18000

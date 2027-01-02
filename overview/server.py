@@ -24,6 +24,7 @@ import handmine
 import minelog
 import rockshape as rs
 import sunshade as ss
+import assemblies
 import autopilot as ap
 
 FROZEN = getattr(sys, "frozen", False)
@@ -412,7 +413,7 @@ main_gp = GP()
 action_gps = set()
 
 
-FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "cast_toward", "cast_gate", "cast_site", "scoop", "scoop_one", "dock_at", "mine", "autopilot"}
+FLIGHTS = {"leap_to", "orbit", "find_shade", "goto_place", "warp_to", "cast_toward", "cast_gate", "cast_site", "scoop", "scoop_one", "dock_at", "mine", "autopilot"}
 MOVES = {"fly_to", "approach", "activate_module", "set_throttle", "dock", "berth", "cast_plot", "cast_commit", "start_mining", "aim_mining"}
 
 
@@ -1327,6 +1328,205 @@ def sentry_rows():
     return {"rows": my_sentries.rows(client["pid"], {**names, **{k: v for k, v in list(sys_names.items()) if v}}), "error": my_sentries.error}
 
 
+# ---------- the assemblies of this system ----------
+# Three sources: parked ones remembered from the overview, structures your transponder matches and your own structures. The game gives the
+# last two for the whole system, but is only asked while the Structures tab is open.
+ASM_S, ASM_RETRY_S = 60, 10
+my_asm = assemblies.Book(os.path.join(DATA, "assemblies.json"))
+asm_list = {"pid": None, "sys": None, "t": 0.0, "tried": 0.0, "rows": [], "busy": False, "error": ""}
+
+
+def note_assemblies(ship, objs, complete, now):
+    try:
+        my_asm.observe(ship, objs, complete, now)
+    except Exception as e:                # never worth losing the overview over
+        my_asm.error = f"assemblies: {type(e).__name__}: {e}"
+
+
+def asm_view(is_open):
+    s, sysid, now = asm_list, (state.get("ship") or {}).get("solar_system_id"), time.time()
+    here = bool(sysid) and (s["pid"], s["sys"]) == (client["pid"], sysid)
+    if is_open and sysid and not s["busy"] and (not here or now - s["t"] > ASM_S) and now - s["tried"] > ASM_RETRY_S:
+        s.update(busy=True, tried=now)
+        threading.Thread(target=on_own_client(ask_asm), args=(client["pid"], sysid), daemon=True).start()
+    mine = my_asm.rows(sysid)
+    shown = {r["id"][4:] for r in mine} | {str(o.get("item_id")) for o in state.get("objects") or []}      # each only once
+    return {"rows": mine + [r for r in (s["rows"] if here else []) if r["id"][4:] not in shown], "error": my_asm.error or s["error"]}
+
+
+def ask_asm(pid, sysid):
+    s = asm_list
+    try:
+        got, bad, seen = [], "", set()
+        for c in ("list_visible_structures", "list_my_structures"):
+            r = gp.call(c)
+            if not isinstance(r.get("structures"), list):
+                bad = "the game didn't list the structures: trying again"
+                continue
+            for x in r["structures"]:
+                i = str(x.get("item_id") or "")
+                if not i or i in seen or sentries.is_sentry(x) or c == "list_my_structures" and x.get("solar_system_id") != sysid:
+                    continue
+                seen.add(i)
+                yours = c == "list_my_structures" or bool(x.get("yours") or x.get("mine"))
+                got.append({"id": "vis:" + i, "name": str(x.get("name") or x.get("type_name") or x.get("type") or "Structure")[:80], "owner": "yours" if yours else "matches your transponder",
+                            "own": yours, "sys": sysid, "d": x.get("distance"), "state": x.get("state") if x.get("state") not in (None, "unspecified") else ""})
+        if client["pid"] == pid and (state.get("ship") or {}).get("solar_system_id") == sysid:
+            if bad and (s["pid"], s["sys"]) != (pid, sysid):
+                s.update(rows=[])
+            s.update(pid=pid, sys=sysid, error=bad, **({} if bad else {"rows": got, "t": time.time()}))
+    except Exception as e:
+        s["error"] = f"structures: {type(e).__name__}: {e}"
+    finally:
+        s["busy"] = False
+
+
+def asm_spot(eid):
+    """One of these as the rest of the app takes a spot, or None when it isn't known where it is."""
+    ship = state.get("ship") or {}
+    if eid.startswith("asm:"):
+        e = my_asm.get(eid)
+        return e and dict(e, sys_name=(system_name(e["sys"]) if e["sys"] else "") or "", holds="")
+    r = next((x for x in asm_list["rows"] if x["id"] == eid), None)
+    if not r or r["sys"] != ship.get("solar_system_id") or asm_list["pid"] != client["pid"]:
+        return None
+    at = seen_at(r["id"][4:])
+    return at and {"id": eid, "name": r["name"], "sys": r["sys"], "sys_name": ship.get("solar_system_name") or "", "holds": "", "pos": at[0], "skin": at[1]}
+
+
+def seen_at(ball):
+    """(centre of a thing the game can point at, how far its surface is from there), or None."""
+    me, d = gp.call("get_ship_state").get("position"), gp.call("get_direction", ball_id=ball)
+    if not me or "direction" not in d or d.get("distance") is None:
+        return None
+    cd = d.get("centre_distance") or d["distance"]
+    return [me[i] + d["direction"][i] * cd for i in range(3)], max(0.0, cd - d["distance"])
+
+
+# ---------- warp to: land a chosen distance from anything ----------
+WARP_KM = range(10, 101, 10)
+WARP_DONE_M = 3000        # after a Leap: near enough
+
+
+def warp_ref(ref):
+    """What the menu was opened on: {name, sys, pos, skin}. ValueError says why not."""
+    ref, here = str(ref or ""), (state.get("ship") or {}).get("solar_system_id")
+    kind, _, rest = ref.partition(":")
+    if kind == "ball":
+        row = next((o for o in state.get("objects") or [] if str(o.get("ball_id")) == rest), None)
+        at = seen_at(rest) if row and rest.isdigit() else None
+        e = at and {"name": row.get("pilot_name") or row.get("name") or row.get("type_name") or "it", "sys": here, "pos": at[0], "skin": at[1]}
+    elif kind == "place":
+        e = own_places.get(rest) or tribe_places.get(rest)
+    elif kind == "sig":
+        e = sig_memory.get(rest); e = e and dict(e, name=e.get("title") or e.get("name") or "the signature")
+    elif kind == "site":
+        e = site_spot(rest); at = e and seen_at(rest); e = at and dict(e, pos=at[0], skin=at[1])
+    elif kind in ("asm", "vis"):
+        e = asm_spot(ref)
+    elif kind == "sentry":
+        e = my_sentries.get(client["pid"], ref)
+    else:
+        e = rock_memory.get(ref)
+    if not e or not e.get("pos"):
+        raise ValueError("can't tell where that is right now: try again")
+    if e["sys"] != here:
+        raise ValueError(f"{e['name']} is in another system")
+    return e
+
+
+def warp_spot(ref, km):
+    """The spot km from the thing's surface, on your side of it."""
+    if isinstance(km, bool) or km not in WARP_KM:
+        raise ValueError("pick 10 to 100 km")
+    e, me = warp_ref(ref), gp.call("get_ship_state").get("position")
+    if not me:
+        raise ValueError("no ship position")
+    gap, d = (e.get("skin") or 0) + km * 1000.0, math.dist(me, e["pos"])
+    u = [(me[i] - e["pos"][i]) / d for i in range(3)] if d > 1 else [0.0, 1.0, 0.0]
+    return {"name": f"{km} km from {e['name']}", "sys": e["sys"], "sys_name": "", "pos": [e["pos"][i] + u[i] * gap for i in range(3)], "exact": True,
+            "of": e["name"], "thing": e["pos"], "skin": e.get("skin") or 0}, me
+
+
+def warp_cmd(cmd, req):
+    ref, km = req.get("ref"), req.get("km")
+    try:
+        p, me = warp_spot(ref, km)
+    except ValueError as e:
+        return {"code": "no_warp", "message": str(e)}
+    far = math.dist(me, p["pos"])
+    if cmd == "warp_check":
+        if far <= CAST_MIN_M:
+            return {"near": True}
+        q = sun_quote(p, me); q["risks"] += hull_risk()
+        if q.get("arrival") is not None and not ap.whole(q):
+            q["risks"].append(f"only {q['arrival']:.1%} likely to arrive whole")
+        return {"near": False, "leap": far <= GOTO_MAX_M, "name": p["name"], "quote": q}
+    if job["running"]:
+        return {"code": "busy", "message": "already travelling: Stop first"}
+    job.update(running=True, stop=False, status=f"warp to {p['name']}")
+    if str(ref).startswith("ball:") and far <= CAST_MIN_M and math.dist(me, p["thing"]) - p["skin"] > km * 1000:
+        go, args = leap_to, (str(ref)[5:], km * 1000.0)      # follows it if it moves
+    else:
+        go, args = warp_to, (p,)
+    threading.Thread(target=on_own_client(go), args=args, daemon=True).start()
+    return {"started": True}
+
+
+def warp_to(p):
+    """Land the chosen distance from something: a cast over 400 km, a Leap below, at normal speed for the last bit of a short trip."""
+    job.update(running=True, stop=False)
+    try:
+        def at():
+            sh = gp.call("get_ship_state")
+            if "position" not in sh:
+                raise RuntimeError("no ship position")
+            if sh.get("solar_system_id") != p["sys"]:
+                raise RuntimeError(f"{p['of']} is in another system")
+            return sh["position"]
+        off = lambda: math.dist(at(), p["pos"])
+        end = lambda: jlog(f"{max(0, math.dist(at(), p['thing']) - p['skin']) / 1000:,.1f} km from {p['of']}")
+        d = off()
+        if d > CAST_MIN_M:
+            why = cast_there(p)
+            if job["stop"]:
+                return
+            d = off()
+            if why and d > GOTO_MAX_M:
+                return jlog(f"can't warp to {p['name']}: {why}")
+            if why:
+                jlog(f"no cast ({why}): Leaping instead")
+            elif d <= LEAP_MIN_M or d > GOTO_MAX_M:
+                return end()
+        if d > LEAP_MIN_M:
+            leap_point(p["pos"])
+            if job["stop"]:
+                return
+            d = off()
+            if d > LEAP_MIN_M * 1.5:
+                gp.call("stop")
+                return jlog(f"stopped {d / 1000:,.0f} km short: {job['status']}")
+        if d > WARP_DONE_M:
+            r = gp.call("fly_to", ball_id=0, x=p["pos"][0], y=p["pos"][1], z=p["pos"][2], distance=100, go_around=True)
+            if r.get("code"):
+                return jlog("can't fly there: " + str(plain_error(r).get("message", r["code"])))
+            jlog(f"{d / 1000:,.1f} km to go: flying the last bit")
+            time.sleep(2)
+            while not job["stop"]:
+                fi = gp.call("get_flight_input")
+                if not fi.get("code") and not (fi.get("guided") or {}).get("flight"):
+                    break
+                time.sleep(2)
+        if not job["stop"]:
+            end()
+    except Exception as e:
+        jlog(f"stopped on error: {e}")
+    finally:
+        job["running"] = False
+        if job["stop"]:
+            jlog("stopped")
+
+
 # ---------- what the page remembers ----------
 # The app's window is a private one: it forgets its own storage when it closes. So the page's settings (columns, widths,
 # sorting, distances...) are kept here, and handed back before the page starts.
@@ -1500,6 +1700,8 @@ def cast_there(p):
             close = passing and near < SUN_NEVER_M
             if close or turns:                            # the Capacitors may need filling, and only a full quote tells the chance of breaking
                 d = math.dist(me, p["pos"]); part = max(0.0, d - CAST_SHORT_M) / d
+                if p.get("exact"):
+                    part = 1.0
                 aim = {"target": p["target"]} if p.get("target") else {"pos": [me[i] + (p["pos"][i] - me[i]) * part for i in range(3)]}
             if not close or near >= SUN_FLOWN_M and not sun_blocks(near, passing, pilot.ready(aim, p["name"], True)):
                 if turns and not close:
@@ -1535,6 +1737,15 @@ def rmem_cmd(cmd, req):
         e = site_spot(eid[5:])
         if not e:
             return {"code": "gone", "message": "the game doesn't list that site right now: try again"}
+    elif eid.startswith(("asm:", "vis:")):
+        if cmd == "rmem_forget" and eid.startswith("asm:"):
+            my_asm.forget(eid)
+            return {"note": "forgot it"}
+        if cmd not in ("rmem_point", "rmem_quote", "rmem_goto", "rmem_spot"):
+            return {"code": "not_allowed"}
+        e = asm_spot(eid)
+        if not e:
+            return {"code": "gone", "message": "the game doesn't say where that is right now: try again"}
     else:
         e = rock_memory.get(eid)
     if not e:
@@ -1644,6 +1855,8 @@ def poll():
                     continue
             repair_look(now_on)
             note_sentries(now_on, ship, objs, now)
+            if "objects" in ov:
+                note_assemblies(ship, objs, not ov.get("truncated"), now)
             remember_and_match(objs, ship, sigs["list"], now, sig_known)
             if ship.get("position") and "objects" in ov:
                 try:
@@ -5726,7 +5939,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(dict(state, route=route_view(), job={"running": job["running"], "status": job["status"], "end": job["end"]},
                                                    fire={"on": fire["on"], "status": fire["status"], "ball": fire["ball"]},
                                                    cut={"on": cut["on"], "status": cut["status"]}, mining=mining["on"], minelog={"rows": mine_log.summary(), "error": mine_log.error},
-                                                   sentries=sentry_rows(), sites=sites_view("sites=1" in self.path),
+                                                   sentries=sentry_rows(), assemblies=asm_view("structs=1" in self.path), sites=sites_view("sites=1" in self.path),
                                                    rockmem=rock_memory.info((state.get("ship") or {}).get("solar_system_id")),
                                                    reload={"on": reload_job["on"], "status": reload_job["status"]},
                                                    repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
@@ -5949,6 +6162,8 @@ class H(BaseHTTPRequestHandler):
             job.update(running=True, stop=False, status="torches: checking")
             threading.Thread(target=on_own_client(set_torches), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd in ("warp_check", "warp_go"):
+            return self._send(200, json.dumps(warp_cmd(cmd, req)))
         if cmd == "gate_quote":
             try:
                 return self._send(200, json.dumps({"quote": gate_check(*gate_place(req.get("ball_id")))}))
