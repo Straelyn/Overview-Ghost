@@ -25,7 +25,7 @@ class SunWay(unittest.TestCase):
         def end(a): return p["pos"] if a.get("target_id") else [at[0][i] + (a["xyz"[i]] - at[0][i]) * a["distance"] / math.dist(at[0], [a[c] for c in "xyz"]) for i in range(3)]
         def call(c, **a):
             if c == "get_ship_state": return {"position": list(at[0]), "solar_system_id": 30001}
-            if c == "list_landmarks": return (sunread or {"landmarks": [{"position": s} for s in suns]}) if a["kind"] == "sun" else {"landmarks": []}
+            if c == "list_landmarks": return ({"landmarks": [{"position": s} for s in suns]} if sunread is None else sunread) if a["kind"] == "sun" else {"landmarks": []}
             if c == "get_cast_quote":
                 if cap[0] < 100: cap[0] += 50; return {"castable": False, "charge_need": 100, "charge_held": cap[0] - 50}
                 return {"castable": True, "fuel_kg": 1, "arrival": arrival if any(gap(at[0], end(a), s) < 5e9 for s in suns) else 1}
@@ -62,6 +62,16 @@ class SunWay(unittest.TestCase):
 
     def test_never_casts_blind(self):
         self.assertEqual(self.fly([], sunread={"code": "timeout"}), []); self.assertIn("won't cast blind", " ".join(self.said))
+
+    def test_a_failed_read_is_not_no_sun(self):
+        """Only the game's own empty list means there is none, as between the systems."""
+        self.assertEqual(self.fly([], sunread={}), []); self.assertEqual(len(self.fly([], sunread={"landmarks": []})), 1)
+        n = [0]; real = {"landmarks": [{"position": [3e11, 0.0, 0.0]}]}
+        def call(c, **a): n[0] += 1; return real if n[0] > 3 else {"code": "noparse"}
+        with mock.patch.object(ov, "gp", SimpleNamespace(call=call)), mock.patch.object(ov, "sun_cache", {}), mock.patch.object(ov, "time", mock.Mock()): self.assertEqual(ov.suns_sure(5), [[3e11, 0.0, 0.0]])
+        bad = SimpleNamespace(suns=lambda: [], heat_k=lambda: 1)
+        with mock.patch.object(ov, "gp", SimpleNamespace(call=lambda c, **a: {"code": "noparse"})), mock.patch.object(ov, "sun_cache", {}), mock.patch.object(ov, "time", mock.Mock()), mock.patch.object(ov, "MineTools", lambda: bad):
+            self.assertIn("can't see where the suns are", ov.sun_quote({"name": "x", "pos": [FAR, 0, 0]}, [0, 0, 0])["risks"][0])
 
     def test_stop_halfway(self):
         self.assertEqual(len(self.fly([[3e11, 0.0, 0.0]], stop_after=1)), 1); self.assertEqual(self.said[-1], "stopped"); self.assertFalse(self.job["running"])

@@ -1456,7 +1456,7 @@ def sun_quote(p, me):
     """The cast's quote with what the suns do to it, in words: risks (think twice) and notes (good to know)."""
     q = dict(cast_quote(p, me), risks=[], notes=[])
     try:
-        t = MineTools(); suns, to = t.suns(), p["pos"]
+        t = MineTools(); suns, to = t.suns() or suns_sure(gp.call("get_ship_state").get("solar_system_id")), p["pos"]
         if sun_blocks(*suns_gap(me, to, suns), q):
             q["notes"].append("goes around the sun with an extra cast, so about twice the fuel")
         k, line = t.heat_k(), gp.call("get_temperature").get("overheat_at") or 500
@@ -1464,7 +1464,7 @@ def sun_quote(p, me):
         if there > mn.HOT_K:
             q["risks"].append(f"about {there:,.0f} K there in open sun" + (f", and {line:,.0f} K starts to hurt you" if there > line - mn.OWN_K else ""))
     except Exception as e:
-        q["risks"].append(f"couldn't check the sun ({type(e).__name__})")
+        q["risks"].append("can't see where the suns are right now" if type(e) is LookupError else f"couldn't check the sun ({type(e).__name__})")
     return q
 
 
@@ -1475,9 +1475,7 @@ def cast_there(p):
     try:
         while True:
             sh = pilot.ship(); me, sysid = sh["position"], sh["solar_system_id"]
-            suns = suns_pos(sysid)
-            if not suns and gp.call("list_landmarks", kind="sun").get("code"):
-                return "can't see where the suns are, so it won't cast blind: try again"
+            suns = suns_sure(sysid)
             near, passing = suns_gap(me, p["pos"], suns)
             close = passing and near < SUN_NEVER_M
             if close or turns:                            # the Capacitors may need filling, and only a full quote tells the chance of breaking
@@ -1492,6 +1490,8 @@ def cast_there(p):
             if turns > 2:
                 return no
             pilot.detour(me, p["pos"], no, p["name"])
+    except LookupError:
+        return "can't see where the suns are, so it won't cast blind: try again"
     except ap.Stop as e:
         return str(e).replace("the gate", p["name"])
 
@@ -2161,6 +2161,20 @@ def suns_pos(sysid):
             return []
         sun_cache[sysid] = suns
     return sun_cache[sysid]
+
+
+def suns_sure(sysid):
+    """suns_pos, but a failed read never passes for "no sun". [] only when the game says so itself, as between the systems. Raises LookupError when it won't say."""
+    for n in range(4):
+        suns = suns_pos(sysid)
+        if suns:
+            return suns
+        r = gp.call("list_landmarks", kind="sun")
+        if isinstance(r.get("landmarks"), list) and not r.get("code") and not r["landmarks"]:
+            return []
+        if n < 3:
+            time.sleep(1)
+    raise LookupError("can't see where the suns are")
 
 
 def sun_heat(k, pos, suns):
