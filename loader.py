@@ -3,7 +3,7 @@
 Both apps have files with the same names (server.py, updater.py, version.py), so each app is imported with only
 its own folder in view and its modules are then put away under a prefix. Neither app's files are changed.
 """
-import contextlib, glob, importlib, json, os, shutil, socket, sys
+import contextlib, glob, importlib, json, os, shutil, socket, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FROZEN = getattr(sys, "frozen", False)
@@ -17,6 +17,19 @@ def listening(port):
     with socket.socket() as s:
         s.settimeout(0.5)
         return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def let_go(restart, links, wait=1.0):
+    """Closing: let go of the game properly, but don't wait for an answer it is slow to give (that froze both windows).
+    restart waits its turn behind a call in progress; after `wait` seconds the links are just ended."""
+    t = threading.Thread(target=restart, daemon=True)
+    t.start(); t.join(wait)
+    if t.is_alive():
+        for g in links:
+            try:
+                g.p and g.p.kill()
+            except Exception:
+                pass                                              # gone already
 
 
 def last_used(folder):

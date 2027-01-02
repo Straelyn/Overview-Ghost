@@ -37,10 +37,13 @@ class Wants:
         got = lambda ore: max(0, have.get(ore, 0) - self.base.get(ore, 0))
         ores = {}                                               # every ore that would do -> how well (0 = the one asked for)
         found = {}                                              # family -> [(rank, tag, line)]
+        asked = {p["ore"]: p["units"] for p in (shopping or {}).get("ores", [])}
         for p in (shopping or {}).get("ores", []):
             also = p.get("also", [])                            # and more that do, not shown in Craft's short list
             full = [a for a in p["alts"] if not a.get("only")] + also      # alternatives that cover all of it
-            left = 1 - sum(got(x["ore"]) / x["units"] for x in [p] + full if x["units"])
+            # an ore that is on the list for itself only stands in for another with what is mined beyond its own share
+            spare = lambda o: got(o) if o == p["ore"] else max(0, got(o) - asked.get(o, 0))
+            left = 1 - sum(spare(x["ore"]) / x["units"] for x in [p] + full if x["units"])
             if left <= 1e-9:
                 continue
             ore, n = p["ore"], p["units"] * left

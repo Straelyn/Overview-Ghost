@@ -7,6 +7,17 @@ COLLECT_S = 4     # and so does collecting one
 MOST = 6000       # jobs at most: past this the queue is too long to be worth working out
 
 
+def fair(n, secs, others):
+    """Runs for one idle facility out of n, so that it and the others that can make it (seconds each is still busy) are done together.
+    Was: split over the idle ones only, so the first printer that came free got 1,000 Girders and the other three stood still."""
+    if secs <= 0: return -(-n // (sum(w <= 0 for w in others) + 1))      # no run time known: over the idle ones
+    wait, end = sorted(others), n * secs      # alone it takes this long
+    for k, w in enumerate(wait, 1):
+        if w >= end: break
+        end = (n * secs + sum(wait[:k])) / (k + 1)
+    return max(1, min(n, math.ceil(end / max(secs, .1) - 1e-6)))
+
+
 def simulate(items, facs, busy, batch=10, min_job=45, lend=10):
     """items: in queue order, [{steps: [{runs, secs, facs: {kind: runs per job}, depth, takes: [(names, per run)], gives: {name: per run}, final}],
     coming: [(seconds, {name: amount})], waits: indexes of earlier items it must not be mixed with, uses_own: earlier items that take its product,
@@ -65,7 +76,7 @@ def simulate(items, facs, busy, batch=10, min_job=45, lend=10):
                 idle.sort(key=lambda i: i[0])
                 while k > 0 and idle:
                     _, m, mx = idle.pop(0)
-                    q = max(1, min(mx, k, max(math.ceil(min_job / max(s["secs"], .1)), -(-k // (len(idle) + 1)))))
+                    q = max(1, min(mx, k, max(math.ceil(min_job / max(s["secs"], .1)), fair(k, s["secs"], [0] * len(idle) + [free[o] - t for f in s["facs"] for o in facs.get(f, []) if o != m and free[o] > t]))))
                     hand = max(hand, t) + START_S; end = hand + q * s["secs"] + COLLECT_S
                     free[m] = end; k -= q; s["todo"] -= q; s["began"] += q; x["end"] = max(x["end"], end); count += 1
                     x["come"].append((end, {a: b * q for a, b in s["gives"].items()}))
@@ -80,9 +91,8 @@ def simulate(items, facs, busy, batch=10, min_job=45, lend=10):
         t = min(nxt)
 
 
-def from_engine(E, items, jobs, ends, now):
-    """The engine's plan (items: with their steps as the Plan tab shows them) and the facilities, as simulate() wants them.
-    Returns (indexes of the items it covers, their simulate() rows, facs, busy)."""
+def machines(E, jobs, ends, now):
+    """(facs, busy) as simulate() wants them, and what the running jobs bring: {queue index: [(seconds, {name: amount})]} and the same for jobs of nobody."""
     shut = {j["module_id"] for j in jobs if (j.get("job") or {}).get("state") == "paused" or j.get("online") is False} | set(E.OFF) | set(E.far) | set(E.skip)
     facs = {f: ok for f, ms in E.FAC.items() for ok in [[m for m in ms if m not in shut]] if ok}
     busy, owned, loose = {}, {}, []
@@ -95,16 +105,24 @@ def from_engine(E, items, jobs, ends, now):
         for x in job.get("makes") or []: got[x["type_name"]] = got.get(x["type_name"], 0) + x["quantity"]
         n = next((n for n, p in list(E.progs.items()) if m in p["jobs"]), None)
         loose.append((busy[m], got)) if n is None else owned.setdefault(n, []).append((busy[m], got))
+    return facs, busy, owned, loose
+
+
+def step(E, rid, runs, depth, final):
+    r = E.REC[rid]
+    return {"runs": runs, "secs": r.get("run_seconds") or 0, "facs": dict(r["facs"]), "depth": depth, "refine": r["kind"] == "refine", "final": final,
+            "takes": [([i["name"]] if i.get("type_id") else [t["type_name"] for t in i.get("qualifying_types", [])], i["per_run"]) for i in r["inputs_per_run"]],
+            "gives": {o["name"]: o["per_run"] for o in r["outputs_per_run"]}}
+
+
+def from_engine(E, items, jobs, ends, now):
+    """The engine's plan (items: with their steps as the Plan tab shows them) and the facilities, as simulate() wants them.
+    Returns (indexes of the items it covers, their simulate() rows, facs, busy)."""
+    facs, busy, owned, loose = machines(E, jobs, ends, now)
     at = [n for n, it in enumerate(items) if it.get("rid") is not None and not it.get("open") and not it.get("cant") and not it.get("finished")]
     rows = []
     for k, n in enumerate(at):
-        it, steps = items[n], []
-        for s in it["steps"]:
-            r = E.REC[s["rid"]]
-            steps.append({"runs": math.ceil(s["total"] - s["done"] - s["running"] - 1e-6), "secs": r.get("run_seconds") or 0, "facs": dict(r["facs"]), "depth": s["depth"],
-                          "refine": r["kind"] == "refine", "final": s["rid"] == it["rid"],
-                          "takes": [([i["name"]] if i.get("type_id") else [t["type_name"] for t in i.get("qualifying_types", [])], i["per_run"]) for i in r["inputs_per_run"]],
-                          "gives": {o["name"]: o["per_run"] for o in r["outputs_per_run"]}})
+        it = items[n]; steps = [step(E, s["rid"], math.ceil(s["total"] - s["done"] - s["running"] - 1e-6), s["depth"], s["rid"] == it["rid"]) for s in it["steps"]]
         T, needs = E.out_name(it["rid"]), E.uses(it["rid"])
         before = [(b, items[a]["rid"]) for b, a in enumerate(at[:k])]
         mine = owned.get(n, [])

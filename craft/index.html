@@ -101,12 +101,15 @@
   .btn.st.set{color:var(--amber-pale);border-color:#f2b45c88} .btn.st.open{color:var(--hi);border-color:#5ad8d3aa}
   .q .btn.inf{color:var(--amber-pale);border-color:var(--amber-pale)}
   .gets{padding:0 0 4px 22px;font-size:11px;color:var(--dim)} .gets b{color:var(--amber-pale);font-weight:400}
+  .need2{display:flex;gap:10px;flex:none;color:var(--amber)} .need2>span{min-width:72px;text-align:right} .need2h{border:0!important;padding-bottom:0!important} .need2h .need2{color:var(--dim);font-size:11px}
+  .inside{padding:0 12px 7px 34px;line-height:1.5} #sside .want{padding:4px 12px 9px;background:#0a0f10} .btn.sm.set{border-color:var(--amber);color:var(--amber-pale)} .btn.sm.open{background:#0f2020}
   .want{padding:2px 0 8px 22px;border-bottom:1px solid var(--line)}
   .want .chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
   .want button{background:var(--panel);color:var(--silver);border:1px solid #5f7c7960;padding:4px 7px;font:11px/1.2 var(--data);cursor:pointer}
   .want button:hover{color:var(--hi);border-color:#5ad8d3aa}
   .want button.w1{color:var(--hi);border-color:var(--cyan);background:#0f2020}
   .want button.w3{color:var(--amber-pale);border-color:var(--amber);background:#2a1f0f}
+  .want button.idle{opacity:.55;border-style:dashed} .want .tells{margin:2px 0 5px} .want .tells b{color:var(--silver);font-weight:600}
   tr.opt td{padding-top:3px;padding-bottom:3px;color:var(--silver)} tr.opt .ore{color:var(--title)} tr.grp td{border-bottom:none;padding-top:9px;color:var(--title)}
   .better{margin:7px 0 2px;padding:6px 8px;border:1px solid #f2b45c55;border-left:3px solid var(--warn);background:#f2b45c0a}
   .better b{color:var(--title);font-weight:600} .better .warn{font-weight:600}
@@ -189,6 +192,7 @@
   .ln{display:flex;gap:8px;padding:5px 11px;border-bottom:1px solid var(--line)} .ln>:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ln .r{color:var(--amber-pale);white-space:nowrap} .ln.wrap>:first-child{white-space:normal}
   .fill{height:5px;background:#5f7c7930;margin:6px 0 2px} .fill i{display:block;height:100%;background:var(--cyan)} .fill i.hot{background:var(--amber)} .fill i.over{background:var(--bad)}
   .btns{display:flex;flex-wrap:wrap;gap:6px;padding:9px 11px} .btns .btn{padding:7px 9px;font-size:11px;letter-spacing:.08em} .btn.sure{border-color:var(--bad);color:#fff;background:#4a1d14}
+  #ctools{display:grid;gap:8px} .mvbar{border:1px solid var(--cyan);padding:7px 10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap} .mvbar .fill{flex:1 1 120px;margin:0}
   .ctools{position:sticky;top:-12px;z-index:5;margin:-12px -12px 12px;padding:10px 12px;background:#050809;border-bottom:1px solid #5ad8d333;display:grid;gap:8px} .ctools .row input{width:220px} .ctools .row input.amt{width:92px;text-align:right}
   .boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;align-items:start} .box2 .stk{max-height:330px;overflow:auto}
   .st2{display:flex;gap:8px;padding:5px 11px;border-bottom:1px solid var(--line);cursor:pointer;user-select:none} .st2:hover{background:#5ad8d30d} .st2.on{background:#5ad8d326;color:var(--hi)} .st2:focus-visible{outline:1px solid var(--cyan);outline-offset:-1px}
@@ -206,7 +210,13 @@
   #snew textarea{display:block;width:100%;height:58px;resize:vertical;background:var(--field);border:1px solid #5f7c7955;color:var(--text);padding:7px 9px;font:12px var(--data);margin-bottom:6px} #snew textarea:focus{outline:1px solid var(--cyan)}
   .ln .tick{color:var(--good)} .ln.todo2>:first-child{color:var(--silver)} .ln .why{display:block;white-space:normal} .seg.tall{display:flex} .seg.tall button{flex:1;white-space:normal;line-height:1.25;padding:7px 8px}
   @media (max-width:760px){ .nav{gap:2px;padding:6px 8px;flex-wrap:wrap} .nav>button[data-p]{padding:8px 7px;letter-spacing:.05em;font-size:12px} .nav .c{margin-left:4px} .nav .msg{flex-basis:120px} }
-  @media (max-width:636px){ #sship.has{order:-1} } #slist:empty,#sside:empty{display:none}
+  @media (max-width:520px){ .nav{gap:0} .nav>button[data-p]{padding:8px 5px;letter-spacing:.03em} }
+  @media (max-width:636px){ #sright:has(#sship.has){order:-1} } #slist:empty,#sside:empty,#sright>[hidden]{display:none} #stabs{display:flex} #stabs button{flex:1} #stabs .c{margin-left:6px;color:var(--amber-pale)} #slog .log{max-height:none} #slog .saidl{max-height:220px;overflow:auto}
+  .v3{position:relative;height:300px;background:#05090b;overflow:hidden;border-bottom:1px solid var(--line)} .v3 canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none} .v3 canvas:active{cursor:grabbing} #v3l span{position:absolute;transform:translate(-50%,-50%);pointer-events:none;font:11px var(--data);color:#c9d8d9;text-shadow:0 0 3px #000,0 0 3px #000,0 0 3px #000;white-space:nowrap}
+  #v3l .on{color:#b8fffb} #v3l .hot{color:#fff1d2;font-size:12px} #v3l .joint{width:11px;height:11px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000a} .v3.none{display:flex;align-items:center;justify-content:center} .v3.none canvas{display:none} .v3.none{height:60px;padding:0 11px;color:var(--dim)}
+  .v3t{line-height:1.5} .ky3{margin-top:5px} .k3{display:inline-block;width:10px;height:10px;margin:0 5px 0 8px;border:1px solid} .k3:first-child{margin-left:0} .k3.own{background:#546e75;border-color:#99b8bf} .k3.on{background:#5ad8d3;border-color:#bff} .k3.now{background:#ffad40;border-color:#ffebb3} .k3.next{background:#ffcc804d;border-color:#ffcc80} .k3.later{background:#99b3b81a;border-color:#99b8bf88}
+  #sview .btns .btn{min-width:34px} .pick3{cursor:pointer} .pick3:hover{background:#5ad8d312}
+  @media (max-width:636px){ .v3{height:240px} }
   .cutbox{border:1px solid var(--bad);margin:9px 11px;padding:9px 11px} .cutbox b{color:var(--title)} #sship .saidl{max-height:190px;overflow:auto}
 </style>
 </head>
@@ -227,11 +237,11 @@
   </div>
   <div class="nav" id="nav">
     <button data-p="home">Home</button><button data-p="build">Build<span class="c" id="c-build"></span></button><button data-p="cargo">Cargo<span class="c" id="c-cargo"></span></button>
-    <button data-p="ind">Industry<span class="c" id="c-fac"></span></button><button data-p="ship">Ship<span class="c" id="c-ship"></span></button><button data-p="rec">Records</button><button data-p="set">Settings</button>
+    <button data-p="ind">Industry<span class="c" id="c-fac"></span></button><button data-p="ship">Shipyard<span class="c" id="c-ship"></span></button><button data-p="rec">Records</button><button data-p="set">Settings</button>
     <span class="msg" id="hmsg" aria-live="polite"></span><button class="btn sm stop" id="hstop" hidden>Stop</button>
   </div>
-  <div class="page" id="p-home" hidden></div><div class="page" id="p-cargo" hidden><div class="ctools" id="ctools"></div><div class="boxes" id="boxes"></div></div><div class="page" id="p-ind" hidden></div>
-  <div class="page" id="p-ship" hidden><div class="cards"><div class="colm"><div class="card" id="snew"></div><div id="slist"></div><div class="colm" id="sside"></div></div><div class="colm" id="sship"></div></div></div>
+  <div class="page" id="p-home" hidden></div><div class="page" id="p-cargo" hidden><div class="ctools"><div class="mvbar" id="mvbar" hidden></div><div id="ctools"></div></div><div class="boxes" id="boxes"></div></div><div class="page" id="p-ind" hidden></div>
+  <div class="page" id="p-ship" hidden><div class="cards"><div class="colm"><div class="card" id="snew"></div><div id="slist"></div><div class="colm" id="sside"></div></div><div class="colm" id="sright"><div class="seg" id="stabs" hidden><button data-st="ship" class="on">Ship</button><button data-st="plan">Plan<span class="c" id="c-splan"></span></button><button data-st="log">Log</button></div><div class="card" id="sview" hidden></div><div class="colm" id="sship"></div><div class="colm" id="splan" hidden></div><div class="colm" id="slog" hidden></div></div></div></div>
   <div class="page fr" id="p-rec" hidden></div><div class="page fr" id="p-set" hidden></div>
   <div class="main" id="p-build" hidden>
     <div class="left">
@@ -349,11 +359,16 @@ function canHTML(q, i){      // how many the hold is good for, at the stats pick
     c.about ? 'About: the game was not asked what each of your stacks gives, because that makes it stutter. Press Plan for closer numbers.' : ''].filter(Boolean).join('\n');
   return `<div class="gets can ${c.n < q.qty * per ? 'no' : ''}" title="${esc(tip)}">on board: enough for ${c.about ? 'about ' : ''}<b>${amt(c.n)}${c.top ? '+' : ''}${u}</b>${c.picked ? ' at these stats' + (c.any > c.n ? ` · ${amt(c.any)}${u} in any material` : '') : ''}${stop ? ' · next: ' + esc(stop) : ''}</div>`;
 }
+const listed = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1];
 function wantHTML(q, i){      // which stats this item should be good at
-  const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
-  const g = q.goals || {}, stars = Object.keys(g).filter(n => g[n] === 3);
-  return `<div class="want" data-i="${i}"><div class="chips">${st.map(x => { const w = g[x.name] || 0;
-    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★' + (stars.length > 1 ? stars.indexOf(x.name) + 1 : '') + ' ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
+  return i === openQ && statsOf(q.name).length ? statChips(statsOf(q.name), q.goals || {}, `data-i="${i}"`) : '';
+}
+function nextPick(g, n){ g = {...g}; if (!g[n]) g[n] = 1; else if (g[n] === 1) { delete g[n]; g[n] = 3; } else delete g[n]; return g; }      // off -> wanted -> must have -> off. The order of the stars counts: the first one decides close calls
+function statChips(st, g, at){
+  const stars = Object.keys(g).filter(n => g[n] === 3), why = st.filter(x => x.why), idle = st.filter(x => x.use === 'none');
+  const tells = why.length || idle.length ? `<div class="alts tells">${why.map(x => `<div><b>${esc(x.name)}:</b> ${esc(x.why)}</div>`).join('')}${idle.length ? `<div><b>${esc(listed(idle.map(x => x.name)))}:</b> no effect on the ship found in the game's data</div>` : ''}</div>` : '';
+  return `<div class="want" ${at}><div class="chips">${st.map(x => { const w = g[x.name] || 0;
+    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''} ${x.use === 'none' ? 'idle' : ''}" title="${x.use === 'none' ? 'No effect on the ship found. ' : ''}${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★' + (stars.length > 1 ? stars.indexOf(x.name) + 1 : '') + ' ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>${tells}
     <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = must have: the plan holds out for the best material you can mine.' + (stars.length > 1 ? ' When your ★ stats pull apart, it takes the best for all of them together, and ★1 decides close calls.' : '') : 'None picked: all count the same. Click the ones you want, twice for ★ must have.'}</span></div>`;
 }
 const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
@@ -391,9 +406,7 @@ function drawQ(){
 $('queue').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.stat){      // off -> wanted -> top priority -> off
-    const q = queue[+b.closest('.want').dataset.i], g = {...(q.goals || {})}, n = b.dataset.stat;
-    if (!g[n]) g[n] = 1; else if (g[n] === 1){ delete g[n]; g[n] = 3; } else delete g[n];      // the order of the stars counts: the first one decides close calls
-    q.goals = g; saveQ();
+    const q = queue[+b.closest('.want').dataset.i]; q.goals = nextPick(q.goals || {}, b.dataset.stat); saveQ();
     if (S && (S.plan || S.shopping || replan)){ clearTimeout(replan); replan = setTimeout(replanNow, 1200); msg('updating the plan and shopping list…'); }
     return;
   }
@@ -485,7 +498,7 @@ function drawTabs(){
 }
 function shopHTML(){
   const sh = S.shopping;
-  if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
+  if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then adds up what's still short and lists the ores that cover all of it with the least digging, and which rocks hold them.</div>`;
   const out = (sh.left_out || []).length ? `<div class="note warn" style="margin:6px 0">Not counted here: ${sh.left_out.map(x => `<b>${esc(x.name)}</b> (${esc(x.why)})`).join('; ')}.</div>` : '';
   if (!sh.ores.length && !sh.cant.length) return out + `<div class="ok" style="margin:6px 0">Nothing to mine: ${(sh.fetch || []).length ? 'what you carry and what waits in your base cover' : 'you carry enough for'} ${out ? 'the rest of the queue' : 'the whole queue'}.</div>` + storesHTML(sh) + upgradesHTML();
   let h = out + `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
@@ -504,7 +517,7 @@ function storesHTML(sh){      // what waits in the other ships and bases, as las
     : `<div class="note">Go aboard your base once with this app open: what it holds then comes off this list.</div>`);
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-store]'); if (b) act({cmd: 'store', id: b.dataset.store, on: !!b.dataset.on, forget: !!b.dataset.forget}); });
-const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
+const gainHTML = (b, n = 4) => b.stats.slice(0, n).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
 const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';
 const lootHTML = l => l && l.length ? `<div class="alts">or from loot: ${l.map(a => esc(a.ore) + ' ×' + fmt(a.units)).join(', ')}</div>` : '';
 function upgradesHTML(){      // regoliths for better materials than the plan uses: optional, so apart from what is missing
@@ -520,11 +533,16 @@ function betterHTML(it){
   const g = Object.keys(it.goals || {}), by = g.length ? 'for ' + g.map(esc).join(', ') : 'with every stat counted the same';
   if (!(it.better || []).length) return it.judged ? `<div class="note ok" style="margin:5px 0 0">Best materials ${(it.mixed || []).length ? 'go first' : 'in use'} ${by}.</div>` : '';
   return it.better.map(b => `<div class="better"><span class="warn">Better material:</span> <b>${esc(b.better)}</b> instead of ${esc(b.use)} in ${esc(b.part)} (${esc(b.input)})
-    <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.options.length ? ' Mine ' + b.options.map(o => `~${fmt(o.units)} ${esc(o.ore)}${o.material !== b.better ? ` (gives ${esc(o.material)})` : ''}`).join(', or ') + ', then plan again. Rocks are in the Shopping tab.' : ''}</div></div>`).join('');
+    <div>The finished ${esc(it.name)}: ${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.options.length ? ' Mine ' + b.options.map(o => `~${fmt(o.units)} ${esc(o.ore)}${o.material !== b.better ? ` (gives ${esc(o.material)})` : ''}`).join(', or ') + ', then plan again. Rocks are in the Shopping tab.' : ''}</div></div>`).join('');
 }
-function clashHTML(it){      // starred stats that can't all be had from one material: what it took, and what the other choice would do
-  return (it.clashes || []).map(c => `<div class="better"><span class="warn">★ stats pull apart:</span> <b>${esc(c.use)}</b> in ${esc(c.part)} (${esc(c.input)})
-    ${c.pulls.map(p => `<div>${esc(p.better)} instead: ${gainHTML(p)}</div>`).join('')}<div class="alts">The one starred first decides close calls. To favor one fully, take the star off the other.</div></div>`).join('');
+function clashHTML(it){      // starred stats that can't all be had from one material: what it took, and what the other choice would do to the finished item
+  if (!(it.clashes || []).length) return '';
+  const idle = statsOf(it.name).filter(x => x.use === 'none' && (it.goals || {})[x.name] === 3).map(x => x.name);
+  return `<div class="better"><span class="warn">★ No one material is best for every stat you starred.</span>
+    <div class="alts">The numbers are what the finished <b>${esc(it.name)}</b> would gain or lose by switching that material.</div>${idle.length ? `<div style="margin-top:6px"><b>${esc(listed(idle))}</b> ${idle.length > 1 ? 'have' : 'has'} no effect on the ship that the game's data shows. Without ${idle.length > 1 ? 'those stars' : 'that star'} it may need less mining.</div>` : ''}` + it.clashes.map(c => {
+    const by = new Map(); for (const p of c.pulls){ if (!by.has(p.better)) by.set(p.better, {stats: p.stats, best: []}); by.get(p.better).best.push(p.stat); }
+    return `<div style="margin-top:7px"><b>${esc(c.part)}</b>, ${esc(c.input)}: uses <b>${esc(c.use)}</b>${[...by].map(([m, p]) => `<div style="padding-left:12px">${esc(m)}, best for ${esc(listed(p.best))}: ${gainHTML(p, 9)}</div>`).join('')}</div>`; }).join('')
+    + `<div class="alts" style="margin-top:7px">It picked the best mix; the stat you starred first decides close calls. To favor one stat, take the stars off the others.${(it.made || []).length ? ' Parts you already have are used as they are, so this is only about new ones.' : ''}</div></div>`;
 }
 function mixedHTML(it){      // what the hold can't do in the best material throughout, and parts that are used as they are
   return (it.mixed || []).map(m => `<div class="note" style="margin:5px 0 0">${esc(m.part)}: ${esc(m.use)} for ${fmt(m.runs)} of ${fmt(m.of)} runs, then ${esc(m.rest)}. There isn't enough ${esc(m.use)} for all.</div>`).join('')
@@ -731,6 +749,13 @@ function drawTools(){
     <button class="btn sm" data-c="none">Clear</button>`;
   if ($('camt')) $('camt').value = one && el._one === one.id ? amt : ''; el._one = one && one.id;
 }
+let mvSaid = 0;
+function drawMove(){      // a big move goes on in the background: how far it is, and a Stop
+  const m = S.moving, el = $('mvbar'); el.hidden = !m || m.end;
+  if (!m) return; if (m.end) { if (mvSaid !== m.t) { mvSaid = m.t; msg(m.text, m.bad ? 'warn' : 'good'); if (page === 'cargo') loadCargo(); } return; }
+  put(el, `<span><b>${m.what === 'take' ? 'Taking' : 'Moving'} ${fmt(m.at)} of ${fmt(m.n)}</b> stacks to ${esc(m.to)}${m.left ? ` <span class="alts">about ${m.left >= 90 ? Math.round(m.left / 60) + ' min' : m.left + ' s'} left</span>` : ''}</span><div class="fill"><i style="width:${(m.at / m.n * 100).toFixed(1)}%"></i></div><button class="btn sm stop live" data-mv="stop" ${m.stop ? 'disabled' : ''}>${m.stop ? 'Stopping…' : 'Stop'}</button>`);
+}
+$('mvbar').onclick = e => { if (e.target.closest('[data-mv]')) act({cmd:'hub_movestop'}).then(r => msg(r.note || r.message || '', r.code ? 'bad' : '')); };
 async function cargoDo(cmd, a, wait){ const r = await hub(cmd, a, wait); if (!r.code || r.code === 'partly') picked.clear(); await loadCargo(); }
 const amount = () => $('camt') ? $('camt').value.trim().replace(/,/g, '') : '';
 $('ctools').onclick = async e => { const b = e.target.closest('button'); if (!b) return; const c = b.dataset.c, items = [...picked];
@@ -841,70 +866,215 @@ function frame(id, panel){ const p = $(id), on = page === panel; if (!on) { if (
   if (p.firstChild) return; if (!window.OV_URL) { p.innerHTML = '<div class="in note">These are part of GHOST SUITE.</div>'; return; }
   const f = document.createElement('iframe'); f.src = window.OV_URL + '?panel=' + panel; f.title = panel === 'rec' ? 'Records' : 'Settings'; p.append(f); }
 
+// ---------- the picture of the ship: drag turns it, nothing moves by itself ----------
+const D3 = {box:$('sview'), txt:'', d:null, sel:null, yaw:.6, pitch:.45, zoom:1, near:false, turned:false, t:0, busy:false, meshes:{}};
+D3.box.innerHTML = `<h3>Where it goes<span class="v" id="v3n"></span></h3><div class="v3" id="v3"><canvas aria-label="Your ship with the new Section in its place"></canvas><div id="v3l"></div></div>
+  <div class="in v3t" id="v3t"></div><div class="btns"><div class="seg"><button data-v="all" class="on">Whole ship</button><button data-v="near">Close up</button></div><button class="btn" data-v="out" aria-label="Zoom out">−</button><button class="btn" data-v="in" aria-label="Zoom in">+</button><button class="btn" data-v="now" id="v3b" hidden>Back to the one being built</button></div>`;
+const C3 = {own:[.33,.43,.46,1], on:[.35,.85,.83,1], now:[1,.68,.25,1], next:[1,.8,.5,.3], later:[.6,.7,.72,.1]}, E3 = {own:[.6,.72,.75,.8], on:[.75,1,1,.9], now:[1,.92,.7,1], next:[1,.8,.5,.75], later:[.6,.72,.75,.28]};
+const rot3 = q => { const [x,y,z,w] = q; return [1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w), 2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w), 2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]; };
+const put3 = (M, p, v) => [M[0]*v[0]+M[1]*v[1]+M[2]*v[2]+p[0], M[3]*v[0]+M[4]*v[1]+M[5]*v[2]+p[1], M[6]*v[0]+M[7]*v[1]+M[8]*v[2]+p[2]];
+function start3(){
+  if (D3.gl !== undefined) return D3.gl; const cv = D3.cv = D3.box.querySelector('canvas'), gl = D3.gl = cv.getContext('webgl', {antialias:true, alpha:true, premultipliedAlpha:false}); if (!gl) return null;
+  const sh = (k, s) => { const o = gl.createShader(k); gl.shaderSource(o, s); gl.compileShader(o); return o; }, P = D3.P = gl.createProgram();
+  gl.attachShader(P, sh(gl.VERTEX_SHADER, 'attribute vec3 p,n; uniform mat4 c,m; varying vec3 N; void main(){ N = mat3(m)*n; gl_Position = c*m*vec4(p,1.); }'));
+  gl.attachShader(P, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 N; uniform vec4 col; uniform vec3 eye; uniform float flat_; void main(){ float l = flat_>.5 ? 1. : .38+.62*abs(dot(normalize(N),eye)); gl_FragColor = vec4(col.rgb*l,col.a); }'));
+  gl.bindAttribLocation(P, 0, 'p'); gl.bindAttribLocation(P, 1, 'n'); gl.linkProgram(P); gl.useProgram(P); D3.u = Object.fromEntries(['c','m','col','eye','flat_'].map(k => [k, gl.getUniformLocation(P, k)]));
+  cv.addEventListener('webglcontextlost', e => e.preventDefault()); cv.addEventListener('webglcontextrestored', () => { D3.gl = undefined; D3.meshes = {}; paint3(); });
+  new ResizeObserver(paint3).observe($('v3'));
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); D3.drag3 = [e.clientX, e.clientY]; };
+  cv.onpointermove = e => { if (!D3.drag3) return; D3.yaw -= (e.clientX - D3.drag3[0]) * .01; D3.pitch = Math.max(-1.5, Math.min(1.5, D3.pitch + (e.clientY - D3.drag3[1]) * .01)); D3.drag3 = [e.clientX, e.clientY]; D3.turned = true; paint3(); };
+  cv.onpointerup = cv.onpointercancel = () => { D3.drag3 = null; };
+  return gl;
+}
+const now3 = () => { const L = D3.d ? D3.d.sections : []; return L.find(s => s.node === D3.sel && D3.sel !== null) || L.find(s => s.state === 'now'); };
+function pts3(s){ if (!s.pts) { const M = rot3(s.at[1]), t = D3.d.mesh[s.t].line; s.pts = []; for (let i = 0; i < t.length; i += 6) s.pts.push(put3(M, s.at[0], t.slice(i, i + 3))); s.mid = [0,1,2].map(k => { const a = s.pts.map(p => p[k]); return (Math.min(...a) + Math.max(...a)) / 2; }); } return s.pts; }
+function paint3(){
+  const gl = start3(), d = D3.d, box = $('v3'), w = box.clientWidth, h = box.clientHeight; if (!d || !d.sections.length || !w) return;
+  if (!gl) { box.classList.add('none'); $('v3l').textContent = 'This PC can\'t draw it. The words below say where it goes.'; return; }
+  const hot = now3(), L = d.sections, f = window.devicePixelRatio || 1; L.forEach(pts3); D3.cv.width = w * f; D3.cv.height = h * f; gl.viewport(0, 0, w * f, h * f);
+  // the eye: on the side the new Section is on, until you turn it yourself
+  const off = s => Math.hypot(...[0,1,2].map(k => s.mid[k] - hot.joint[k])), by = hot && hot.joint && L.filter(s => s !== hot && s.name === hot.on).sort((a, b) => off(a) - off(b))[0];
+  const seen = D3.near && hot ? L.filter(s => s === hot || s === by) : L.filter(s => s.state !== 'later' || s === hot || d.alone);
+  const all = seen.flatMap(s => s.pts), mid = [0,1,2].map(k => { const a = all.map(p => p[k]); return (Math.min(...a) + Math.max(...a)) / 2; });
+  if (!D3.turned && hot) { const v = hot.mid.map((x, k) => x - mid[k]); if (Math.hypot(v[0], v[2]) > 3) D3.yaw = Math.atan2(v[0], v[2]) + .55; D3.pitch = v[1] < -3 ? -.3 : .4; }
+  const cy = Math.cos(D3.yaw), sy = Math.sin(D3.yaw), cp = Math.cos(D3.pitch), sp = Math.sin(D3.pitch), F = [sy*cp, sp, cy*cp], R = [cy, 0, -sy], U = [-sy*sp, cp, -cy*sp], dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  let rx = 1, ry = 1; for (const p of all) { const v = p.map((x, k) => x - mid[k]); rx = Math.max(rx, Math.abs(dot(v, R))); ry = Math.max(ry, Math.abs(dot(v, U))); }
+  const k = Math.min(w / 2 / rx, h / 2 / ry) * .84 * D3.zoom, sx = 2 * k / w, sY = 2 * k / h, sz = 1 / 400, c = [R[0]*sx, U[0]*sY, -F[0]*sz, 0, R[1]*sx, U[1]*sY, -F[1]*sz, 0, R[2]*sx, U[2]*sY, -F[2]*sz, 0, -dot(mid, R)*sx, -dot(mid, U)*sY, dot(mid, F)*sz, 1];
+  const on = p => { const v = p.map((x, i) => x - mid[i]); return [w / 2 + dot(v, R) * k, h / 2 - dot(v, U) * k]; };
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
+  gl.uniformMatrix4fv(D3.u.c, false, c); gl.uniform3fv(D3.u.eye, unit3([0,1,2].map(i => F[i] + .45*U[i] - .3*R[i])));
+  const buf = a => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(a), gl.STATIC_DRAW); return b; };
+  const kind = s => s === hot ? 'now' : s.state === 'now' ? 'next' : s.state, solid = s => C3[kind(s)][3] === 1;
+  for (const s of [...L].sort((a, b) => solid(b) - solid(a))) {
+    const g = D3.meshes[s.t] = D3.meshes[s.t] || {tri:buf(d.mesh[s.t].tri), nt:d.mesh[s.t].tri.length / 6, line:buf(d.mesh[s.t].line), nl:d.mesh[s.t].line.length / 3}, M = rot3(s.at[1]), p = s.at[0];
+    gl.depthMask(solid(s)); gl.uniformMatrix4fv(D3.u.m, false, [M[0],M[3],M[6],0, M[1],M[4],M[7],0, M[2],M[5],M[8],0, ...p, 1]);
+    gl.uniform1f(D3.u.flat_, 0); gl.uniform4fv(D3.u.col, C3[kind(s)]); gl.bindBuffer(gl.ARRAY_BUFFER, g.tri); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.drawArrays(gl.TRIANGLES, 0, g.nt);
+    gl.uniform1f(D3.u.flat_, 1); gl.uniform4fv(D3.u.col, E3[kind(s)]); gl.bindBuffer(gl.ARRAY_BUFFER, g.line); gl.disableVertexAttribArray(1); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.drawArrays(gl.LINES, 0, g.nl);
+  }
+  gl.depthMask(true);
+  const tag = (p, t, cl) => { const [x, y] = on(p); return x < 0 || y < 0 || x > w || y > h ? '' : `<span class="${cl}" style="left:${x.toFixed(0)}px;top:${y.toFixed(0)}px">${esc(t)}</span>`; };
+  const flat = L.filter(solid).map(s => ({s, z:dot(s.mid, F), h:hull2(s.pts.map(on))})), hid = s => flat.some(o => o.s !== s && o.z > dot(s.mid, F) && in2(o.h, on(s.mid)));      // a name behind something else is left out
+  $('v3l').innerHTML = L.filter(s => s !== hot && !hid(s) && (s.state === 'own' || s.state === 'on')).map(s => tag(s.mid, s.name.replace('Section ', ''), s.state)).join('') + (hot && hot.joint ? tag(hot.joint, '', 'joint') : '') + (hot ? tag(hot.mid, hot.state === 'on' || hot.state === 'own' ? hot.name : hot.name.replace('Exclave ', ''), 'hot') : '');
+}
+function hull2(P){ P = P.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]); const half = Q => { const o = []; for (const p of Q) { while (o.length > 1 && (o[o.length-1][0]-o[o.length-2][0])*(p[1]-o[o.length-2][1]) - (o[o.length-1][1]-o[o.length-2][1])*(p[0]-o[o.length-2][0]) <= 0) o.pop(); o.push(p); } o.pop(); return o; }; return [...half(P), ...half(P.slice().reverse())]; }
+const in2 = (H, p) => H.every((a, i) => { const b = H[(i + 1) % H.length]; return (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0]) >= 0; });
+const unit3 = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+function words3(){
+  const d = D3.d, h = now3(), key = (c, t) => `<span class="k3 ${c}"></span>${t}`; $('v3b').hidden = D3.sel === null; $('v3n').textContent = h ? (h.state === 'now' ? 'next to go on' : h.state === 'on' ? 'attached' : h.state === 'own' ? 'yours' : 'later') : '';
+  const has = s => d.sections.some(x => x.state === s);
+  put($('v3t'), (h ? `<b>${esc(h.state === 'on' ? `${h.kind} is attached as ${h.name}` : h.name)}</b>${h.on ? `<div>Goes on ${h.on_new && !/^Section #/.test(h.on) ? 'the new ' : 'your '}<b>${esc(h.on)}</b>${h.on_new && /^Section #/.test(h.on) ? ' (the new one)' : ''}, connector ${h.connector}, by its own connector ${h.own_connector}, turned ${h.turn}°.</div>` : h.state === 'on' ? '' : '<div>It is the first Section of this piece.</div>'}` : '<div>Every Section of this piece is attached.</div>')
+    + (d.alone ? '<div class="alts">This isn\'t attached to the ship you are in now, so the piece is shown by itself.</div>' : '') + (d.unsure.length ? `<div class="warn">The game doesn't say how these are turned, so they may be drawn turned wrong: ${esc(d.unsure.join(', '))}.</div>` : '')
+    + `<div class="alts ky3">${[has('own') && key('own', 'your ship'), has('on') && key('on', 'new, attached'), h && key('now', D3.sel === null ? 'next to go on' : 'the one you picked'), has('next') && key('next', 'same round'), has('later') && key('later', 'later')].filter(Boolean).join(' ')}</div>`);
+}
+async function draw3(force){
+  const o = S && S.ships && S.ships.open; D3.box.hidden = stab !== 'ship' || !o || !D3.d || !D3.d.sections.length; if (!o || page !== 'ship' || document.hidden) return;
+  if (D3.id !== o.id) { D3.id = o.id; D3.sel = null; D3.turned = false; force = true; }
+  if (D3.busy || !force && Date.now() - D3.t < 4000) return; D3.busy = true; D3.t = Date.now();
+  try { const t = await (await fetch('/ship3d')).text(); if (t !== D3.txt) { D3.txt = t; D3.d = JSON.parse(t); D3.box.hidden = stab !== 'ship' || !D3.d.sections.length; if (D3.sel !== null && !D3.d.sections.some(s => s.node === D3.sel)) D3.sel = null; if (D3.d.sections.length) { words3(); paint3(); } } } catch(e) {} finally { D3.busy = false; }
+}
+D3.box.onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; const v = b.dataset.v; e.stopPropagation();
+  if (v === 'in' || v === 'out') D3.zoom = Math.max(.5, Math.min(6, D3.zoom * (v === 'in' ? 1.3 : 1 / 1.3))); else if (v === 'now') { D3.sel = null; D3.turned = false; } else { D3.near = v === 'near'; D3.zoom = 1; }
+  D3.box.querySelectorAll('.seg [data-v]').forEach(x => x.classList.toggle('on', (x.dataset.v === 'near') === D3.near)); words3(); paint3(); };
+function pick3(n){ if (!D3.d || !D3.d.sections.some(s => s.node === n)) return; if (stab !== 'ship') setStab('ship'); D3.sel = n; D3.turned = false; words3(); paint3(); D3.box.scrollIntoView({block:'nearest'}); }
+
+// ---------- the Shipyard's Plan and Log ----------
+let stab = 'ship';
+function setStab(t){ stab = t; if (S) { drawShip(); D3.t = 0; draw3(); } }
+$('stabs').onclick = e => { const b = e.target.closest('[data-st]'); if (b) { e.stopPropagation(); setStab(b.dataset.st); } };
+function shipTime(X, k, r){      // seconds until that round ("modules", or null: the whole piece; k null: the whole ship) is done; null = not known
+  const T = X.needs && X.needs.time; if (!T) return null; const L = T.rounds.filter(x => (k === null || x[0] === k) && (r == null || x[1] === r)); if (!L.length) return null;
+  return Math.max(0, L[L.length - 1][2] - (T.live ? Date.now() / 1000 - T.t : 0));
+}
+const shipIn = (X, k, r) => { const s = shipTime(X, k, r); return s === null ? '' : (X.needs.time.short ? 'at least ' : 'about ') + long(s); };
+function itemIn(X, o, r, name){      // when that line of the list is done
+  const T = X.needs && X.needs.time, x = T && (T.items || []).find(i => i[0] === (o.piece || 1) - 1 && i[1] === r && i[2] === name); if (!x) return '';
+  const s = Math.max(0, x[3] - (T.live ? Date.now() / 1000 - T.t : 0)); return `<span title="${T.short ? 'Without the time to mine what is missing' : 'From now until it is on the ship'}">${T.short ? '≥' : '~'} ${long(s)}</span> · `;
+}
+function lackIn(X, o, r, name){      // what is missing for that line, after the lines above it
+  const x = X.needs && (X.needs.items || []).find(i => i[0] === (o.piece || 1) - 1 && i[1] === r && i[2] === name); if (!x) return '';
+  const n = r === 'modules' ? (o.modules.find(m => m.name === name) || {n:1, fitted:0}) : {n: o.sections.filter(s => s.round === r && s.name === name && !s.on).length, fitted:0}, left = n.n - n.fitted, all = left > 1 ? ` for ${left === 2 ? 'both' : `all ${fmt(left)}`} together` : '';
+  return x[3].length || x[4].length ? `<span class="warn">missing ${[...x[3].map(([w, u]) => `${fmt(u)} ${esc(w)}`), ...x[4].map(esc)].join(', ')}${all}</span>` : '<span class="ok">you carry enough</span>';
+}
+let minePiece = null;      // the piece picked in Still to mine
+let openStat = null, allStats = false;
+function shipStats(X, o){      // which stats the ship's parts should be good at
+  const g = X.goals || {}, sec = o.sections.map(s => s.name).find(n => statsOf(n).length), L = [...(sec ? [['Sections', 'All Sections', sec]] : []), ...o.modules.filter(m => m.fitted < m.n).map(m => [m.name, m.name, m.name, m])];
+  const few = L.filter(x => allStats || x[0] === 'Sections' || x[3] && x[3].ignored || Object.keys(g[x[0]] || {}).length), more = L.length - few.length;
+  return L.length ? `<div class="card"><h3>What to make</h3>${few.map(([key, nm, of, m]) => { const p = g[key] || {}, n = Object.keys(p), st = statsOf(of).length && !(m && (m.ignored || m.cant));
+      if (m && m.ignored) return `<div class="ln"><span class="alts"><s>${esc(nm)}</s> ignored</span><button class="btn sm" data-ign="${esc(key)}" data-on="" title="Make it for this ship again">Build it</button></div>`;
+      return `<div class="ln"><span>${esc(nm)}${m && m.n - m.fitted > 1 ? ` <span class="alts">× ${m.n - m.fitted}</span>` : ''}${n.length ? `<span class="alts why">${n.map(x => (p[x] === 3 ? '★ ' : '✓ ') + esc(x)).join(', ')}</span>` : ''}</span><span style="flex:none">${st ? `<button class="btn sm ${n.length ? 'set' : ''} ${openStat === key ? 'open' : ''}" data-pst="${esc(key)}">Stats</button> ` : ''}${m && !m.must ? `<button class="btn sm" data-ign="${esc(key)}" data-on="1" title="Don't make it for this ship">Ignore</button>` : ''}</span></div>${st && openStat === key ? statChips(statsOf(of), p, `data-part="${esc(key)}"`) : ''}`; }).join('')}
+    ${more || allStats ? `<div class="btns"><button class="btn sm" data-pst="*">${allStats ? 'Fewer' : `Show the modules (${more})`}</button></div>` : ''}<div class="in note">For parts not made yet, also during a build. Ignored ones are never made and take no material. A better metal can take far more mining: Still to mine shows it within seconds.</div></div>` : '';
+}
+const modsOf = o => o.modules.reduce((n, m) => n + (m.ignored ? m.fitted : m.n), 0);      // the ignored ones don't count
+function shipPlan(X, o, det, whole, limits){
+  const M = X.making || [], run = S.running === 'ship build' && X.doing === o.id, pcs = o.pieces, rounds = [...new Set(o.sections.map(s => s.round))].sort((a, b) => a - b), box = (st, k, nm, r, more = '') => `<div class="step ${st} ${more ? 'pick3' : ''}" ${more}><span class="box">${st === 'done' ? '✓' : ''}</span><span class="k">${k}</span><span class="nm">${nm}</span><span class="f"></span><span class="st">${r}</span></div>`;
+  const live = rounds.find(r => o.sections.some(s => s.round === r && !s.on)), at = live === undefined ? 'modules' : live;
+  const now = M.length ? `<div class="card"><h3>Being made now<span class="v">${M.filter(m => m.done).length} of ${M.length} made</span></h3><div class="in">${M.map((m, i) => { const n = m.steps.filter(s => s.state === 'done').length;
+      return `<div class="item ${m.done ? 'fin' : ''}"><h4><span class="no">${i + 1}.</span><span>${m.qty > 1 ? fmt(m.qty) + ' × ' : ''}${esc(m.name)}</span><span class="cnt">${m.done ? '✓ made' : m.steps.length ? `${n} / ${m.steps.length} steps` : 'after that'}</span></h4>${m.done ? '' : (w => w ? `<div class="alts inside" style="padding-left:12px">${w}</div>` : '')((itemIn(X, o, at, m.name) + lackIn(X, o, at, m.name)).replace(/ · $/, '')) + m.steps.map(stepHTML).join('')}</div>`; }).join('')}</div></div>`
+    : run ? '<div class="card"><h3>Being made now</h3><div class="in note">Nothing in the machines for it right now.</div></div>' : '';
+  const nf = o.modules.reduce((n, m) => n + m.fitted, 0), nm = modsOf(o);
+  const insideOf = s => { const L = s.mods.filter(m => !m.ignored || m.fitted), n = L.reduce((a, m) => a + (m.ignored ? m.fitted : m.n), 0), f = L.reduce((a, m) => a + m.fitted, 0); return n ? `<div class="alts inside">${f === n ? `<span class="ok">✓ all ${many(n, 'module')} inside</span>` : `inside, ${f} of ${n} fitted: ${L.filter(m => m.fitted < m.n && !m.ignored).map(m => (m.n - m.fitted > 1 ? m.n - m.fitted + ' × ' : '') + esc(m.name)).join(', ')}`}</div>` : ''; };
+  const whenOf = r => { const t = shipIn(X, (o.piece || 1) - 1, r); return t ? ` · <span class="alts" style="text-transform:none">done in ${t}</span>` : ''; };
+  const secs = rounds.map(r => `<div class="sub">Round ${r}${r === live && run ? ' · now' : ''}${whenOf(r)}</div>` + o.sections.filter(s => s.round === r).map(s => box(s.on ? 'done' : r === live && run ? 'running' : 'todo', 'Section', esc(s.name), s.on ? 'attached' : itemIn(X, o, r, s.name).replace(/ · $/, ''), `role="button" tabindex="0" data-node="${s.node}" title="Show where it goes"`) + (s.on ? '' : (w => w ? `<div class="alts inside">${w}</div>` : '')(lackIn(X, o, r, s.name))) + insideOf(s)).join('')).join('');
+  const mods = `<div class="sub">Modules${live === undefined && nf < nm && run ? ' · now' : ''}${whenOf('modules')}</div><div class="alts inside">Made and fitted once every Section of this piece is on.</div>` + o.modules.filter(m => !m.ignored || m.fitted).map(m => box(m.fitted === m.n ? 'done' : m.fitted ? 'running' : 'todo', m.hold ? 'by hand' : 'module', esc(m.name), (m.fitted < m.n ? itemIn(X, o, 'modules', m.name) : '') + `${m.fitted} of ${m.n}`) + (m.fitted < m.n ? (w => w ? `<div class="alts inside">${w}</div>` : '')(lackIn(X, o, 'modules', m.name)) : '')).join('');
+  const end = '<div class="sub">Then, ' + (X.auto ? 'by itself' : 'when you say so') + '</div>' + box(det ? 'done' : 'todo', X.auto ? 'bot' : 'you', pcs.length ? `Detach piece ${o.piece || pcs.length}` : 'Detach it as its own ship', '') + pcs.filter(x => x.n > (o.piece || pcs.length)).map(x => box(x.state === 'joined' ? 'done' : 'todo', 'piece', `Piece ${x.n}: ${many(x.sections, 'Section')}, ${many(x.modules, 'module')}`, '')).join('') + (pcs.length ? box(whole && pcs.slice(1).every(x => x.state === 'joined') ? 'done' : 'todo', X.auto ? 'bot' : 'you', 'Join the pieces: you board the first one and it docks', '') : '');
+  return `${now}<div class="card"><h3>In this order<span class="v">${pcs.length ? `piece ${o.piece || pcs.length} of ${pcs.length}` : ''}</span></h3><div class="in">${secs}${mods}${end}</div></div>${limits}`;
+}
+function shipLog(X, said){
+  const L = S.log.slice().reverse().map(l => { const c = /DONE|ATTACHED/.test(l) ? 'done' : /STUCK|failed|refused|Stopped/.test(l) ? 'stuck' : /===/.test(l) ? 'hd' : ''; return `<span class="${c}">${esc(l)}</span>`; }).join('\n');
+  return `${said}<div class="card"><h3>Every step<span class="v">newest first</span></h3><div class="in"><div class="log">${L || '<span class="empty">nothing yet</span>'}</div></div></div>`;
+}
+
 // ---------- ship builder ----------
-$('snew').innerHTML = `<h3>New ship</h3><div class="in"><textarea id="sfit" aria-label="Fitting Tool link" placeholder="Paste a ship's link from the Saints Forge Fitting Tool (its Share button)"></textarea><input type="text" id="sname" maxlength="40" autocomplete="off" aria-label="Name" placeholder="Name it"></div><div class="btns"><button class="btn go" data-s="plan">Plan it</button><span class="alts" style="align-self:center">Only looks. Takes about a minute.</span></div>`;
+$('snew').innerHTML = `<h3>New ship</h3><div class="in"><textarea id="sfit" aria-label="Fitting Tool link" placeholder="Paste a ship's link from the Saints Forge Fitting Tool (its Copy Build Link button)"></textarea><input type="text" id="sname" maxlength="40" autocomplete="off" aria-label="Name" placeholder="Name it"></div><div class="btns"><button class="btn go" data-s="plan">Plan it</button><span class="alts" style="align-self:center">Only looks. A big ship takes two or three minutes.</span></div>`;
 const shipRuns = () => S && /^ship /.test(S.running || '');
 function drawShip(){
   const X = S.ships, o = X && X.open, run = S.running; if (!X) return;
-  $('c-ship').textContent = o && run === 'ship build' ? `${o.sections.filter(s => s.on).length + o.modules.reduce((n, m) => n + m.fitted, 0)}/${o.sections.length + o.modules.reduce((n, m) => n + m.n, 0)}` : '';
+  $('c-ship').textContent = o && run === 'ship build' ? `${o.sections.filter(s => s.on).length + o.modules.reduce((n, m) => n + m.fitted, 0)}/${o.sections.length + modsOf(o)}` : '';
   if (run === 'ship build') msg(X.waiting === 'waiting for materials' ? 'waiting for materials: see the Ship page' : X.waiting || 'building the ship…', X.waiting ? 'warn' : 'good');
-  else if (shipRuns()) msg({'ship plan':'planning the ship…', 'ship check':'looking at what would leave…', 'ship detach':'detaching…', 'ship finish':'fitting the stored modules…'}[run] || run);
+  else if (shipRuns()) msg({'ship plan':'planning the ship…', 'ship check':'looking at what would leave…', 'ship detach':'detaching…', 'ship finish':'fitting the stored modules…', 'ship join':'joining the pieces…'}[run] || run);
   if (page !== 'ship') return;
   document.querySelector('#snew [data-s=plan]').disabled = !!run;
-  const dis = run ? 'disabled' : '', stages = {planned:'planned', building:'joined to your ship', detached:'detached'};
+  const dis = run ? 'disabled' : '', stages = {planned:'planned', building:'joined to your ship', detached:'detached', joined:'whole', pieces:'in pieces'};
   put($('slist'), X.list.length > 1 ? `<div class="card"><h3>Your ships<span class="v">${X.list.length}</span></h3>${X.list.map(s => `<div class="st2 ${o && s.id === o.id ? 'on' : ''}" role="button" tabindex="0" data-ship="${esc(s.id)}"><span class="nm">${esc(s.name)}</span><span class="v2" style="width:auto">${stages[s.state]}</span></div>`).join('')}</div>` : '');
-  if (!o) { $('sship').classList.remove('has'); put($('sside'), ''); return put($('sship'), `<div class="card"><h3>How it works</h3><div class="in note">It builds the ship joined to the one you are aboard, with your own printers and Assemblers: first the Sections, then the modules. When you say so, it is detached and floats beside you as its own ship.<br><br>It jettisons leftovers the ship doesn't need when your hold is full, the same as Craft.</div></div>`); }
+  $('stabs').hidden = !o; if (!o) stab = 'ship'; document.querySelectorAll('#stabs [data-st]').forEach(b => b.classList.toggle('on', b.dataset.st === stab)); for (const t of ['ship', 'plan', 'log']) $('s' + t).hidden = t !== stab && t !== 'ship'; $('sship').style.display = stab === 'ship' ? '' : 'none';
+  if (!o) { $('sship').classList.remove('has'); put($('sside'), ''); return put($('sship'), `<div class="card"><h3>How it works</h3><div class="in note">It builds the ship joined to the one you are aboard, with your own printers and Assemblers: first the Sections, then the modules. When you say so, it is detached and floats beside you as its own ship.<br><br>A ship too big for that is built in pieces. Your ship makes each piece and cuts it loose, then you board the one with the Command Pod and dock it to the others.<br><br>It jettisons leftovers the ship doesn't need when your hold is full, the same as Craft.</div></div>`); }
   $('sship').classList.toggle('has', !!o);
-  const nm = o.modules.reduce((n, m) => n + m.n, 0), nf = o.modules.reduce((n, m) => n + m.fitted, 0), ns = o.sections.filter(s => s.on).length, det = o.stage === 'detached', c = o.cut, here = X.doing === o.id;
+  const nm = modsOf(o), nf = o.modules.reduce((n, m) => n + m.fitted, 0), ns = o.sections.filter(s => s.on).length, pcs = o.pieces, whole = pcs.length && o.piece === null, det = o.stage === 'detached', c = o.cut, here = X.doing === o.id;
   const over = o.caps.filter(c => c[1] + c[2] > c[3]), P = o.place;
   const stop = o.stop.length ? `<div class="in bad">${o.stop.map(x => 'Can\'t be built here: ' + esc(x)).join('<br>')}</div>` : '';
-  const ores = (X.short || {ores:o.ores, cant:o.cant}), needs = ores.ores.map(r => `<div class="ln wrap"><span class="ore">${esc(r.ore)} <span class="alts">${esc(r.rocks)}</span></span><span class="r">${fmt(r.units)}</span></div>`).join('') + ores.cant.map(r => `<div class="ln"><span class="bad">${esc(r.what)}</span><span class="r">${fmt(r.short)}</span></div>`).join('');
+  const N = X.needs, all = N || {ores:o.ores, cant:o.cant}, got = {}, cantOf = {};      // the piece picked (the one being built, unless another is clicked) and the whole ship
+  const many_ = N && N.pieces && N.pieces.length > 1, k = many_ ? (minePiece && N.pieces[minePiece - 1] ? minePiece : o.piece || N.pieces.length) : 1, nx = N && N.pieces ? N.pieces[k - 1] : null, two = many_ && nx;
+  for (const r of all.ores) got[r.ore] = {rocks:r.rocks, all:r.units}; if (two) for (const r of nx.ores) (got[r.ore] = got[r.ore] || {rocks:r.rocks, all:r.units}).one = r.units;
+  for (const r of all.cant) cantOf[r.what] = {all:r.short}; if (two) for (const r of nx.cant) (cantOf[r.what] = cantOf[r.what] || {all:r.short}).one = r.short;
+  const nums = (a, b) => `<span class="need2">${two ? `<span>${a ? fmt(a) : '–'}</span>` : ''}<span class="r">${b ? fmt(b) : '–'}</span></span>`, ofOres = L => L.map(a => fmt(a.units) + ' ' + esc(a.ore)).join(', ');
+  const rows2 = Object.entries(got).map(([ore, r]) => `<div class="ln wrap"><span class="ore">${esc(ore)} <span class="alts">${esc(r.rocks)}</span></span>${nums(r.one, r.all)}</div>`).join('') + Object.entries(cantOf).map(([w, r]) => `<div class="ln"><span class="bad">${esc(w)}</span>${nums(r.one, r.all)}</div>`).join('');
+  const secLeft = nx && (k !== o.piece && two ? pcs[k - 1].state === 'planned' : o.sections.some(s => !s.on));
+  const needs = rows2 || N ? `${two ? `<div class="in" style="padding-bottom:4px"><div class="seg">${N.pieces.map((_, i) => `<button data-mine="${i + 1}" class="${i + 1 === k ? 'on' : ''}">Piece ${i + 1}</button>`).join('')}</div></div>` : ''}
+      ${nx ? `<div class="in note" style="padding-top:6px;padding-bottom:4px">${nx.ores.length || nx.cant.length ? (secLeft ? nx.sections.length ? `Just ${two ? `piece ${k}'s` : 'its'} Sections, without the modules: <b>${ofOres(nx.sections)}</b>` : `<span class="ok">You carry enough for ${two ? `piece ${k}'s` : 'its'} Sections.</span> The rest is for the modules.` : 'All of it is for the modules.') : two ? `<span class="ok">You carry enough for the rest of piece ${k}.</span>` : ''}</div>` : ''}${X.short && X.short.ores.length ? `<div class="in warn" style="padding-top:2px;padding-bottom:4px">Waiting right now for: ${ofOres(X.short.ores)}</div>` : ''}
+      ${rows2 ? `<div class="ln need2h"><span></span><span class="need2">${two ? `<span>piece ${k}</span>` : ''}<span>whole ship</span></span></div>` + rows2 : '<div class="in ok">Nothing: you carry enough for the rest of the ship.</div>'}` : '';
   const cut = c && !run && !det ? `<div class="cutbox"><b>${many(c.sections, 'Section')} and ${many(c.modules, 'module')} would leave your ship.</b>
-      ${c.fuel ? `<div>Fuel aboard it: ${fmt(c.fuel)} kg</div>` : '<div class="warn">It has no fuel, so it can\'t fly yet.</div>'}
+      ${c.loose ? '<div class="alts">This piece can\'t fly by itself: the first one docks to it and takes it up.</div>' : c.fuel ? `<div>Fuel aboard it: ${fmt(c.fuel)} kg</div>` : `<div class="warn">It has no fuel, so it can\'t fly yet.${pcs.length ? ' It has to fly to take up the next piece: load fuel now.' : ''}</div>`}
       ${c.sections_missing ? `<div class="warn">Not attached yet: ${many(c.sections_missing, 'Section')}</div>` : ''}${c.missing.length ? `<div class="warn">Not fitted: ${esc(c.missing.join(', '))}</div>` : ''}
       ${c.not_stored.length ? `<div class="warn">Not in its hold yet: ${esc(c.not_stored.join(', '))}</div>` : ''}${c.offline.length ? `<div class="alts">Offline: ${esc(c.offline.join(', '))}</div>` : ''}
       ${c.cargo_back ? `<div class="alts">${many(c.cargo_back, 'stack')} of yours in its hold go back to your ship first.</div>` : ''}${c.links_cut ? `<div class="alts">${many(c.links_cut, 'module link')} would be cut.</div>` : ''}
       ${c.no_way ? '<div class="bad">It has no Command Pod or no Hatch yet, so it can\'t be detached.</div>' : `<div class="btns" style="padding:9px 0 0">${sureBtn('cut', 'Detach now', 'Press again to detach', 'data-s="detach"')}<button class="btn" data-s="nocut">Not yet</button></div>`}</div>` : '';
+  const fin = (pcs.length ? o.stored.length && pcs[0].state === 'loose' : o.later.length && o.new_ship) ? sureBtn('fin', 'Fit the stored modules', 'You hop over and back. Press again', 'data-s="finish"') : '', join = o.to_join && pcs[0].state === 'loose' ? sureBtn('join', `Join piece ${pcs.findIndex(x => x.n > 1 && x.state === 'loose') + 1}`, 'You board the first piece and it docks. Press again', 'data-s="join"') : '';
   const btns = run ? (here || shipRuns() ? '<button class="btn stop live" data-s="stop">Stop</button>' : `<span class="alts">${esc(run)} is running</span>`)
-    : det ? (o.later.length && o.new_ship ? sureBtn('fin', 'Fit the stored modules', 'You hop over and back. Press again', 'data-s="finish"') : '') + `<button class="btn" data-s="build">I merged it again: go on</button>`
-    : (o.stop.length ? '' : `<button class="btn go" data-s="build">${ns || nf ? 'Go on building' : 'Build it'}</button>`) + (ns ? '<button class="btn" data-s="check">Detach…</button>' : '') + (o.can_replan ? '<button class="btn" data-s="again">Plan again</button>' : '');
-  put($('sship'), `<div class="card"><h3>${esc(o.name)}<span class="v">${stages[o.stage]}</span></h3>${stop}
+    : whole ? (X.auto && o.to_join ? '<button class="btn go" data-s="build">Go on: join the pieces</button>' : '') + fin + join + (fin || join ? '' : '<span class="alts">Nothing left to do here.</span>')
+    : det ? fin + `<button class="btn" data-s="build">I merged it again: go on</button>`
+    : (o.stop.length ? '' : `<button class="btn go" data-s="build">${ns || nf ? 'Go on building' : pcs.length ? `Build piece ${o.piece}` : 'Build it'}</button>`) + (ns ? '<button class="btn" data-s="check">Detach…</button>' : '') + (o.can_replan ? '<button class="btn" data-s="again">Plan again</button>' : '') + join + (pcs.length ? fin : '');
+  put($('sship'), `<div class="card"><h3>${esc(o.name)}<span class="v">${pcs.length ? (whole ? pcs.slice(1).every(x => x.state === 'joined') ? 'whole' : 'every piece is built' : `piece ${o.piece} of ${pcs.length}`) : stages[o.stage]}</span></h3>${stop}
+      ${pcs.length ? `<div class="in note" style="padding-bottom:0">Too big to hang on your ship in one go, so it is built in pieces. Piece 1 has the Command Pod, the Hatch and the engine.</div>${pcs.map(x => `<div class="ln ${x.n === o.piece ? '' : 'todo2'}"><span>Piece ${x.n} <span class="alts">${many(x.sections, 'Section')}, ${many(x.modules, 'module')}, ${fmt(x.mass_t)} t</span>${x.turned != null ? `<span class="bad why">turned ${x.turned}° off: see What it did</span>` : x.clear.length && x.state === 'planned' ? `<span class="alts why">goes where piece ${x.clear.join(' and ')} was: turn or move your ship first</span>` : ''}</span><span class="${x.state === 'joined' ? 'tick' : 'alts'}">${{planned:'to build', building:'on your ship', loose:x.n > 1 ? 'loose' : 'its own ship', joined:'joined'}[x.state]}</span></div>`).join('')}${o.stored.length && pcs[0].state === 'loose' ? `<div class="in note" style="padding-top:4px">In piece 1's hold, still to fit: ${esc([...new Set(o.stored)].map(n => { const k = o.stored.filter(x => x === n).length; return k > 1 ? k + ' ' + n : n; }).join(', '))}.</div>` : ''}` : ''}
       <div class="in">${many(ns, 'Section').replace(/^\S+/, `${ns} of ${o.sections.length}`).replace(/Section$/, 'Sections')}, ${nf} of ${nm} modules<div class="fill"><i style="width:${((ns + nf) / (o.sections.length + nm) * 100).toFixed(1)}%"></i></div>
-      ${det ? '<div class="note" style="margin-top:8px">It is its own ship now.' + (o.later.length ? ` Still to fit from its hold: ${esc(o.later.join(', '))}.` : '') + '</div>' : ''}
+      ${(t => t ? `<div class="alts" style="margin-top:7px">${pcs.length ? `This piece: <b>${t}</b>${pcs.length > 1 ? ` · whole ship: <b>${shipIn(X, null)}</b>` : ''}` : `<b>${t}</b>`} to go${X.needs.time.short ? ', plus the mining' : ''}</div>` : '')(whole || det ? '' : shipIn(X, (o.piece || 1) - 1))}
+      ${det && !pcs.length ? '<div class="note" style="margin-top:8px">It is its own ship now.' + (o.later.length ? ` Still to fit from its hold: ${esc(o.later.join(', '))}.` : '') + '</div>' : ''}
+      ${o.grounded ? `<div class="bad">Piece 1 can't be joined like this: ${esc(o.grounded)}. Press Build it next to that module under What to make.</div>` : ''}
       ${here && X.waiting ? `<div class="warn">${esc(X.waiting)}</div>` : ''}</div>${cut}<div class="btns">${btns}</div></div>
-    <div class="card"><h3>Sections and modules</h3>${o.sections.map(s => `<div class="ln ${s.on ? '' : 'todo2'}"><span>${esc(s.name)}</span><span class="${s.on ? 'tick' : 'alts'}">${s.on ? 'attached' : 'round ' + s.round}</span></div>`).join('')}
-      ${o.modules.map(m => `<div class="ln ${m.fitted === m.n ? '' : 'todo2'}"><span>${esc(m.name)}${m.fitted < m.n && !det && (m.cant || m.short.length) ? `<span class="alts why">${m.cant ? 'nothing on your ship makes it' : 'when planned, short of ' + esc(m.short.join(', '))}</span>` : m.hold && m.fitted < m.n && !det ? `<span class="alts why">${X.holds === 'leave' ? 'an empty one of yours, or it stays in the crafter until you equip it' : 'an empty one of yours, or none'}</span>` : m.later ? '<span class="alts why">waits in its hold, fitted after detaching</span>' : ''}</span><span class="${m.fitted === m.n ? 'tick' : 'alts'}">${m.fitted === m.n ? (m.n > 1 ? m.n + ' ' : '') + 'fitted' : `${m.fitted} of ${m.n}`}</span></div>`).join('')}</div>`);
+    <div class="card"><h3>Sections and modules</h3>${o.sections.map(s => `<div class="ln pick3 ${s.on ? '' : 'todo2'}" role="button" tabindex="0" data-node="${s.node}" title="Show where it goes"><span>${esc(s.name)}</span><span class="${s.on ? 'tick' : 'alts'}">${s.on ? 'attached' : itemIn(X, o, s.round, s.name) + 'round ' + s.round}</span></div>`).join('')}
+      ${o.modules.map(m => `<div class="ln ${m.fitted === m.n ? '' : 'todo2'}"><span>${esc(m.name)}${m.ignored && m.fitted < m.n ? '<span class="alts why">ignored</span>' : m.fitted < m.n && !det && (m.cant || m.short.length) ? `<span class="alts why">${m.cant ? 'nothing on your ship makes it' : 'when planned, short of ' + esc(m.short.join(', '))}</span>` : m.hold && m.fitted < m.n && !det ? `<span class="alts why">${X.holds === 'leave' ? 'an empty one of yours, or it stays in the crafter until you equip it' : 'an empty one of yours, or none'}</span>` : m.later ? '<span class="alts why">waits in its hold, fitted after detaching</span>' : ''}</span><span class="${m.fitted === m.n ? 'tick' : 'alts'}">${m.fitted === m.n ? (m.n > 1 ? m.n + ' ' : '') + 'fitted' : `${m.ignored ? '' : itemIn(X, o, 'modules', m.name)}${m.fitted} of ${m.n}`}</span></div>`).join('')}</div>`);
   put($('sside'), `${det ? '' : `<div class="card"><h3>Settings</h3><div class="in"><div class="lbl" style="margin-bottom:5px">What you lack the material for</div><div class="seg tall"><button data-skip="1" class="${X.skip ? 'on' : ''}" ${dis}>Leave it out</button><button data-skip="0" class="${X.skip ? '' : 'on'}" ${dis}>Wait for the material</button></div>
+      <div class="lbl" style="margin:10px 0 5px">${pcs.length ? 'Detach, board and join the pieces' : 'Detach it when it is done'}</div><div class="seg tall"><button data-auto="1" class="${X.auto ? 'on' : ''}">By itself</button><button data-auto="0" class="${X.auto ? '' : 'on'}">I do it</button></div>
+      <div class="alts" style="margin-top:6px">By itself: only when all of it is fitted.${pcs.length ? ' It never leaves your ship empty while somebody is near.' : ''}</div>
       <div class="lbl" style="margin:10px 0 5px">Cargo Holds</div><div class="seg tall">${Object.entries(X.hold_texts).map(([k, v]) => `<button data-holds="${k}" class="${X.holds === k ? 'on' : ''}" ${dis}>${esc(v)}</button>`).join('')}</div>
       <div class="alts" style="margin-top:6px">A Cargo Hold fits in no hold. Empty ones fitted on your ship are moved over first.</div></div></div>`}
-    ${det || !needs ? '' : `<div class="card"><h3>Still to mine<span class="v">${X.short ? 'right now' : 'when planned'}</span></h3>${needs}</div>`}
-    ${det ? '' : `<div class="card"><h3>Plan</h3><div class="in">${P ? `Hangs on your ${esc(P.on)}, connector ${P.connector_id}.` : ''} About ${fmt(o.mass_t)} t empty.${o.minutes ? ` Machine time at least ${o.minutes} min.` : ''}${o.warn.map(w => `<div class="warn">${esc(w[0].toUpperCase() + w.slice(1))}.</div>`).join('')}</div>
-      ${o.caps.map(c => `<div class="ln"><span>${esc(c[0][0].toUpperCase() + c[0].slice(1))} while joined</span><span class="r ${c[1] + c[2] > c[3] ? 'bad' : ''}">${c[1] + c[2]} of ${c[3]}</span></div>`).join('')}</div>`}
-    ${X.said.length ? `<div class="card"><h3>What it did</h3><div class="in log saidl">${X.said.slice().reverse().map(l => esc(new Date(l.t * 1000).toTimeString().slice(0, 5) + ' ' + l.m)).join('\n')}</div></div>` : ''}
+    ${(pcs.length ? whole : det) ? '' : shipStats(X, o)}
+    ${(pcs.length ? whole : det) || !needs ? '' : `<div class="card"><h3>Still to mine<span class="v">${N ? 'after what you carry' : 'when planned'}</span></h3>${needs}</div>`}
     ${run ? '' : `<div class="btns" style="padding:0">${sureBtn('forget', 'Take off this list', 'Press again to forget it', 'data-s="forget"', 'Only this list: nothing in the game changes')}</div>`}`);
+  const limits = det ? '' : `<div class="card"><h3>Where and how big</h3><div class="in">${P ? `Hangs on your ${esc(P.on)}, connector ${P.connector_id}.` : ''} About ${fmt(o.mass_t)} t empty.${o.minutes ? ` Machine time at least ${o.minutes} min${pcs.length ? ' for the whole ship' : ''}.` : ''}${o.warn.map(w => `<div class="warn">${esc(w[0].toUpperCase() + w.slice(1))}.</div>`).join('')}</div>
+      ${o.caps.map(c => `<div class="ln"><span>${esc(c[0][0].toUpperCase() + c[0].slice(1))} while joined</span><span class="r ${c[1] + c[2] > c[3] ? 'bad' : ''}">${c[1] + c[2]} of ${c[3]}</span></div>`).join('')}</div>`, said = X.said.length ? `<div class="card"><h3>What it did<span class="v">newest first</span></h3><div class="in log saidl">${X.said.slice().reverse().map(l => esc(new Date(l.t * 1000).toTimeString().slice(0, 5) + ' ' + l.m)).join('\n')}</div></div>` : '';
+  $('c-splan').textContent = X.making && X.making.length ? `${X.making.filter(m => m.done).length}/${X.making.length}` : '';
+  if (stab === 'plan') put($('splan'), shipPlan(X, o, det, whole, limits)); if (stab === 'log') put($('slog'), shipLog(X, said));
 }
 async function ship(cmd, a={}, wait=''){ if (wait) msg(wait); const r = await act({cmd:'ship_' + cmd, ...a}); if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good'); await poll(); return r; }
 $('p-ship').onclick = async e => {
-  const row = e.target.closest('[data-ship]'); if (row) return ship('open', {id: row.dataset.ship});
+  const s3 = e.target.closest('[data-node]'); if (s3) return pick3(+s3.dataset.node);
+  const row = e.target.closest('[data-ship]'); if (row) { minePiece = null; return ship('open', {id: row.dataset.ship}); }
   const b = e.target.closest('button'), id = S.ships.open && S.ships.open.id; if (!b) return; const d = b.dataset;
-  if (d.skip) return ship('set', {skip: d.skip === '1'}); if (d.holds) return ship('set', {holds: d.holds});
+  if (d.mine) { minePiece = +d.mine; return drawShip(); }
+  if (d.ign) return ship('ignore', {id, part: d.ign, on: !!d.on});
+  if (d.pst === '*') { allStats = !allStats; return drawShip(); }
+  if (d.pst) { openStat = openStat === d.pst ? null : d.pst; return drawShip(); }
+  if (d.stat) { const part = b.closest('.want').dataset.part, g = nextPick((S.ships.goals || {})[part] || {}, d.stat); S.ships.goals = {...S.ships.goals, [part]: g}; drawShip(); return ship('goals', {id, part, goals: g}); }
+  if (d.skip) return ship('set', {skip: d.skip === '1'}); if (d.holds) return ship('set', {holds: d.holds}); if (d.auto) return ship('set', {auto: d.auto === '1'});
   if (d.s === 'plan') { const r = await ship('plan', {fit: $('sfit').value, name: $('sname').value}); if (!r.code) { $('sfit').value = $('sname').value = ''; } return; }
   if (d.s === 'again') return ship('plan', {id}); if (d.s === 'stop') return act({cmd:'stop'}).then(() => msg('stopping…')); if (d.s === 'build') return ship('build', {id}); if (d.s === 'check') return ship('check', {id});
   if (d.s === 'nocut') { S.ships.open.cut = null; return ship('nocut'); }
-  const k = {detach:'cut', finish:'fin', forget:'forget'}[d.s]; if (k && twice(k)) return ship(d.s, {id, sure: true});
+  const k = {detach:'cut', finish:'fin', forget:'forget', join:'join'}[d.s]; if (k && twice(k)) return ship(d.s, {id, sure: true});
 };
-$('p-ship').onkeydown = e => { const r = e.target.closest('[data-ship]'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); } };
+$('p-ship').onkeydown = e => { const r = e.target.closest('[data-ship],[data-node]'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); } };
 function hubTick(){
   document.querySelectorAll('#nav [data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === page));
   for (const p of ['home', 'build', 'cargo', 'ind', 'ship', 'rec', 'set']) $('p-' + p).hidden = page !== p;
   frame('p-rec', 'rec'); frame('p-set', 'set');
   if (!S) return;
+  drawMove();
   const run = S.jobs.filter(j => j.state !== 'idle' && !isReady(j)).length, rd = S.jobs.filter(isReady).length;
   $('c-fac').textContent = S.jobs.length ? `${run}/${S.jobs.length}${rd ? ' ✓' + rd : ''}` : ''; $('c-build').textContent = queue.length || ''; $('c-cargo').textContent = S.cargo && S.cargo.capacity ? Math.round(100 - S.cargo.free / S.cargo.capacity * 100) + '%' : '';
   $('hstop').hidden = !S.running || page === 'build' || (page === 'ship' && shipRuns()); $('hstop').classList.add('live'); $('hstop').textContent = 'Stop ' + (S.running || '');
   if (S.cargo_t !== cargoT && !drag && !busyHub && (page === 'home' || page === 'cargo')) loadCargo();
   if (page === 'home') { drawHome(); if (!document.hidden && Date.now() - fuelT > 60000) { fuelT = Date.now(); fetch('/fuel').then(r => r.json()).then(r => { fuel = r; }).catch(() => {}); } }
-  if (page === 'cargo') drawCargo(); if (page === 'ind') drawInd(); drawShip();
+  if (page === 'cargo') drawCargo(); if (page === 'ind') drawInd(); drawShip(); draw3();
 }
 hubTick();
 

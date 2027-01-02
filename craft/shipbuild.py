@@ -11,7 +11,7 @@ Outside modules over the game's limit for the joined ships wait in the new ship'
                          machine (leave, the default), or do not make them (none). Remembered for this ship
 It never detaches while building, never waits for the pilot and never puts a Cargo Hold in a can."""
 import argparse, copy, json, os, re, sys, time
-import blueprint as B, shipbot, spots
+import blueprint as B, pieces, shipbot, spots
 from engine import Engine
 MODS = B.DATA["modules"]
 def load(f):
@@ -24,12 +24,15 @@ NO_SPOT = re.compile(r"no_fit|does not fit there|not a free anchor|list_fit_spot
 HOLDS = {"leave": "Build them and leave them in the crafter", "none": "Don't build them"}      # the setting, as a menu can show it
 too_big = lambda job: any((MODS.get(str(m.get("type_id"))) or {}).get("volume", 0) > B.HOLD_M3 for m in (job or {}).get("makes", []))      # fits in no hold: cannot be collected
 class Stuck(Exception): "the crafting waits for materials (only with skip)"
-class Halt(Exception): "the pilot has to look at something"
+class Changed(Exception): "the pilot ignored a part or picked other stats: queue again"
+Halt, Wait = pieces.Halt, pieces.Wait
 
 class Builder:
-    def __init__(self, plan, state_file, call, say=print, nap=time.sleep, joints=shipbot.JOINTS, skip=False, holds=None, engine=None, leave=(), minutes=240, keep=False, home=None):
+    def __init__(self, plan, state_file, call, say=print, nap=time.sleep, joints=shipbot.JOINTS, skip=False, holds=None, engine=None, leave=(), minutes=240, keep=False, home=None, before=(), goals=None, ignored=None):
         self.P, self.file, self.raw, self.nap, self.joints = plan, state_file, call, nap, joints
-        self.leave, self.minutes, self.keep, self.home = set(leave), minutes, keep, home or nap      # home: a pause Stop can't end, for what must not be left half done
+        self.ignored = ignored or set      # () -> names of modules the pilot doesn't want built
+        self.goals = goals or (lambda name: {})      # the stats picked for a part: {stat: weight}
+        self.before = list(before); self.leave, self.minutes, self.keep, self.home = set(leave), minutes, keep, home or nap      # home: a pause Stop can't end, for what must not be left half done
         self.new_engine = engine or (lambda call: Engine(call, lambda m: self.say("  " + m)))      # the app gives its own kind: its log, its Stop
         self.say = say; self._need = (0, {}); self.bad = {}; self.skip, self.passed = skip, set()
         self.S = load(state_file) if os.path.isfile(state_file) else {"ship": None, "nodes": {}}
@@ -76,7 +79,7 @@ class Builder:
         for m in sorted(self.P["modules"], key=lambda m: bool(m.get("by_hand"))):
             sec = self.nodes.get(m["node"]); hit = next((x for x in loose if x[:2] == (m["type_id"], sec) and (m.get("by_hand") or m.get("facing") == "port" or x[2] == self.spot_of(m))), None)
             if hit: loose.remove(hit); done.append(self.P["modules"].index(m))
-            elif later or not any(m is self.P["modules"][i] for i in self.S.get("later", [])): left.append(m)
+            elif m["name"] not in self.ignored() and (later or not any(m is self.P["modules"][i] for i in self.S.get("later", []))): left.append(m)
         if not self.S.get("detached") or any(x[1] in self.nodes.values() for x in loose): self.S["fitted"] = sorted(done)      # aboard the old ship after the cut there is nothing to see
         return left
     def waiting(self):
@@ -238,6 +241,11 @@ class Builder:
         def unneeded(items, *a, **k):      # the engine knows only what it makes right now, not the rest of the ship
             safe = self.still_needed(E, items); return drop([i for i in items if i["item_id"] not in safe], *a, **k)
         E.dump_leftovers = unneeded
+        pause, self.queued = E.wait, None
+        def unless_changed(s):      # its jobs go on, the new queue takes them over like after a Stop
+            if self.queued is not None and self.wishes() != self.queued: raise Changed()
+            pause(s)
+        E.wait = unless_changed
         if self.skip:
             wait, times = E.wait, [0]
             def unless_stuck(s):
@@ -246,6 +254,7 @@ class Builder:
                 wait(min(s, 10) if times[0] else s)
             E.wait = unless_stuck
         return E
+    def wishes(self): return sorted(self.ignored()), [(n, list(self.goals(n).items())) for n in sorted({x["name"] for x in self.P["sections"] + self.P["modules"]})]
     def still_needed(self, E, items):
         """item_ids of the stacks the rest of the ship will use: never thrown away to make room."""
         if time.time() - self._need[0] > 60:
@@ -253,7 +262,7 @@ class Builder:
             names, need, left, goal = [n for n in sec + mods if n not in self.passed], {}, None, E.goal
             try:
                 for n in dict.fromkeys(names):
-                    rid = E.find_target(n); E.goal = (E.out_name(rid), {}); _, _, left = E.plan(E.last_have, {}, rid, names.count(n), left)
+                    rid = E.find_target(n); E.goal = (E.out_name(rid), self.goals(n)); _, _, left = E.plan(E.last_have, {}, rid, names.count(n), left)
                     for what, q in E.plan_used.items(): need[what] = need.get(what, 0) + q
             finally: E.goal = goal
             self._need = (time.time(), need)
@@ -264,24 +273,27 @@ class Builder:
     def make(self, E, what, on_item=None):
         """what() = names still to be made, asked again after every time it got stuck."""
         while True:
-            have, q = {}, []; names = [n for n in what() if n not in self.passed]
+            self.queued = None; wishes = self.wishes(); have, q = {}, []; names = [n for n in what() if n not in self.passed]
             for i in self.read("list_cargo", "items")["items"]: have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
             for n in sorted(dict.fromkeys(names), key=lambda n: FIRST.index(n) if self.skip and n in FIRST else 9):
                 k = names.count(n) - (0 if any(s["name"] == n for s in self.P["sections"]) else int(have.get(n, 0)))
                 if k > 0: q.append((E.find_target(n), k))
             if self.skip and q: q = self.affordable(E, q)
             if not q: return
+            self.queued = wishes
             try:
-                if E.run_queue(q, self.minutes, self.keep, on_item=on_item) < len(q): raise Halt("the crafting stopped, see above")
+                if E.run_queue(q, self.minutes, self.keep, on_item=on_item, goals=[self.goals(E.out_name(rid)) for rid, _ in q]) < len(q): raise Halt("the crafting stopped, see above")
                 return
+            except Changed: self._need = (0, {}); self.say("your picks changed: queueing again")
             except Stuck:
                 n = E.out_name(q[E.at][0]); self.passed.add(n); self.say(f"SKIPPED {n}: not enough material after all")
                 if on_item: on_item()
+            finally: self.queued = None
     def affordable(self, E, q):
         """The part of the queue the material aboard covers, one piece at a time; what is left out uses nothing up."""
         _, have = E.read_cargo(); pend = E.pending_of(E.read_jobs(), ready=True); left, out = None, []
         for rid, qty in q:
-            E.goal = (E.out_name(rid), {}); k = 0
+            E.goal = (E.out_name(rid), self.goals(E.out_name(rid))); k = 0
             while k < qty:
                 _, missing, after = E.plan(have, pend, rid, k + 1, copy.deepcopy(left))      # from the same stock each time: pend counts a running job only once
                 if missing: break
@@ -290,7 +302,8 @@ class Builder:
             if k < qty: self.say(f"SKIPPED {qty - k} x {E.out_name(rid)}: short of " + ", ".join(f"{sh:,.0f} {w}" for w, sh, _, _ in missing[:3]))
         return out
     def pick_later(self):
-        h = self.read("list_sections", "exterior_modules"); self.S["later"] = B.over_limit(self.P["modules"], (h.get("exterior_limit") or B.EXTERIOR_CAP) - h["exterior_modules"])
+        h = self.read("list_sections", "exterior_modules"); self.todo(later=True); on, no = set(self.S.get("fitted") or []), self.ignored(); at = [i for i, m in enumerate(self.P["modules"]) if i not in on and m["name"] not in no]
+        self.S["later"] = [at[i] for i in B.over_limit([self.P["modules"][i] for i in at], (h.get("exterior_limit") or B.EXTERIOR_CAP) - h["exterior_modules"])]; self.S["without"] = sorted(no)
     def outline(self):
         self.check_ship()
         if "later" not in self.S: self.pick_later()      # only to show it: nothing is saved here
@@ -312,10 +325,21 @@ class Builder:
         p = self.P["place"]
         if self.P["sections"][0]["node"] not in self.nodes and p["connector_id"] not in secs.get(p["section_id"], {}).get("free_connectors", []):
             raise Halt("the place for the new ship is taken by now: make the plan again")
-        if "later" not in self.S:
+        if self.P["sections"][0]["node"] not in self.nodes: self.look_clear()
+        if "later" not in self.S or self.S.get("without", []) != sorted(self.ignored()):      # an ignored one leaves its outside spot to another
             self.pick_later()
+            if self.S["later"] and self.P.get("loose"): del self.S["later"]; raise Halt("your ship has too many modules by now for this piece: take some off, or plan the ship again")
             if any(self.P["modules"][i]["type_id"] == B.HATCH for i in self.S["later"]): del self.S["later"]; raise Halt("your ship has no outside spot left, not even for the new ship's Hatch")
         self.S["started"] = True; self.save()
+    def look_clear(self):
+        """An earlier piece still floats where this one goes: the pilot moves it, or turns the ship."""
+        near = None
+        for k in self.P.get("clear") or []:
+            s = self.before[k] if k < len(self.before) else {}
+            if s.get("joined") and self.before[0].get("new_ship"): s = {**self.before[0], "cut_dir": s.get("cut_dir")}      # it is part of the first one by now
+            near = near if near is not None else {o["item_id"]: o for o in self.read("list_nearby", "objects", distance=5000, skip_category_ids=[25])["objects"]}; o = near.get(s.get("new_ship"))
+            if o and not pieces.out_of_way(self.raw("get_direction", ball_id=int(o["ball_id"])), s.get("cut_dir"), self.P.get("reach_m") or 0):
+                raise Wait(f"piece {k + 1} floats where this one goes. Turn or move your ship so that side is free ({self.P.get('reach_m') or 0} m), or fly piece {k + 1} away. Mind that your ship doesn't swing into it")
     def finished(self):
         """Sections that were ready when a build was stopped: use them before making more."""
         for x in self.read("list_industry", "modules")["modules"]:
@@ -376,11 +400,11 @@ class Builder:
         mine = [x for x in self.modules() if (x.get("placement") or {}).get("section_id") in new]; left = self.todo()
         if self.holds == "none": left = [m for m in left if not m.get("by_hand")]
         return {"sections": len(new), "modules": len(mine), "fuel": sum((x.get("reserve_fuel") or {}).get("fuel", 0) for x in mine), "links_cut": d.get("links_cut") or 0,
-                "offline": [x["type_name"] + (f" ({x['offline_reason']})" if x.get("offline_reason") else "") for x in mine if not x.get("online")],
-                "missing": [m["name"] for m in left], "sections_missing": len(self.P["sections"]) - len(self.nodes), "no_way": any(m["type_id"] in (B.POD, B.HATCH) for m in left),
+                "offline": [x["type_name"] + (f" ({x['offline_reason']})" if x.get("offline_reason") else "") for x in mine if not x.get("online") and not self.P.get("loose")],
+                "missing": [m["name"] for m in left], "sections_missing": len(self.P["sections"]) - len(self.nodes), "no_way": not self.P.get("loose") and any(m["type_id"] in (B.POD, B.HATCH) for m in left), "loose": bool(self.P.get("loose")),
                 "hold_missing": any(m.get("by_hand") for m in left), "not_stored": [MODS[str(t)]["name"] for t in self.stowed()], "cargo_back": len(self.own_cargo())}
     def detach(self, go):
-        c = self.look_cut(); self.say(f"Would leave: {c['sections']} Sections and {c['modules']} modules. Fuel in the new ship: {c['fuel']:,.0f} kg" + ("" if c["fuel"] else " (it cannot fly yet)"))
+        c = self.look_cut(); self.say(f"Would leave: {c['sections']} Sections and {c['modules']} modules. Fuel in the new ship: {c['fuel']:,.0f} kg" + ("" if c["fuel"] or c["loose"] else " (it cannot fly yet)"))
         if c["links_cut"]: self.say(f"{c['links_cut']} module links would be cut")
         if c["offline"]: self.say("Offline in the new ship: " + ", ".join(c["offline"]))
         if c["cargo_back"]: self.say(f"{c['cargo_back']} stacks of your cargo lie in the new ship's hold; they are moved back to your ship before the cut")
@@ -403,9 +427,28 @@ class Builder:
         self.S["detached"] = True; self.save(); self.say("DETACHED: the new ship floats beside you")
         for _ in range(6):
             new = [i for i, o in near().items() if i not in old and o.get("type_name") == "Assembly"]
-            if len(new) == 1: self.S["new_ship"] = new[0]; self.save(); break
+            if len(new) == 1:
+                self.S["new_ship"] = new[0]; o = near().get(new[0]); d = pieces.bearing(self.raw("get_direction", ball_id=int(o["ball_id"]))) if o else None
+                if d: self.S["cut_dir"] = d
+                self.save(); break
             self.nap(4)
         if self.waiting(): self.say("Its stored outside modules still have to be fitted: " + ", ".join(f"{n} x {MODS[str(t)]['name']}" for t, n in self.waiting().items()))
+
+    def grounded(self):
+        """Why the ignored parts keep this piece from flying, or ""."""
+        return pieces.grounded(self.P["modules"], self.ignored()) if not self.P.get("loose") else ""
+    def ready(self, flies):
+        """Before the cut when nobody watches it: only a piece that has all of its plan. flies = it has to dock to others afterwards."""
+        if flies and self.grounded(): raise Halt(self.grounded())
+        c = self.look_cut()
+        if c["no_way"]: raise Halt("it has no Command Pod or no Hatch yet: not detaching")
+        if c["sections_missing"]: raise Halt(f"{c['sections_missing']} Sections are not attached yet: not detaching")
+        if c["hold_missing"]: raise Wait("a Cargo Hold waits for you to fit it by hand, then I detach")
+        if c["missing"]: raise Halt(f"{len(c['missing'])} modules are not fitted ({', '.join(dict.fromkeys(c['missing']))}): not detaching by myself. Ignore them, or press Detach yourself")
+        if c["not_stored"]: raise Halt(f"{', '.join(c['not_stored'])} has to wait in the new ship's Cargo Hold, and it has none: not detaching. Ignore it, or build the Cargo Hold")
+        if flies and not c["fuel"]:
+            self.say("No fuel in it yet: filling the tanks from your cargo"); self.engine().refuel_all()
+            if not self.look_cut()["fuel"]: raise Wait("it has no fuel, and it has to fly to the other pieces: load fuel into it, then I detach")
 
     # ---------- after the cut ----------
     def hop(self, ship):
@@ -421,7 +464,7 @@ class Builder:
         self.say("To fit aboard the new ship: " + (", ".join(names) or "nothing"))
         if not names or not go: return
         if self.read("get_ship_state", "ship_item_id")["ship_item_id"] not in (self.S["ship"], self.S["new_ship"]): raise Halt("you are in another ship than these two")
-        if any(s.get("pilot_name") or s.get("npc") or s.get("targeting_me") for s in self.read("list_ships", "ships")["ships"]): raise Halt("somebody is near: not leaving your ship empty")
+        if any(s.get("pilot_name") or s.get("npc") or s.get("targeting_me") for s in self.read("list_ships", "ships")["ships"]): raise Wait("somebody is near: not leaving your ship empty")
         try:
             self.hop(self.S["new_ship"]); self.fit_all(later=True); left = self.todo(later=True)
             self.say("Everything is fitted" if not left else "Not fitted: " + ", ".join(m["name"] for m in left))

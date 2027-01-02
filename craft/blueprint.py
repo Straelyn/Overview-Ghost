@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 with open(os.path.join(HERE, "blueprint-data.json"), encoding="utf8") as _f: DATA = json.load(_f)
 SECTION_CAP, MODULE_CAP, EXTERIOR_CAP, PLAN_SECTIONS, HOLD_M3 = 32, 200, 15, 8, 352.9   # biggest single ship hold
 FACING = {(0, 0): "up", (180, 0): "down", (0, 90): "x+", (0, 270): "x-", (270, 0): "y+", (90, 0): "y-"}
-POD, HATCH, LOOT_ONLY = 95323, 98838, {95778}
+POD, HATCH, HOLD, LOOT_ONLY = 95323, 98838, 98308, {95778}
 
 def parse(text):
     """link, code or JSON -> {sections: {node: type}, joins: [[a, ca, b, cb, deg]], modules: [...], root}"""
@@ -100,10 +100,14 @@ def steps(b):
     return order, mods, free, bad
 
 def over_limit(mods, room):
-    """Indexes of the outside modules that have to wait until after the cut. The Hatch stays (no boarding without it); guns wait first, then small ones."""
+    """Indexes of the outside modules that have to wait until after the cut. The Hatch stays (no boarding without it); guns wait first, then small ones.
+    Inside modules never wait (pilot, 2027-01-02): with too many of them the ship is built in pieces."""
     out = [i for i, m in enumerate(mods) if "facing" in m]
     out.sort(key=lambda i: (mods[i]["type_id"] != HATCH, DATA["modules"][str(mods[i]["type_id"])]["group"] == "Weapon", -(DATA["modules"][str(mods[i]["type_id"])]["volume"] or 0), i))
     return sorted(out[max(0, room):])
+def stowable(mods, wait):
+    """Whether what waits fits in the new ship's own Cargo Holds."""
+    return sum(DATA["modules"][str(mods[i]["type_id"])]["volume"] or 0 for i in wait) <= .9 * 349.8 * sum(m["type_id"] == HOLD for m in mods)
 
 def show(name, b):
     order, mods, free, bad = steps(b)

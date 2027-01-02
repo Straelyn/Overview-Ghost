@@ -1024,7 +1024,7 @@ function rowMenu(e){
   showMenu(e);
 }
 // land 10 to 100 km from anything: near by it Leaps at once, farther it casts, and the menu shows the cost first
-const warpRow = ref => `<div class="mrow warp"><span class="ml">Warp to</span>${WARP_KM.map(k=>`<button class="mi" data-k="warp" data-w="${esc(ref)}" data-km="${k}" ${((data && data.job) || {}).running?'disabled':''} title="Land ${k} km from it">${k}${k===100?' km':''}</button>`).join('')}</div>`;
+const warpRow = ref => `<div class="mrow warp"><span class="ml">Cast to</span>${WARP_KM.map(k=>`<button class="mi" data-k="warp" data-w="${esc(ref)}" data-km="${k}" ${((data && data.job) || {}).running?'disabled':''} title="Land ${k} km from it. The cost shows first. Under 400 km it Leaps instead">${k}${k===100?' km':''}</button>`).join('')}</div>`;
 let warpN = 0;
 async function warpPick(ref, km, at){
   const n = ++warpN; msg('checking the way…','run');
@@ -1036,7 +1036,7 @@ async function warpPick(ref, km, at){
   if (!can && !r.leap){ msg("can't cast: "+q.why, 'bad'); $('msg').title = q.why; return; }
   delete menu.dataset.b; warpGo = go;
   const bad = can ? q.risks : ["can't cast: "+q.why];
-  menu.innerHTML = `<div class="mh">Warp to ${esc(r.name)}</div><div class="mt ${bad.length?'bad':''}">${esc([bad.length && (can?'Careful: ':'')+bad.join('; '), can && cost].filter(Boolean).join(' · '))}</div>`+
+  menu.innerHTML = `<div class="mh">Cast to ${esc(r.name)}</div><div class="mt ${bad.length?'bad':''}">${esc([bad.length && (can?'Careful: ':'')+bad.join('; '), can && cost].filter(Boolean).join(' · '))}</div>`+
     `<button class="mi" data-k="warpgo">${!can ? 'Leap there instead' : bad.length ? 'Cast anyway' : 'Cast'}</button><button class="mi" data-k="warpno">Cancel</button>`;
   showMenu(at); setTimeout(()=>{ if (n===warpN && menu.querySelector('[data-k="warpgo"]')) closeMenu(); }, 20000);
 }

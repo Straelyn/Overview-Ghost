@@ -390,8 +390,8 @@ REASONS = {
     "no_autohelm": "Approach needs an auto-approach module fitted and online",
     "not_approachable": "this can't be approached",
     "unresolved": "not resolved yet: fly closer or scan it",
-    "warp_replaced": "warp is gone: casting replaces it",
-    "too_close": "too close to warp (needs 10,000 km)",
+    "warp_replaced": "casting does this now",
+    "too_close": "too close to cast",
     "not_locked": "it isn't locked",
     "not_paired": "not paired with the game yet: press Pair, then click Allow in the game",
     "game_not_found": "EVE Frontier isn't running, or Ghost Protocol is off (game Settings > GHOST PROTOCOL > Allow external programs)",
@@ -1415,7 +1415,7 @@ def seen_at(ball):
     return [me[i] + d["direction"][i] * cd for i in range(3)], max(0.0, cd - d["distance"])
 
 
-# ---------- warp to: land a chosen distance from anything ----------
+# ---------- Cast to (right-click; warp_* in the code, there is no warp in the game): land a chosen distance from anything ----------
 WARP_KM = range(10, 101, 10)
 WARP_DONE_M = 3000        # after a Leap: near enough
 
@@ -1476,7 +1476,7 @@ def warp_cmd(cmd, req):
         return {"near": False, "leap": far <= GOTO_MAX_M, "name": p["name"], "quote": q}
     if job["running"]:
         return {"code": "busy", "message": "already travelling: Stop first"}
-    job.update(running=True, stop=False, status=f"warp to {p['name']}")
+    job.update(running=True, stop=False, status=f"going to {p['name']}")
     if str(ref).startswith("ball:") and far <= CAST_MIN_M and math.dist(me, p["thing"]) - p["skin"] > km * 1000:
         go, args = leap_to, (str(ref)[5:], km * 1000.0)      # follows it if it moves
     else:
@@ -1505,7 +1505,7 @@ def warp_to(p):
                 return
             d = off()
             if why and d > GOTO_MAX_M:
-                return jlog(f"can't warp to {p['name']}: {why}")
+                return jlog(f"can't cast to {p['name']}: {why}")
             if why:
                 jlog(f"no cast ({why}): Leaping instead")
             elif d <= LEAP_MIN_M or d > GOTO_MAX_M:

@@ -847,6 +847,11 @@ def idle_poll():
         time.sleep(2)
 
 
+def background():
+    """What goes on beside the page. Ghost Suite starts this too, so a new one belongs here and nowhere else."""
+    for fn in (idle_poll, can_loop, SHIPS.needs_loop): threading.Thread(target=fn, daemon=True).start()
+
+
 def plan_view():
     """The plan with each step's progress: the Plan tab checks steps off while the queue is built."""
     P = work["plan"]
@@ -937,12 +942,13 @@ class H(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/state":
             return self._send(200, json.dumps({
-                "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "ship": aboard["name"], "character": client["name"], "t": view["t"],
+                "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "moving": HUB.moving(), "ship": aboard["name"], "character": client["name"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "ended": work.get("ended", 0), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "ships": SHIPS.view(), "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "eta": eta_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
+        if path == "/ship3d": return self._send(200, json.dumps(SHIPS.scene()))
         if path == "/fuel":
             return self._send(200, json.dumps(HUB.fuel()))
         if path == "/cargo":
@@ -1036,8 +1042,7 @@ SHIPS = Ships(sys.modules[__name__])
 
 
 def start():
-    threading.Thread(target=idle_poll, daemon=True).start()
-    threading.Thread(target=can_loop, daemon=True).start()
+    background()
     threading.Thread(target=updater.watch, daemon=True, args=(DATA, lambda info: log(f"update {info['tag']} is on GitHub: click Update"))).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

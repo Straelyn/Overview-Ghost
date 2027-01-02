@@ -12,7 +12,9 @@ Every round of a build:
   4. stop when the target is in cargo, or when nothing can move and ore is missing (it says which)
 When a collect is refused for room, leftovers nobody in the plan needs (Olivine, Pyroxene...) go into ONE can.
 """
+import eta
 import copy, json, math, re, time, threading, zlib
+import oremix
 from stats import weights as stat_weights
 
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
@@ -59,8 +61,18 @@ def found_in(ore):
 
 class Ref(list):
     """The refines that give a missing material [(amount per ore unit, recipe, ore, material, rift note)], plus the other
-    materials the input takes, best first: others = [(material, short, Ref, stat changes against the planned one)]."""
-    others = ()
+    materials the input takes, best first: others = [(material, short, Ref, stat changes against the planned one)].
+    need / pool = how much of the material the input takes in all, and how much of it you carry or can refine from what you carry."""
+    others, need, pool = (), 0.0, 0.0
+
+
+def still_short(rows):
+    """What several inputs are short of one material together, rows = [(short, Ref)]. What you carry counts once, not once per input."""
+    if len(rows) == 1 or not all(r.need for _, r in rows): return sum(sh for sh, _ in rows)
+    return max(sum(r.need for _, r in rows) - min(r.pool for _, r in rows), 0)
+
+
+HARD = {2: 1, 1: 5, 0: 50}      # by ore_tier: pocket ores and salvage are harder to find than rocks you can see
 
 
 # Outputs whose amount depends on the rock the ore came from, and can be nothing (game data, recipeoutputyield*).
@@ -724,7 +736,7 @@ class Engine:
                 short = trials[n][0]
                 if short <= 1e-6: return 0
                 # units of ore, with pocket ores and salvage weighted as harder to find than rocks you can see
-                hard = lambda ore: {2: 1, 1: 5, 0: 50}[ore_tier(ore)]
+                hard = lambda ore: HARD[ore_tier(ore)]
                 return min((hard(ore) * short / y for y, _, ore in ref.get(n, [])), default=1e15 + short)
             level = lambda n: -round(Q.get(n, -9) / 0.005) if Q else 0      # better materials first, in half-percent steps
             order = lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n])
@@ -750,7 +762,10 @@ class Engine:
                     if a != b: self.mixed.append({"part": part, "use": a, "runs": k, "of": runs, "rest": b})
                     return a
             chose(T)
-            refs = lambda n: Ref((y, r_id, ore, n, "") for y, r_id, ore in ref.get(n, []))
+            def refs(n):
+                r = Ref((y, r_id, ore, n, "") for y, r_id, ore in ref.get(n, [])); r.need = qn(n)
+                r.pool = have_t[n] + sum(b["runs"] * b["out"][n][0] for r_id in {x[1] for x in ref.get(n, [])} for b in batches[r_id] if n in b["out"] and not (b["out"][n][1] & traits))
+                return r
             change = lambda n: self.statbook.compare(item, rid, slot, T, n, picks) if Q and n in sid and T in sid else []
             up = sorted((n for n in Q if n != T and n in can_get + ready and Q[n] > Q.get(T, -9) + 0.01), key=lambda n: (level(n),) + order(n))
             if up and T in Q:
@@ -854,7 +869,7 @@ class Engine:
 
     def can_run(self, rid, have):
         """How many runs the cargo covers right now (not counting pending)."""
-        n = 10 ** 9
+        n, first = 10 ** 9, {}
         for inp in self.REC[rid]["inputs_per_run"]:
             if inp["per_run"] <= 0: continue
             if inp.get("type_id"): h = have.get(inp["name"], 0) / inp["per_run"]
@@ -864,8 +879,23 @@ class Engine:
                 w = self.want_type.get((rid, inp["name"]))      # the plan chose a material for its stats: wait for that one
                 by = {t: q / self.kg(inp, t, inp["per_run"]) for t, q in by.items()}      # runs
                 h = by.get(w, 0) if w else max(by.values(), default=0)      # (still refining, or to be mined), never settle for another
+                T = w or max(by, key=by.get, default=None)
+                if T in first and h >= 1:      # one material for two inputs (Girder: Nickel-iron for both metals): it is there only once
+                    a = first[T]; other = 0 if w else max((v for t, v in by.items() if t not in a["kinds"]), default=0)
+                    h = min(h, max(other, self.both(a, inp, rid, T)))
+                elif T: first[T] = {"inp": inp, "kinds": {t["type_name"] for t in inp.get("qualifying_types", [])}}
             n = min(n, int(h + 1e-9))
         return n
+
+    def both(self, a, inp, rid, T):
+        """Runs that one material covers for two inputs. The stacks named go to the first, so whole stacks have to be left for the second."""
+        ok1, ok2 = self.eligible_ids(rid, a["inp"]), self.eligible_ids(rid, inp); k1, k2 = (self.kg(i, T, i["per_run"]) for i in (a["inp"], inp))
+        S = sorted((i for i in self.items if i["type_name"] == T and i["quantity"] > 1e-6), key=lambda i: -i["quantity"])
+        mine, rest, most = 0, sum(i["quantity"] for i in S if i["item_id"] in ok2), 0
+        for i in [i for i in S if i["item_id"] in ok1][:STACK_CAP]:
+            mine += i["quantity"]; rest -= i["quantity"] if i["item_id"] in ok2 else 0
+            most = max(most, min(mine / k1, rest / k2))
+        return most
 
     def lost_of(self, rid, ids):
         """{material: traits} the output of these ore stacks lacks, from the previews already read."""
@@ -917,14 +947,16 @@ class Engine:
         ups = every material better than T, best first: [(material, short, Ref, stat changes against T)]."""
         old = next((b for b in self.better if b["key"] == (rid, inp["name"]) and b["use"] == T and b["better"] == B), None)
         if old:      # the same recipe planned in two places: one warning, with both amounts
-            more = {n: sh for n, sh, _, _ in ups}
-            old["need"] += q; old["short"] += more[B]; old["ups"] = [(n, sh + more.get(n, 0), r, st) for n, sh, r, st in old["ups"]]; return
+            more = {n: (sh, r) for n, sh, r, _ in ups}
+            for n, sh, r, _ in old["ups"]: old["seen"].setdefault(n, [(sh, r)])
+            for n, row in more.items(): old["seen"].setdefault(n, []).append(row)
+            old["need"] += q; old["ups"] = [(n, still_short(old["seen"][n]), r, st) for n, sh, r, st in old["ups"]]; old["short"] = still_short(old["seen"][B]); return
         self.better.append({"key": (rid, inp["name"]), "part": self.REC[rid]["name"], "input": re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]),
-                            "use": T, "better": B, "need": q, "have": have, "short": ups[0][1], "stats": ups[0][3], "ups": ups})
+                            "use": T, "better": B, "need": q, "have": have, "short": ups[0][1], "stats": ups[0][3], "ups": ups, "seen": {}})
 
     def better_view(self):
         """The last plan's warnings for the page, each with the regoliths (and loot) that would fix it."""
-        return [dict({k: v for k, v in b.items() if k not in ("key", "ups")}, **self.options(b["ups"], self.items)) for b in self.better]
+        return [dict({k: v for k, v in b.items() if k not in ("key", "ups", "seen")}, **self.options(b["ups"], self.items)) for b in self.better]
 
     MIN_OPTIONS = 3      # the shopping list shows at least this many regoliths for everything, when that many exist
     ALSO = 2             # a regolith that covers the same need with up to this many times the units is worth mining too
@@ -990,29 +1022,34 @@ class Engine:
         out["fetch"] = sorted(({"name": n, "q": q} for n, q in fetch.items() if q > 1e-6), key=lambda r: r["name"].lower())
         return out
 
-    def shopping(self, missing, items):
-        """Ore to mine for everything still short, after what is in cargo. One unit of ore gives all its
-        materials at once, so pick the fewest ores that cover every shortfall: rocks you can see first
-        (pocket ores like Noble only when nothing else gives it), then the ore covering most shortfalls."""
-        need, cant, per, notes, others = [], [], {}, {}, {}
+    def shopping(self, missing, items, only=None):
+        """Ore to mine for everything still short, after what is in cargo. What different jobs need of one material is added up,
+        and one unit of ore gives all its materials at once, so the picks cover all of it together with the least digging:
+        rocks you can see first, pocket ores like Noble where nothing else does, loot only for what no rock gives."""
+        need, lack, asks, gives, rids, per, notes = {}, {}, {}, {}, {}, {}, {}
         for what, short, hint, ref in missing:
-            (need if ref else cant).append((what, short, {r[2]: r[0] for r in ref} if ref else {}))      # ore -> amount per UNIT of ore
-            for n, sh2, r2, st in getattr(ref, "others", ()):      # other materials the same input takes, for more options
-                o = others.setdefault(what, {}).setdefault(n, [0, r2, st]); o[0] += sh2
-            for y, rid, ore, T, rift in ref or []:
-                per[ore] = self.REC[rid]["inputs_per_run"][0]["per_run"]
-                notes.setdefault((ore, what), rift if rift else self.varies_note(rid, ore, T))
+            if not ref: lack[what] = lack.get(what, 0) + short; continue
+            m = ref[0][3]; need[m] = need.get(m, 0) + short; asks.setdefault(m, []).append(ref)
+            for y, rid, ore, T, rift in ref:
+                if y <= 0: continue
+                if y > gives.setdefault(ore, {}).get(m, 0): gives[ore][m] = y
+                per[ore], rids[ore] = self.REC[rid]["inputs_per_run"][0]["per_run"], rid
+                if rift or (ore, m) not in notes: notes[(ore, m)] = rift or self.varies_note(rid, ore, T)
+        for m in [m for m in need if not any(m in g for g in gives.values())]: lack[m] = lack.get(m, 0) + need.pop(m)
+        def others(m):      # other materials that every one of these inputs takes, for more options
+            sets = [{n: (sh2, r2, st) for n, sh2, r2, st in getattr(r, "others", ())} for r in asks[m]]
+            return [(n, still_short([x[n][:2] for x in sets]), sets[0][n][1], sets[0][n][2] if len(sets) == 1 else []) for n in sets[0] if all(n in x for x in sets)]
         def ore_units(ore, sh, y):      # whole runs only (Crude Matter goes in 30 at a time)
             return int(math.ceil(sh / (y * per[ore]) - 1e-9) * per[ore])
+        only_loot = {m for m in need if not any(m in g and ore_tier(o) for o, g in gives.items())}
+        use = {o: g for o, g in gives.items() if ore_tier(o) or only_loot & set(g)}
+        if only and all(any(m in use[o] for o in only & set(use)) for m in need): use = {o: g for o, g in use.items() if o in only}      # keep to the ores of a bigger list
+        mined = oremix.mix(need, use, {o: HARD[ore_tier(o)] for o in use}, per)
         picks = []
-        while need:
-            cands = {ore for _, _, ys in need for ore in ys}
-
-            def score(ore):
-                cov = [(w, sh, ys) for w, sh, ys in need if ore in ys]
-                units = max(ore_units(ore, sh, ys[ore]) for w, sh, ys in cov)
-                return (ore_tier(ore), len(cov), -units), cov, units
-            ore = max(sorted(cands), key=lambda o: score(o)[0]); _, cov, units = score(ore)
+        for ore, units in sorted(mined.items(), key=lambda kv: (-kv[1], kv[0])):
+            units, part = int(math.ceil(units - 1e-9)), {m: min(units * y, need[m]) for m, y in gives[ore].items()}      # a tenth of the need is worth naming; of a small help, the biggest
+            top = max(part, key=lambda m: part[m] / need[m])
+            cov = [(m, q, {o: g[m] for o, g in gives.items() if m in g}) for m, q in sorted(part.items(), key=lambda kv: -kv[1] / need[kv[0]]) if q >= need[m] / 10 or m == top]
             alt = {}      # what else would do: {ore: (units, what it covers)}
             for w, sh, ys in cov:
                 for o2, y in ys.items():
@@ -1026,18 +1063,17 @@ class Engine:
                 v = self.unit_m3(r["ore"], items); r["m3"] = r["units"] * v if v else None
             if len(cov) == 1 and len(alts) < self.MIN_OPTIONS - 1:      # few regoliths give this material: other materials the input takes
                 w = cov[0][0]
-                alts += self.options([(n, sh2, r2, st) for n, (sh2, r2, st) in others.get(w, {}).items()], items,
+                alts += self.options(others(w), items,
                                      skip=[ore] + [r["ore"] for r in alts])["options"]
             also = [{"ore": r["ore"], "units": r["units"]} for r in rows if not r["only"] and ore_tier(r["ore"]) > 0      # about as good, for Mine and the marks:
                     and r["units"] <= self.ALSO * units and r["ore"] not in {a["ore"] for a in alts}]                    # the rock you are at may do
             v = self.unit_m3(ore, items)
-            picks.append({"also": also, "ore": ore, "units": units, "m3": units * v if v else None,
+            picks.append({"also": also, "ore": ore, "rid": rids[ore], "units": units, "m3": units * v if v else None,
                           "rocks": found_in(ore),
                           "note": "; ".join(dict.fromkeys(notes[(ore, w)] for w, _, _ in cov if notes.get((ore, w)))),
                           "covers": [{"what": w, "short": sh} for w, sh, ys in cov],
                           "alts": alts, "loot": loot})
-            need = [n for n in need if ore not in n[2]]
-        return {"ores": picks, "cant": [{"what": w, "short": sh} for w, sh, _ in cant]}
+        return {"ores": picks, "cant": [{"what": w, "short": sh} for w, sh in lack.items()]}
 
     # ---------- plan a whole queue against one cargo ----------
     def plan_queue(self, queue, goals=None, opens=()):
@@ -1344,7 +1380,7 @@ class Engine:
             for i in x["stacks"]: by.setdefault(i.get("type_name"), []).append(i["quantity"])
             enough = {n for n, q in by.items() if sum(sorted(q, reverse=True)[:STACK_CAP]) >= x["per_run"] * runs - 1e-9}
             x["stacks"] = [i for i in x["stacks"] if i.get("type_name") in enough]
-        inps = [x for x in inps if x["stacks"]]
+        unnamed = [x["name"] for x in inps if not x["stacks"] and not x.get("type_id")]; inps = [x for x in inps if x["stacks"]]
         if auto and not self.fills_right(mod, rid, runs, list(dict.fromkeys(x for inp in inps for x in cover(inp))), auto, type_of):
             return self.pick_best(mod, rid, runs, False)      # asked before comparing any stacks, or all of that is done twice
         for i, inp in enumerate(inps):
@@ -1406,6 +1442,12 @@ class Engine:
             self.say(f"   best {name}: {what} (of {max(tried, len(cands))} tried{': ' + diff if diff else ''})")
             pick += ids
         pick = list(dict.fromkeys(pick))
+        for inp in full.get("inputs_per_run", []):      # what is left unnamed has to fill the rest: if the best stacks leave too little, the biggest (fewest) ones
+            if inp["name"] not in unnamed: continue
+            left = {}
+            for x in inp.get("stacks", []):
+                if str(x["item_id"]) not in pick: left[x.get("type_name")] = left.get(x.get("type_name"), 0) + x["quantity"]
+            if max(left.values(), default=0) < inp["per_run"] * runs - 1e-9: pick = list(dict.fromkeys(x for i in inps for x in cover(i))); break
         if auto and not self.fills_right(mod, rid, runs, pick, auto, type_of): return self.pick_best(mod, rid, runs, False)      # it would not: name what can be named
         for n, w in auto.items(): self.say(f"   {re.sub(r'^Any item carrying.*?[·:] *', '', n)}: {w} too (the game fills it in)")
         return pick
@@ -1464,12 +1506,13 @@ class Engine:
             if self._lend:      # one kept for the current item takes only what it can finish before that needs it, and is the last choice
                 free = [(ft, m, mx if m not in self._lend else min(mx, int(self._lend[m] // max(r.get("run_seconds") or 1e9, 0.1)))) for ft, m, mx in free]
                 free = sorted((f for f in free if f[2] >= 1), key=lambda f: f[1] in self._lend)
+            makers = {m for ft in r["facs"] for m in self.FAC.get(ft, [])} - self.far - set(self.OFF) - set(self.skip)
             while n > 0 and free:
                 self.check()
                 ft, mod, mx = free.pop(0)
                 if one and mx < n: continue                                   # this facility can't take it in one job
                 least = math.ceil(MIN_JOB_S / max(r.get("run_seconds") or MIN_JOB_S, 0.1))      # shorter jobs take longer to set up than to run
-                k = n if one else max(1, min(mx, n, max(least, -(-n // (len(free) + 1)))))   # an even share, capped by the facility's max runs
+                k = n if one else max(1, min(mx, n, max(least, eta.fair(n, r.get("run_seconds") or 0, [0] * len(free) + [self.left_of(o) for o in makers if o != mod and self.left_of(o) > 0]))))   # an even share, capped by the facility's max runs
                 ids = self.pick_for(mod, rid, k, n)
                 res = self.start_job(mod, rid, k, ids)
                 cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None

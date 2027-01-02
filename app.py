@@ -122,6 +122,11 @@ def open_craft():
 def closing():
     craft["quit"] = True
     craft_save()
+    for w in (craft["win"], main):                # out of sight at once: letting go of a slow game can take seconds
+        try:
+            w and w.hide()
+        except Exception:
+            pass
     suite.shut_down()
 
 

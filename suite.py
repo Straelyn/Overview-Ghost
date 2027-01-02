@@ -391,8 +391,7 @@ cr.H = CraftPage
 
 def start_craft():
     SAINTS.link.start()
-    threading.Thread(target=cr.idle_poll, daemon=True).start()
-    threading.Thread(target=cr.can_loop, daemon=True).start()          # "on board: enough for N" in the queue
+    cr.background()          # regular reads, "on board: enough for N", what the ship on the Shipyard page still takes
     srv = cr.ThreadingHTTPServer(("127.0.0.1", CR_PORT), cr.H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=tidy_loop, daemon=True).start()
@@ -406,4 +405,5 @@ def shut_down():
             if not cr.work["running"]:
                 break
             time.sleep(0.1)
-    cr.gp.restart(); ov.gp.restart()
+    links = [g for g in (cr.gp.own, ov.main_gp, ov.urgent.gp, *list(ov.action_gps)) if g]
+    loader.let_go(lambda: (cr.gp.restart(), ov.gp.restart()), links)

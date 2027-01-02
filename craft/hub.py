@@ -7,6 +7,7 @@ import re, threading, time
 
 TOOK_LONG = re.compile(r"timeout|timed out|deadline|may or may not")
 LOOT_M, NEAR_M, NEAR_MAX = 2500, 10000, 8
+FEW, PACE_S, FULL_N = 5, 0.3, 8      # more stacks than this go in the background; a breath between two, so a build gets its turn; this many that don't fit in a row = full
 
 
 def short(r, n=220):
@@ -20,6 +21,7 @@ class Hub:
         self.lock = threading.Lock()          # one click at a time
         self.own = None                       # a hold read here during a build (the engine's books are left alone)
         self.near = {"t": 0, "places": [], "error": None}
+        self.mv = None                        # a big move going on in the background, see many()
         self.recipes = {}                     # facility -> its recipes, for a type the engine does not follow
 
     def call(self, cmd, **a):
@@ -34,6 +36,7 @@ class Hub:
     def reset(self):
         """Another character or ship: nothing here is about it."""
         self.own = None; self.s.E.hold = None; self.recipes = {}
+        if self.mv: self.mv["stop"] = True
         self.near = {"t": 0, "places": [], "error": None}
 
     @staticmethod
@@ -133,7 +136,7 @@ class Hub:
     # ---------- cargo ----------
     def move(self, q):
         """Stacks to a container of this ship, or into a storage nearby; part of one with quantity."""
-        ids, to = [str(i) for i in (q.get("items") or [])][:200], str(q.get("to") or "")
+        ids, to = [str(i) for i in (q.get("items") or [])], str(q.get("to") or "")
         if not ids: raise ValueError("pick something to move first")
         near = to.startswith("near:") and self.place(to[5:])
         if near and near["kind"] != "storage":
@@ -142,6 +145,15 @@ class Hub:
         if not near:
             box = next((b for b in self.hold()[1] if str(b["container_id"]) == to), None)
             if not box: raise LookupError("that container isn't on this ship")
+        self.free_hands()
+        if len(ids) > FEW:
+            by = {str(i["item_id"]): i for i in self.hold()[0]}; rows = [by[i] for i in ids if i in by and not (box and str(by[i].get("container_id")) == to)]
+            if not rows: return {"note": "it is already there"}
+            size, tight = sum(i.get("volume") or 0 for i in rows), ""
+            if box and box.get("free") is not None and size > box["free"] + .01: tight = f". Only {box['free']:,.0f} m³ of its {size:,.0f} m³ fits"
+            send = (lambda i: self.call("put_in_storage", ball_id=near["ball"], item_id=i, quantity=0)) if near else (lambda i: self.call("move_to_container", container_id=box["container_id"], item_id=i, quantity=0))
+            here = (lambda i: str(i) not in {str(x["item_id"]) for x in self.hold()[0]}) if near else (lambda i: any(str(x["item_id"]) == str(i) and str(x.get("container_id")) == to for x in self.hold()[0]))
+            return self.many("move", "moved", [(i["item_id"], i["type_name"]) for i in rows], send, here, near["name"] if near else box.get("name") or "the container", bool(near), tight)
         done, bad = 0, []
         for iid in ids:
             i = self.item(iid); part = self.amount(q.get("quantity"), i["quantity"], i.get("unit")) if len(ids) == 1 else 0
@@ -156,10 +168,14 @@ class Hub:
 
     def take(self, q):
         """Stacks out of a storage, can, wreck or dock hold nearby into the ship's cargo."""
-        p = self.place(q.get("from")); ids = [str(i) for i in (q.get("items") or [])][:200]
+        p = self.place(q.get("from")); ids = [str(i) for i in (q.get("items") or [])]
         if p["kind"] == "smart": raise ValueError("taking from a Smart Storage Unit needs your wallet: do that in the game")
         if not ids: raise ValueError("pick something to take first")
-        have = {i["id"]: i for i in p["items"]}; done, bad = 0, []
+        have = {i["id"]: i for i in p["items"]}; done, bad = 0, []; self.free_hands()
+        if len(ids) > FEW:
+            send = (lambda i: self.call("take_from_dock", item_id=i)) if p["kind"] == "dock" else (lambda i: self.call("take_from_storage" if p["kind"] == "storage" else "take_from_container", ball_id=p["ball"], item_id=i, quantity=0))
+            gone = lambda i: not any(x["id"] == str(i) for y in self.near["places"] if y["id"] == p["id"] for x in y["items"])
+            return self.many("take", "took", [(int(i), have[i]["name"]) for i in ids if i in have], send, gone, "your cargo", True)
         for iid in ids:
             i = have.get(iid)
             if not i: bad.append("a stack that isn't there any more"); continue
@@ -171,6 +187,51 @@ class Hub:
             bad.append(f"{i['name']}: {short(r, 140)}") if r.get("code") else None
             done += not r.get("code")
         return self.tally("took", done, bad, True)
+
+    # ---------- many stacks: in the background, one after the other ----------
+    def free_hands(self):
+        m = self.mv
+        if m and not m["end"]: raise ValueError(f"still moving: {m['at']} of {m['n']} stacks. Stop that first")
+    def many(self, what, verb, rows, send, here, to, near, tight=""):
+        """The game moves one stack per order, so a full hold takes minutes. send(id) moves one, here(id) = it has arrived by the newest read."""
+        m = self.mv = {"what": what, "verb": verb, "n": len(rows), "at": 0, "done": 0, "to": to, "t": time.time(), "stop": False, "end": 0, "text": "", "bad": False}
+        threading.Thread(target=self.carry, args=(m, rows, send, here, near), daemon=True).start()
+        return {"note": f"moving {len(rows)} stacks to {to}{tight}"}
+    def carry(self, m, rows, send, here, near):
+        bad, unsure, tight, why, ship = [], [], 0, "", self.s.aboard.get("id")
+        def go(rows, last=False):
+            nonlocal tight, why
+            for i, name in rows:
+                if m["stop"] or self.s.aboard.get("id") != ship: why = "stopped"; return
+                r = send(i); text = f"{r.get('code')} {r.get('message')}".lower() if r.get("code") else ""
+                if not last: m["at"] += 1
+                if not r.get("code"): m["done"] += 1; tight = 0
+                elif TOOK_LONG.search(text) and not last: unsure.append((i, name))      # it may have worked: seen at the end
+                elif r["code"] in ("offline", "not_paired", "scope_denied", "game_not_found"): why = short(r, 140); return
+                elif "already_there" in text or "unknown_item" in text or "already in" in text: pass      # a build used it up, or it went there with another
+                else:
+                    bad.append(f"{name}: {short(r, 140)}"); tight = tight + 1 if re.search(r"fit|room|space|full|capacity", text) else 0
+                    if tight >= FULL_N: why = f"{m['to']} is full"; return
+                time.sleep(PACE_S)
+        def look():
+            self.read_hold()
+            if near: self.look_near()
+        try:
+            go(rows); look()
+            left = [x for x in unsure if not here(x[0])]; m["done"] += len(unsure) - len(left)
+            if left and not why: go(left, True); look()
+            elif left: bad += [f"{n}: the game did not answer" for _, n in left]
+        except Exception as e: why = f"that didn't work: {e}"[:160]
+        m["text"] = f"{m['verb']} {m['done']} of {m['n']} stacks to {m['to']}" + (f", then {why}" if why else "") + (". Not done: " + "; ".join(bad[:2]) + (f" and {len(bad) - 2} more" if len(bad) > 2 else "") if bad else "")
+        m["bad"] = bool(bad or why); m["end"] = time.time(); self.s.log("by hand: " + m["text"])
+    def moving(self):
+        """For the page: how far a big move is."""
+        m = self.mv
+        if not m or m["end"] and time.time() - m["end"] > 60: return None
+        took = time.time() - m["t"]; return {**{k: m[k] for k in ("what", "n", "at", "done", "to", "stop", "text", "bad", "t")}, "end": bool(m["end"]), "left": round(took / m["at"] * (m["n"] - m["at"])) if m["at"] >= 3 and not m["end"] else None}
+    def movestop(self, q):
+        if self.mv: self.mv["stop"] = True
+        return {"note": "stopping the move after this stack"}
 
     def tally(self, verb, done, bad, near=False):
         self.read_hold()
@@ -327,7 +388,7 @@ class Hub:
 
     CMDS = {"hub_read": read, "hub_near": near_now, "hub_jobs": look_jobs, "hub_move": move, "hub_take": take, "hub_split": split, "hub_merge": merge, "hub_jettison": jettison,
             "hub_recipes": recipe_list, "hub_recipe": recipe, "hub_preview": preview, "hub_start": start, "hub_pause": pause, "hub_resume": resume, "hub_stop": stop_job,
-            "hub_collect": collect, "hub_drop": drop_job}
+            "hub_movestop": movestop, "hub_collect": collect, "hub_drop": drop_job}
 
     def act(self, req):
         fn = self.CMDS.get(req.get("cmd"))

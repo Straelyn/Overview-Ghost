@@ -1,4 +1,4 @@
-"""Right-click "Warp to": lands the chosen distance from the surface of anything; and the assemblies of the system on the Structures tab. No game is called."""
+"""Right-click "Cast to": lands the chosen distance from the surface of anything; and the assemblies of the system on the Structures tab. No game is called."""
 import json, math, os, sys, tempfile, unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -10,6 +10,12 @@ SYS = 30001
 
 
 class Warp(unittest.TestCase):
+    def test_the_page_never_says_warp(self):
+        """Frontier has no warp: the menu says Cast to (the user, 2027-01-01)."""
+        import re
+        d = os.path.dirname(os.path.abspath(ov.__file__)); page = open(os.path.join(d, "index.html"), encoding="utf-8").read()
+        self.assertEqual(re.findall(r"[^\n]{0,20}\b(?:Warp|warp)(?: to|ing)\b[^\n]{0,20}", page), []); self.assertIn('<span class="ml">Cast to</span>', page)
+
     def go(self, ref, km, thing, skin=0.0, me=(0.0, 0.0, 0.0), suns=(), miss=0.0, quote=None, cmd="warp_go", docs=None, sysid=SYS):
         """A game that moves the ship where the cast points. thing: where it stands. Returns the answer; the ship ends at self.at."""
         self.at, self.casts, self.leaps, self.said, plot, W = list(me), [], [], [], [None], self

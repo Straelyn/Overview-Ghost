@@ -17,10 +17,17 @@ CAP = 0.25        # of two starred stats, one that swings by 190% counts like on
 EVEN = 0.02       # starred stats together this close: the one starred first decides
 
 
+# What a plate or a Girder is like as a material. On its own that does nothing for a ship; what it leads to does.
+MATTER = {"Emissivity", "Strength", "Stiffness", "Toughness", "Density", "Thermal Conductivity"}
+
+
 def weights(goals):
     """The weights for comparing stacks of one material: next to a starred stat the others hardly count, and the one starred first a little more."""
     star = [n for n, v in (goals or {}).items() if v >= MUST]
     return {n: (110 if len(star) > 1 and n == star[0] else 100) if n in star else v for n, v in (goals or {}).items()}
+
+
+def listed(l): return l[0] if len(l) == 1 else ", ".join(l[:-1]) + " and the " + l[-1]
 
 
 def interp(bp, x):
@@ -169,8 +176,35 @@ class StatBook:
         return 10 ** v if v is not None and d.get("rx") and self.P[str(d["p"])]["log"] else v
 
     def stats(self, item):
-        """[{name, lower}]: what the stat picker offers. lower = less of it is better."""
-        return [{"name": d["n"], "lower": d["n"] in LOWER} for d in self._defs(item)]
+        """[{name, lower, use, why}]: what the stat picker offers. lower = less of it is better. use: "yes" = a number the ship
+        goes by, "via" = it counts through what it leads to (why), "none" = it leads to nothing in the game's formulas."""
+        ds = self._defs(item); return [dict({"name": d["n"], "lower": d["n"] in LOWER}, **self._effect(item, d, {x["n"] for x in ds})) for d in ds]
+
+    def _effect(self, item, d, names):
+        n = d["n"]
+        if n == "Load Rating": return {"use": "yes", "why": "how much weight this Section can carry"}
+        if n not in MATTER or item not in self.struct: return {"use": "yes", "why": ""}
+        if "Load Rating" in names:      # a Section: nothing is made out of it
+            own = next(x for x in self.R[self.by_out[item][0]]["x"] if self.P[str(x["p"])]["n"] == "Load Rating")
+            return {"use": "via", "why": "only through Load Rating, which goes up with it"} if d["p"] in [s[1] for s in own.get("src") or []] else {"use": "none", "why": ""}
+        to = self.feeds(item, d["p"])
+        return {"use": "via" if to else "none", "why": "counts for the " + listed(to) if to else ""}
+
+    def feeds(self, part, pid):
+        """What this stat of a part leads to in the things made out of it: ["Load Rating of Sections", "Hull HP of Structural Brace"]."""
+        got = {}
+        for r in self.R.values():
+            slots = {s["i"]: s for s in r["s"] if s.get("item") == part}
+            if not slots: continue
+            for x in r["x"]:
+                n = self.P[str(x["p"])]["n"]
+                if n not in MATTER and any(s[0] in slots and s[1] == pid for s in x.get("src") or []): got.setdefault("weight" if x["p"] == MASS else n, set()).add(r["o"][x["o"]]["n"])
+            traits = {t for s in slots.values() for t in s["t"]}
+            for d in self.DER:
+                made = {o["n"] for o in r["o"]} & {m[0] for m in d["mods"]}
+                if made and any(t[0] in traits and t[1] == pid for t in d.get("t") or []): got.setdefault(d["n"], set()).update(made)
+        secs = {i for i in self.struct if i.startswith("Exclave ")}
+        return [f"{n} of " + " and ".join((["Sections"] if items & secs else []) + sorted(items - secs)[:3]) for n, items in sorted(got.items())]
 
     def _wanted(self, item, goals):
         """[(stat, weight)]. Nothing picked: every stat counts the same, except on plain structural parts, whose numbers
