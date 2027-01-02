@@ -5,9 +5,9 @@ sys.path.insert(0, next(d for d in (os.path.join(H, "..", "overview"), os.path.j
 import rearm
 PORTS = {"Handling Room": [("input", "Supply", 1), ("input", "Fire Control Unit", 1), ("output", "Turret", 2)], "M-Lens Rack": [("output", "Supply", 2)], "Slug Rack": [("output", "Supply", 2)],
          "Fire Control Unit": [("output", "Handling Room", 2), ("input", "Targeting", 1)], "Targeting Computer": [("output", "Targeting", 1)], "Cutting Laser": [("input", "Handling Room", 1)], "Railgun": [("input", "Handling Room", 1)]}
-FITS = {("Slug Rack", "Handling Room"), ("M-Lens Rack", "Handling Room"), ("Handling Room", "Cutting Laser"), ("Handling Room", "Railgun"), ("Handling Room", "Crude Matter Extractor"), ("Fire Control Unit", "Handling Room"), ("Targeting Computer", "Fire Control Unit")}
-OUTSIDE = ("Cutting Laser", "Railgun", "Crude Matter Extractor")
-PORTS["Crude Matter Extractor"] = PORTS["Railgun"]
+FITS = {("Slug Rack", "Handling Room"), ("M-Lens Rack", "Handling Room"), ("Handling Room", "Cutting Laser"), ("Handling Room", "Railgun"), ("Handling Room", "Crude Matter Extractor"), ("Handling Room", "Needle"), ("Fire Control Unit", "Handling Room"), ("Targeting Computer", "Fire Control Unit")}
+OUTSIDE = ("Needle", "Cutting Laser", "Railgun", "Crude Matter Extractor")
+PORTS["Crude Matter Extractor"] = PORTS["Needle"] = PORTS["Railgun"]
 SPOTS = [(x, y, 0, f) for f, xs in (("up", (-1, 0, 1)), ("down", (-1, 0, 1)), ("x+", (3,)), ("x-", (-3,))) for x in xs for y in range(-6, 7)]
 
 
@@ -31,13 +31,16 @@ class Ship:
     def free(self, a, b):
         top = next(t for w, k, t in PORTS[self.m[a]["type_name"]] if w == "output")
         return len(self.used(a, "output")) < top and not [x for x in self.used(b, "input") if self.m[x[0]]["type_name"].split()[-1] == self.m[a]["type_name"].split()[-1]]
+    def out(self): return self.more + sum(m["type_name"] in OUTSIDE for m in self.m.values())      # more: other outside modules
+    more = 0
     def call(self, c, **a):
         no = {"code": "refused", "message": "no"}
-        if c == "list_modules": return {"modules": [dict(m) for m in self.m.values()]}
+        if c == "list_modules": return {"modules": [dict(m) for m in self.m.values()], "exterior_ceiling": 15, "exterior_count": self.out()}
         if c == "list_cargo": return {"items": [{"item_id": i, "type_name": n, "type_id": hash(n) % 999, "quantity": 1, "container_id": 1} for i, n in self.hold.items()], "containers": [{"container_id": 1, "free": 100.0, "dedicated": False}]}
         if c == "get_ship_state": return {"ship_item_id": 77}
         if c == "list_sections": return {"sections": [{"section_id": 5, "type_id": 1, "name": "Section #1", "root": True}]}
         if c == "list_module_links": return {"modules": self.rows(a.get("source_id"))}
+        if c in ("list_exterior_spots", "install_exterior_module") and self.out() >= 15: return {"code": "exterior_ceiling", "message": "The ship carries 15 exterior modules, the most it can (15)"}
         if c == "list_exterior_spots":
             taken = {rearm.key(m) for m in self.m.values() if (m["placement"] or {}).get("facing")} | {self.lose_spot}
             s = [{"section_id": 5, "x": k[0], "y": k[1], "level": k[2], "facing": k[3], "quarter_turns": 0} for k in SPOTS if k not in taken]; return {"count": len(s), "spots": s[a["offset"]:a["offset"] + 60]}
@@ -181,6 +184,30 @@ class Rearm(unittest.TestCase):
     def test_a_lens_that_never_comes_out_says_why(t):
         s = t.mixed({20: "Railgun", 21: "Railgun", 22: "Slug Rack"}); s.lens = {12: 0, 13: 0}; r = t.go(s, layout="keep", only=[12, 13])
         t.assertIn("won't unload: no cargo room", str(r)); t.assertEqual(t.at(s, "Crude Matter Extractor"), ["down", "down"])
+
+    def test_a_full_ship_without_guns_says_what_is_outside(t):
+        s = miner(); s.hold[20] = s.hold.get(20, "Railgun")
+        for i in (10, 11): s.m[i]["type_name"] = "Cast Torch"
+        s.more = 15
+        with t.assertRaises(rearm.No) as e: t.go(s)
+        t.assertIn("no other gun is on it", str(e.exception)); t.assertIn("Outside now: 2 Cast Torchs".replace("Torchs", "Torches"), str(e.exception)); t.assertNotIn("uninstall_module", str(e.exception))
+
+    def test_a_full_ship_still_swaps(t):
+        s = miner(); s.more = 13; t.go(s, layout="keep"); t.assertEqual(t.at(s, "Railgun"), ["x+", "x-"])
+        s = miner(); s.more = 13; t.go(s, layout="leftright"); t.assertEqual(t.at(s, "Railgun"), ["x+", "x-"])      # the old spots are left and right
+        s = miner(); s.more = 13
+        with t.assertRaises(rearm.No) as e: t.go(s, layout="updown")
+        t.assertIn("pick Same spots", str(e.exception))
+
+    def test_needles_make_way_too(t):
+        s = miner(); s.more = 13
+        for i in (10, 11): s.m[i]["type_name"] = "Needle"
+        p, said, _ = t.go(s, layout="keep"); t.assertIn("2 Needles off", p["text"]); t.assertEqual(t.at(s, "Railgun"), ["x+", "x-"]); t.assertEqual(t.at(s, "Needle"), [])
+
+    def test_room_for_one_more(t):
+        s = miner()
+        for i in (10, 11): s.m[i]["type_name"] = "Cast Torch"
+        s.more = 14; p, said, _ = t.go(s, layout="same"); t.assertEqual(len(t.at(s, "Railgun")), 1); t.assertIn("only 1 of 2 Railguns", " ".join(p["notes"]))
 
     def test_old_spots_are_offered_only_once_known(t):
         s, mem = miner(), {}; R = rearm.Rearm(s.call, lambda x: None, print, before=mem); k = lambda: {c["name"]: c["before"] for c in R.choices()}

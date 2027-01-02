@@ -8,8 +8,9 @@ import torchfit
 
 # weapon: the Rack that feeds it, the ammo it is there for (best first), its room in the hold (m3, None: not known)
 GUNS = {"Cutting Laser": ("M-Lens Rack", ("M-Lens",), 24.9), "Railgun": ("Slug Rack", ("Railgun Slug",), 8.0),
-        "Stuttergun": ("Chemical Ammo Rack", ("Slug Round",), 78.5), "Crude Matter Extractor": ("C-Lens Rack", ("C-Lens 9001X", "C-Lens 60X"), None)}
-SHORT = {"Cutting Laser": "Lasers", "Railgun": "Railguns", "Stuttergun": "Stutterguns", "Crude Matter Extractor": "Extractors"}
+        "Stuttergun": ("Chemical Ammo Rack", ("Slug Round",), 78.5), "Crude Matter Extractor": ("C-Lens Rack", ("C-Lens 9001X", "C-Lens 60X"), None),
+        "Needle": ("M-Lens Rack", ("Needle Lens",), 8.0)}      # its Rack is a guess, never seen fitted in Cycle 8
+SHORT = {"Cutting Laser": "Lasers", "Railgun": "Railguns", "Stuttergun": "Stutterguns", "Crude Matter Extractor": "Extractors", "Needle": "Needles"}
 LAYOUTS = {"keep": "right where the old ones are", "same": "on one side", "updown": "top and bottom", "leftright": "left and right", "before": "where they were before"}
 FACES = {"updown": ("up", "down"), "leftright": ("x+", "x-")}
 AXIS = {"x+": (1, 0, 0), "x-": (-1, 0, 0), "up": (0, 1, 0), "down": (0, -1, 0), "y+": (0, 0, 1), "y-": (0, 0, -1)}
@@ -23,7 +24,7 @@ class No(Exception):
     """Can't, and why."""
 
 
-def s(n, word): return f"{n} {word}{'' if n == 1 else 's'}"
+def s(n, word): return f"{n} {word}{'' if n == 1 else 'es' if word.endswith(('ch', 'sh', 'x')) else 's'}"
 
 
 def key(m):
@@ -86,7 +87,16 @@ class Rearm:
             self.sleep(1)
         raise No(r.get("message") or r["code"])
 
-    def mods(self): return {m["module_id"]: m for m in self.ask("list_modules").get("modules") or []}
+    def mods(self):
+        r = self.ask("list_modules")
+        self.top = r.get("exterior_ceiling") or 0                                # the most outside modules a ship carries, a Docking Clamp included
+        self.left = self.top - (r.get("exterior_count") or 0) if self.top else 99      # how many more fit
+        return {m["module_id"]: m for m in r.get("modules") or []}
+
+    def outside(self, mods):
+        """What takes the outside places, in words: most of a kind first."""
+        names = [m["type_name"] for m in mods.values() if key(m)[3]]
+        return ", ".join(s(names.count(x), x) for x in sorted(set(names), key=lambda x: (-names.count(x), x)))
     def hold(self): return [i for i in self.ask("list_cargo").get("items") or [] if i.get("item_id")]
     def links(self, source=0):
         return {m["module_id"]: m for m in self.ask("list_module_links", **({"source_id": source} if source else {})).get("modules") or []}
@@ -207,6 +217,11 @@ class Rearm:
                 if sum(places[x] for x in out) < n: out.append(r)
             return out
         use = trim(n)
+        room = self.left + len(old)
+        if room <= 0:
+            raise No(f"your ship carries {self.top} modules outside, the most it can, and no other gun is on it to make way. Take {'one' if n == 1 else n} off in the fitting view first. Outside now: {self.outside(mods)}")
+        if n > room:
+            notes.append(f"only {room} of {s(n, to)}: your ship carries {self.top - self.left} modules outside and {self.top} is the most"); n = count = room; use = trim(n)
         if n < count:
             notes.append(f"{count - n} more stay in the hold, a Handling Room takes {PER_ROOM}")
         # where
@@ -241,11 +256,13 @@ class Rearm:
             for home in dict.fromkeys(order):
                 here = [m for m in old if sec(m) == home]
                 face = side or (tally([key(m)[3] for m in here]) or ["up"])[0]
-                free = self.spots(held[0]["item_id"], home)
+                free = self.spots(held[0]["item_id"], home) if self.left > 0 else {}      # a full ship: the game lists no spots until a gun is off
                 free.update({key(m): [0] for m in here if key(m) not in free})       # these come free
                 got = choose(free, lambda k: self.where(home, k), n, layout, [key(m) for m in here], face, [key(m) for m in stay if sec(m) == home])
                 if got:
                     picks = [(home, k) for k in got]; break
+            if not picks and self.left <= 0:
+                raise No(f"your ship carries {self.top} modules outside, the most it can, so the game won't show other free spots while your old guns are on: pick Same spots")
             if not picks:
                 raise No(f"no Section has room for {s(n, to)} {'on the ' + SIDE[side] if side and layout == 'same' else LAYOUTS[layout]}")
             if layout != "keep" and cards and not next((c.get("root") for c in cards if c["section_id"] == home), True):
@@ -484,6 +501,8 @@ class Rearm:
             lack = sum(lo["guns"][n]["type"] == t for n in todo) - sum(m["type_name"] == t for m in old.values()) - int(sum(i.get("quantity") or 1 for i in hold if i["type_name"] == t))
             if lack > 0:
                 raise No(f"{name} needs {s(lack, t)} more in your hold")
+        if len(todo) > self.left + len(old):
+            raise No(f"{name} needs {s(len(todo) - self.left - len(old), 'outside module')} taken off first: your ship carries {self.top - self.left} and {self.top} is the most")
         size = [GUNS[m["type_name"]][2] for m in old.values()]
         new = [GUNS[lo["guns"][n]["type"]][2] for n in todo]
         if old and all(size) and all(new):
