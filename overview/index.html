@@ -231,6 +231,8 @@
   .ptools,.tools{border-bottom-color:var(--line)}
   .cmenu{background:#060a0b;border-color:#5ad8d366} .cmenu .mh{font:600 13px/1.2 var(--display);letter-spacing:.06em;color:var(--title)}
   .cmenu .mh span{font:10px/1.3 var(--data);letter-spacing:0} .cmenu .mi{font-size:11.5px}
+  #loname{background:#050b0c;color:var(--text);border:1px solid var(--line);padding:3px 6px;font:11.5px var(--data)}
+  #loadb{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .cmenu .mi:disabled{color:#4c5957}
   .title,.tabs,.tools,.ptools,.kosbar,.foot{flex-shrink:0} .kpanel{flex:0 1 auto;min-height:0;overflow-y:auto} .grid{min-height:0}
   .foot{gap:5px 6px} .foot .who{flex:1 1 150px;min-width:150px} .foot .btn{padding:4px 7px}
@@ -425,6 +427,7 @@
       <button class="btn" data-a="select_target">Make active</button>
       <button class="btn fireb" data-a="fire" title="Fires every weapon at the row you picked, no lock needed, until it dies or you press again. With no row picked it goes for your active target.">Fire</button>
       <button class="btn" data-a="reload" title="Click: refills every rack and gun with what it is set to, plus propellant and Coolant in every rack. Right-click: pick another lens or ammo type, which switches the racks that take it. Spent lenses go back to cargo.">Reload guns</button>
+      <button class="btn" data-a="loadout" id="loadb">Loadouts</button>
       <button class="btn" data-a="repair" id="repb">Repair</button>
     </div>
     <div class="fg">
@@ -760,6 +763,8 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   const fr = (data && data.fire) || {}, fireOn = !!fr.on;
   const fb = document.querySelector('.fireb'); fb.classList.toggle('live', fireOn); fb.textContent = fireOn ? 'Cease fire' : 'Fire';
   if (fr.status && !gt.running && (fireOn || lastFire !== fr.status)) { msg(fr.status, fireOn ? 'bad' : ''); lastFire = fr.status; }
+  const lo = (data && data.loadout) || {}, lb = $('loadb');
+  lb.textContent = lo.next ? '⇄ '+lo.next : 'Loadouts'; lb.title = (lo.next ? `Left click: switch your guns to ${lo.next}${lo.on ? `, from ${lo.on}` : ''}. Starts at once, Stop ends it between two guns. ` : lo.n ? 'Nothing to switch to yet: save a second loadout. ' : 'Save the guns you have on as a loadout. ')+'Right click: pick, save or delete loadouts';
   const rl = (data && data.reload) || {};
   if (rl.status && !gt.running && (rl.on || (lastReload !== null && lastReload !== rl.status))) { msg(rl.status, rl.on ? 'run' : /^(reloaded|guns already)/.test(rl.status) ? 'good' : 'bad'); $('msg').title = rl.status; }
   if (data) lastReload = rl.on ? '' : rl.status || '';      // '' while running, so the same result shows again next time
@@ -831,6 +836,7 @@ function actsFor(o, route){
   if (route) add('autopilot');
   if (ctx.fireOn || ctx.active || ctx.threat || curView()[0][0]==='All') add('fire');      // in a fight it stays, whatever row is picked; on the All tab it is always there (the user, 2027-01-01)
   if (cutOn()) add('salvage');
+  if (['Combat','All'].includes(curView()[0][0])) add('reload', 'loadout');      // whatever is picked
   add('scoop');                                    // always there, whatever is picked
   if (repairs().n) add('repair');                  // so is this, on a ship with repair units
   return out;
@@ -840,6 +846,7 @@ function canDo(a, b){
   if (a==='stop_travel' || (a==='fire' && ctx.fireOn) || (a==='salvage' && cutOn())) return true;
   if (a==='repair') return !ctx.denied[a] && !!(data && data.ok);
   if (busy) return false;
+  if (a==='loadout') return !ctx.jobOn && !ctx.fireOn && !cutOn() && !!(data && data.ok);
   if (a==='fire') return !!(data && data.ok) && !ctx.denied[a];      // never waits for a lock: with nothing picked it says so
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='torches') return !torchBusy && !ctx.jobOn && !!(data && data.ok) && !(data.gtfo || {}).running;
@@ -941,7 +948,7 @@ document.querySelector('.foot').addEventListener('pointerdown', e=>{
   if (w){ if (w==='cease') ceasedAt = Date.now(); halt(w); }
 });
 document.querySelector('.foot').addEventListener('click', async e=>{
-  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot','repair'].includes(bt.dataset.a))) return;
+  const bt = e.target.closest('.btn'); if(!bt || bt.disabled || (!selected && !['stop_travel','shade','fire','reload','scoop','torches','autopilot','repair','loadout'].includes(bt.dataset.a))) return;
   if (!bt.dataset.a) return;
   const a = bt.dataset.a, w = wayOut(a);
   if (w){ if (!e.detail) halt(w); return; }        // already sent on the press; detail 0 = from the keyboard
@@ -955,6 +962,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
   if (a==='autopilot') return autopilot();
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='torches'){ setTorches(); return; }
+  if (a==='loadout'){ const n = (data.loadout||{}).next; if (!n){ loadMenu(bt); return; } const r = await placeCmd('loadout_go', {name:n}); if (!r.code) msg(`switching to ${n}…`,'run'); return; }
   if (a==='repair'){ const on = !repairs().on; lastRepair = ''; const r = await placeCmd('repair', {on}); if (!r.code) msg(on ? 'starting the repair units' : 'stopping the repair units','run'); return; }
   if (a==='leap_to' && armed!==selected){ armed = selected; bt.textContent='Confirm Leap'; setTimeout(()=>{armed=null;bt.textContent='Leap to'},3000); return; }
   armed = null; if (a==='leap_to') bt.textContent='Leap to';
@@ -1058,6 +1066,25 @@ async function ammoMenu(bt){
   const b = bt.getBoundingClientRect(); menu.hidden = false; const h = menu.getBoundingClientRect().height;
   showMenu({clientX:b.left, clientY:Math.max(4, b.top - h - 4)});
 }
+// Loadouts: left click switches between the picked one and the one before, right click opens this list
+let loadSure = null;
+function loadDraw(r, at){
+  delete menu.dataset.b;
+  menu.innerHTML = '<div class="mh">Loadouts<span>Pick one here, then left-click the button to switch</span></div>'+
+    (r.list.map(x=>`<div class="ci"><button class="mi ammo" data-k="lopick" data-n="${esc(x.name)}"><b>${esc(x.name)}</b>${x.on?' <i>on now</i>':x.sel?' <i>picked</i>':''}<span>${esc(x.text)}</span></button><button class="mi mv" data-k="lodel" data-n="${esc(x.name)}" title="Delete this loadout">${loadSure===x.name?'Delete?':'×'}</button></div>`).join('') || '<button class="mi" disabled>None saved for this ship yet</button>')+
+    '<div class="msep"></div><div class="mrow"><input class="num" id="loname" maxlength="24" autocomplete="off" placeholder="Name" style="flex:1;width:110px;text-align:left"><button class="mi" data-k="losave" title="Saves every gun on your ship with its spot, Handling Room, Rack and ammo. The same name replaces the old one">Save what is on now</button></div>';
+  menu.hidden = false; const h = menu.getBoundingClientRect().height; showMenu({clientX:at.left, clientY:Math.max(4, at.top - h - 4)});
+}
+async function loadMenu(bt){ loadSure = null; msg('reading your guns…','run'); const r = await placeCmd('loadout_list'); if (r.code) return; msg('',''); loadDraw(r, bt.getBoundingClientRect()); }
+async function loadAct(k, name){
+  const at = $('loadb').getBoundingClientRect();
+  if (k==='lodel' && loadSure!==name){ loadSure = name; const r = await placeCmd('loadout_list'); if (!r.code) loadDraw(r, at); return; }
+  loadSure = null;
+  const r = await placeCmd(k==='lopick' ? 'loadout_pick' : k==='lodel' ? 'loadout_del' : 'loadout_save', {name}); if (r.code) return;
+  if (k==='lodel'){ loadDraw(r, at); return; }
+  closeMenu(); msg(k==='losave' ? `${name} saved` : r.next===name ? `${name} picked: left-click to switch` : `${name} is on already`, 'good'); tick();
+}
+menu.addEventListener('keydown', e=>{ if (e.key==='Enter' && e.target.id==='loname'){ e.preventDefault(); loadAct('losave', e.target.value.trim()); } });
 // a remembered signature: save its spot, point at it (this system only), forget it
 $('mrows').addEventListener('contextmenu', e=>{
   const rk = e.target.closest('tr[data-rk]');
@@ -1085,6 +1112,7 @@ menu.addEventListener('click', e=>{
   if (m.dataset.k==='warpgo'){ closeMenu(); const g = warpGo; warpGo = null; if (g) g(); return; }
   if (m.dataset.k==='warpno'){ closeMenu(); return; }
   if (m.dataset.k==='wpoint'){ closeMenu(); const w = m.dataset.w; placeCmd(w.startsWith('place:') ? 'place_point' : 'rmem_point', {id:w.startsWith('place:') ? w.slice(6) : w}); return; }
+  if (/^lo(pick|del|save)$/.test(m.dataset.k||'')){ loadAct(m.dataset.k, m.dataset.k==='losave' ? $('loname').value.trim() : m.dataset.n); return; }
   if (m.dataset.k==='ammo'){ closeMenu(); doAct('reload', null, undefined, m.dataset.t); return; }
   if (m.dataset.k==='rk'){ closeMenu(); const r = m.dataset.r; if (r.startsWith('forget|')) kSure = r; rockMemBtn(r); return; }
   if (m.dataset.k==='sforget'){ closeMenu(); const id = m.dataset.id; for (const y in mOpen) mOpen[y] = mOpen[y].filter(x=>x.id!==id); placeCmd('sig_forget', {id}); return; }
@@ -1104,7 +1132,7 @@ menu.addEventListener('click', e=>{
 });
 document.addEventListener('mousedown', e=>{ if(!menu.hidden && !menu.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeMenu(); });
-document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); const b = e.target.closest('.btn[data-a="reload"]'); if (b && !b.disabled) ammoMenu(b); });
+document.addEventListener('contextmenu', e=>{ if(!e.target.closest('#rows')) e.preventDefault(); const b = e.target.closest('.btn[data-a="reload"]'); if (b && !b.disabled) ammoMenu(b); const l = e.target.closest('#loadb'); if (l && !l.disabled) loadMenu(l); });
 document.querySelector('.grid').addEventListener('scroll', closeMenu);
 $('pairb').addEventListener('mousedown', e=>e.stopPropagation());
 $('pairb').onclick = async () => { try{ await fetch('/act',{method:'POST',body:JSON.stringify({cmd:'pair'})}); }catch(e){} tick(); };
@@ -1672,25 +1700,35 @@ if (PANEL==='set'){
   op.onclick = e => { const b = e.target.closest('button'); if (b) opacity(+b.dataset.a); }; opacity();
   box('Ship', [['Set torches', $('torchd'), $('torchb')], ['GTFO by itself', $('gtfol')]]);
   // ---------- switch guns: pick the weapon and the sides, see the plan, press again ----------
-  const GL = [['One side','same'],['Top and bottom','updown'],['Left and right','leftright'],['As before','before']], gt = el('<div class="seg"></div>'), gl = el('<div class="seg"></div>'),
+  const GL = [['Same spots','keep'],['One side','same'],['Top and bottom','updown'],['Left and right','leftright'],['Back to old spots','before']], gt = el('<div class="seg"></div>'), gl = el('<div class="seg"></div>'), gs2 = el('<div class="seg"></div>'), go = el('<div class="seg" style="flex-wrap:wrap"></div>'), GS = [['Top','up'],['Bottom','down'],['Left','x+'],['Right','x-']],
     gb = el('<button class="btn" id="gunsb" title="Takes your mining lasers off and puts the picked weapon on, one by one, then links the Rack, Handling Room and Fire Control and loads the ammo. Pick Cutting Laser to go back. The first press only shows the plan">Switch guns</button>'), gs = el('<span class="ks" id="gunss"></span>');
-  let guns = [], gto = null, gask = 0, gbusy = false, gran = false;
+  let guns = [], gto = null, gonly = null, lay = 'same', gask = 0, gbusy = false, gran = false;
   const gdraw = () => {
     gt.innerHTML = guns.filter(g=>g.held).map(g=>`<button data-g="${esc(g.name)}" class="${g.name===gto?'on':''}">${esc(g.name)} ×${g.held}</button>`).join('') || '<span class="ks">No weapon in your hold</span>';
-    gl.innerHTML = GL.map((x,i)=>`<button data-i="${i}" class="${(ui.gunl||0)===i?'on':''}">${x[0]}</button>`).join('');
+    const me = guns.find(x=>x.name===gto) || {}, can = l => l==='keep' ? !!(me.options||[]).length : l==='before' ? !!me.before : true;
+    lay = can(ui.gunw) && GL.some(x=>x[1]===ui.gunw) ? ui.gunw : can('keep') ? 'keep' : 'same';
+    gl.innerHTML = GL.map((x,i)=> !can(x[1]) ? '' : `<button data-i="${i}" class="${lay===x[1]?'on':''}">${x[0]}</button>`).join('');
+    const opts = me.options || [], pairs = opts.length > 0;
+    if (!opts.some(x=>x.ids.join()===gonly)) gonly = opts.length ? me.start.join() : null;
+    go.innerHTML = opts.map(x=>`<button data-o="${esc(x.ids.join())}" class="${gonly===x.ids.join()?'on':''}">${esc(x.label)}</button>`).join('');
+    go.parentElement && (go.parentElement.hidden = !pairs, go.parentElement.style.display = pairs ? '' : 'none');
+    gs2.innerHTML = GS.map((x,i)=>`<button data-i="${i}" class="${(ui.gunside||0)===i?'on':''}">${x[0]}</button>`).join('');
+    gs2.parentElement && (gs2.parentElement.style.display = lay==='same' ? '' : 'none');
     gb.textContent = gbusy ? 'Working…' : gask>Date.now() ? 'Do it' : 'Switch guns'; gb.classList.toggle('live', gask>Date.now()); gb.disabled = gbusy || !gto; };
   const glook = async () => { const r = await placeCmd('rearm_look'); guns = r.guns || []; if (!guns.some(g=>g.held && g.name===gto)) gto = (guns.find(g=>g.held)||{}).name || null; gask = 0; gdraw(); };
-  gt.onclick = e => { const b = e.target.closest('button'); if (b){ gto = b.dataset.g; gask = 0; gs.textContent = ''; gdraw(); } };
-  gl.onclick = e => { const b = e.target.closest('button'); if (b){ ui.gunl = +b.dataset.i; save(); gask = 0; gs.textContent = ''; gdraw(); } };
+  gt.onclick = e => { const b = e.target.closest('button'); if (b){ gto = b.dataset.g; gonly = null; gask = 0; gs.textContent = ''; gdraw(); } };
+  gl.onclick = e => { const b = e.target.closest('button'); if (b){ ui.gunw = GL[+b.dataset.i][1]; save(); gask = 0; gs.textContent = ''; gdraw(); } };
+  gs2.onclick = e => { const b = e.target.closest('button'); if (b){ ui.gunside = +b.dataset.i; save(); gask = 0; gs.textContent = ''; gdraw(); } };
+  go.onclick = e => { const b = e.target.closest('button'); if (b){ gonly = b.dataset.o; gask = 0; gs.textContent = ''; gdraw(); } };
   gb.onclick = async () => {
     if (gask > Date.now()){ gask = 0; gbusy = true; gdraw(); const r = await placeCmd('rearm_go'); if (r.code){ gbusy = false; gs.textContent = r.message||r.code; } else gran = true; gdraw(); return; }
     gbusy = true; gs.textContent = 'Looking at your ship, this takes a few seconds…'; gdraw();
-    const r = await placeCmd('rearm_plan', {to:gto, layout:GL[ui.gunl||0][1]}), p = r.plan || {ok:false, why:r.message||r.code}; gbusy = false;
+    const r = await placeCmd('rearm_plan', {to:gto, layout:lay, side:lay==='same' ? GS[ui.gunside||0][1] : null, only:gonly ? gonly.split(',').map(Number) : null}), p = r.plan || {ok:false, why:r.message||r.code}; gbusy = false;
     gs.textContent = p.ok ? [p.text, ...p.notes].map(x=>x[0].toUpperCase()+x.slice(1)).join('. ') + '. Nothing changed yet: press Do it' : "Can't: " + p.why; gask = p.ok ? Date.now()+150000 : 0; gdraw(); };
   setInterval(() => { const j = (data && data.job) || {};
     if (gran && /^guns: /.test(j.status||'')) gs.textContent = j.status.slice(6);
-    if (gran && !j.running){ gran = gbusy = false; glook(); } else if (gask && gask<Date.now()){ gask = 0; gs.textContent = ''; gdraw(); } }, 1000);
-  box('Switch guns', [['Put on', gt], ['Where', gl], [null, gb], [null, gs]]); gdraw(); setTimeout(glook, 1500); addEventListener('focus', () => { if (!gask && !gbusy) glook(); });
+    if (gran && !j.running){ gran = gbusy = false; gonly = null; glook(); } else if (gask && gask<Date.now()){ gask = 0; gs.textContent = ''; gdraw(); } }, 1000);
+  box('Switch guns', [['Put on', gt], ['Take off', go], ['Where', gl], ['Which side', gs2], [null, gb], [null, gs]]); gdraw(); setTimeout(glook, 1500); addEventListener('focus', () => { if (!gask && !gbusy) glook(); });
   box('Overview window', [['Columns', cols], ['See-through', op]]);
   box('Distances', [['Leap stops short by', $('warpd')], ['Orbit at', $('orbd')], ['Scoop within', $('scoopkm'), document.createTextNode('km')], ['Mine', $('mined')]]);
   const h = box('Hostile list and alarm', [['Alarm', snd], [null, $('kpanel')]]);

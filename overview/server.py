@@ -3725,25 +3725,127 @@ def rearm_save():
     os.replace(REARM_FILE + ".tmp", REARM_FILE)
 
 
-def rearm_plan(to, layout):
+def rearm_plan(to, layout, side=None, only=None):
     """What Switch guns would do. Changes nothing; the plan is kept for the second press."""
     rearm_plans.pop(client["pid"], None)
     try:
         why = torch_busy()
         if why:
             raise rearm.No(why)
-        p = rearmer().plan(to, layout)
+        p = rearmer().plan(to, layout, side, only)
     except rearm.No as e:
         return {"ok": False, "why": str(e)}
     rearm_plans[client["pid"]] = p, time.time()
     return {"ok": True, "text": p["text"], "notes": p["notes"]}
 
 
-def rearm_reload(type_id):
+LOADOUT_FILE = os.path.join(DATA, "loadouts.json")          # {ship: {list: [loadout], sel, last, on}}
+LOADOUTS_MAX, UNSAVED = 12, "Last fit"
+try:
+    loadouts = json.load(open(LOADOUT_FILE, encoding="utf-8"))
+    loadouts = loadouts if isinstance(loadouts, dict) else {}
+except Exception:
+    loadouts = {}
+
+
+def loadouts_of(ship=None):
+    return loadouts.setdefault(str(ship or gp.call("get_ship_state").get("ship_item_id")), {"list": [], "sel": None, "last": None, "on": None})
+
+
+def loadouts_save():
+    with open(LOADOUT_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(loadouts, f)
+    os.replace(LOADOUT_FILE + ".tmp", LOADOUT_FILE)
+
+
+def loadout_next(d):
+    """What a left click puts on: the picked one, or when that is on already, the one before."""
+    names = [x["name"] for x in d["list"]]
+    return next((n for n in (d["sel"], d["last"]) if n in names and n != d["on"]), None)
+
+
+def loadouts_view():
+    """For the page's button. Reads nothing from the game."""
+    d = loadouts.get(str((state.get("ship") or {}).get("ship_item_id")))
+    return {"n": len(d["list"]), "on": d["on"], "next": loadout_next(d)} if d else {"n": 0, "on": None, "next": None}
+
+
+def loadout_words(x):
+    n = {}
+    for g in x["guns"]: n[g["type"]] = n.get(g["type"], 0) + 1
+    return ", ".join(rearm.s(c, t) for t, c in n.items())
+
+
+def loadout_cmd(cmd, req):
+    """The right-click list: read, pick, save, delete. None of it moves a gun."""
+    ship = gp.call("get_ship_state")
+    if not ship.get("ship_item_id"):
+        return {"code": "no_ship", "message": plain_error(ship).get("message") or "can't read your ship"}
+    d, name = loadouts_of(ship["ship_item_id"]), " ".join(str(req.get("name") or "").split())[:24]
+    try:
+        if cmd == "loadout_list":
+            d["on"] = rearmer().worn(d["list"])
+        elif cmd == "loadout_save":
+            if not name:
+                return {"code": "no_name", "message": "type a name for it first"}
+            x = rearmer().snapshot(name)
+            if name not in [y["name"] for y in d["list"]] and len(d["list"]) >= LOADOUTS_MAX:
+                return {"code": "full", "message": f"{LOADOUTS_MAX} loadouts are the most: delete one first"}
+            was = d["on"] or d["sel"]
+            d["list"] = [x if y["name"] == name else y for y in d["list"]] if name in [y["name"] for y in d["list"]] else d["list"] + [x]
+            d.update(on=name, sel=name, last=was if was != name else d["last"])
+        elif name not in [y["name"] for y in d["list"]]:
+            return {"code": "gone", "message": "that loadout isn't saved for this ship"}
+        elif cmd == "loadout_pick":
+            was = d["on"] or d["sel"]
+            d.update(sel=name, last=was if was and was != name else d["last"])
+        elif cmd == "loadout_del":
+            d["list"] = [y for y in d["list"] if y["name"] != name]
+            d.update({k: None for k in ("sel", "last", "on") if d[k] == name})
+        loadouts_save()
+    except rearm.No as e:
+        return {"code": "no", "message": str(e)}
+    return {"list": [{"name": x["name"], "text": loadout_words(x), "on": x["name"] == d["on"], "sel": x["name"] == d["sel"]} for x in d["list"]], "next": loadout_next(d)}
+
+
+def switch_loadout(name):
+    """The left click: put this loadout on."""
+    try:
+        why = torch_busy()
+        if why:
+            return jlog("loadout: " + why)
+        R, d = rearmer(), loadouts_of()
+        R.say = lambda t: jlog("loadout: " + t)
+        x = next((x for x in d["list"] if x["name"] == name), None)
+        if not x:
+            return jlog("loadout: that one isn't saved for this ship")
+        was = R.worn(d["list"])
+        if was is None and name != UNSAVED:                       # never lose a fit that wasn't saved
+            try:
+                old = R.snapshot(UNSAVED)
+                d["list"] = [y for y in d["list"] if y["name"] != UNSAVED] + [old]; was = UNSAVED; d["on"] = was
+            except rearm.No:
+                pass                                              # nothing on
+        ok, said = R.equip(x, rearm_reload)
+        d["on"] = name if ok else R.worn(d["list"])
+        if ok and was != name and name == d["sel"]:
+            d["last"] = was or d["last"]
+        elif ok and name != d["sel"] and name != d["last"]:
+            d.update(last=d["sel"], sel=name)
+        loadouts_save()
+        jlog("loadout: " + said)
+    except Exception as e:
+        jlog(f"loadout: {e}")
+    finally:
+        job["running"] = False
+        job["stop"] = False
+
+
+def rearm_reload(type_id, only=None):
     if reload_job["on"]:
         return "a reload was running already: press Reload guns"
     reload_job.update(on=True, status="")
-    reload_with(type_id)                                     # clears "on" itself
+    reload_with(type_id, only)                                     # clears "on" itself
     return reload_job["status"]
 
 
@@ -3754,7 +3856,12 @@ def switch_guns():
         why = torch_busy()
         if not p or time.time() - t > 180:
             why = "the plan is too old: press Switch guns again"
-        jlog("guns: " + (why or rearmer().run(p, rearm_save, rearm_reload)))
+        said = why or rearmer().run(p, rearm_save, rearm_reload)
+        if not why:
+            d = loadouts_of()
+            if d["list"]:                                         # the guns on now may be another loadout, or none of them
+                d["on"] = rearmer().worn(d["list"]); loadouts_save()
+        jlog("guns: " + said)
     except Exception as e:
         jlog(f"guns: stopped: {e}")
     finally:
@@ -4879,7 +4986,7 @@ def top_up(mid, ch, got, why):
         ch, n, err = load_and_wait(mid, ch, x)
         if n:
             got.append(f"{n:g} {x['type_name']}")
-        else:
+        elif "HoldFull" not in str(err):                         # a full bay is as it should be
             why.append(f"{x['type_name']}: {err or 'none taken, the bay may be full'}")
     return ch, any("coolant" in x["type_name"].lower() for x in bulk)
 
@@ -5056,11 +5163,13 @@ def switch_rack(p, t, name):
     return got, why
 
 
-def reload_with(t):
-    """The Reload menu's pick: this type into every rack and gun aboard that takes it."""
+def reload_with(t, only=None):
+    """The Reload menu's pick: this type into every rack and gun aboard that takes it (only: just these module ids)."""
     done, notes = [], []
     try:
         places, notes = ammo_places()
+        if only is not None:
+            places = [p for p in places if p["id"] in only]
         name, hit = "", False
         for p in places:
             p["ch"] = ch = gp.call("list_charges", module_id=p["id"])      # the one before may have used up the cargo
@@ -6180,7 +6289,7 @@ class H(BaseHTTPRequestHandler):
                                                    repair={"n": repair["n"], "on": repair["want"] if repair["busy"] else repair["on"] > 0, "running": repair["on"], "busy": repair["busy"], "status": repair["status"]},
                                                    pairing=pairing, program=PROGRAM, hostiles=hostiles["names"], shared=shared_info(), version=VERSION,
                                                    follow=follow["on"], clients=clients(), client=client["pid"], others=others_busy(),
-                                                   places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]), mined=mined_view())))
+                                                   places=places_info(), sigmem=sig_memory.info((state.get("ship") or {}).get("solar_system_id")), gtfo={"running": gtfo["running"], "status": gtfo["status"], "why": gtfo["why"], "auto": gtfo_auto["on"]}, rocks={"why_not": rock_site["why_not"]()}, sounds=sounds(), damage=damage.view(client["name"]), mined=mined_view(), loadout=loadouts_view())))
         if self.path.split("?")[0] == "/page.js":
             return self._send(200, page_js(), "text/javascript; charset=utf-8")
         if self.path.startswith("/sound/"):
@@ -6402,6 +6511,16 @@ class H(BaseHTTPRequestHandler):
             job.update(running=True, stop=False, status="torches: checking")
             threading.Thread(target=on_own_client(set_torches), daemon=True).start()
             return self._send(200, json.dumps({"started": True}))
+        if cmd in ("loadout_list", "loadout_save", "loadout_pick", "loadout_del"):
+            if job["running"] and cmd != "loadout_pick":
+                return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
+            return self._send(200, json.dumps(loadout_cmd(cmd, req)))
+        if cmd == "loadout_go":
+            if job["running"]:
+                return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
+            job.update(running=True, stop=False, status="loadout: checking")
+            threading.Thread(target=on_own_client(switch_loadout), args=(str(req.get("name")),), daemon=True).start()
+            return self._send(200, json.dumps({"started": True}))
         if cmd == "rearm_look":
             try:
                 return self._send(200, json.dumps({"guns": rearmer().choices()}))
@@ -6412,7 +6531,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"code": "busy", "message": "busy: Stop first"}))
             if cmd == "rearm_plan":
                 try:
-                    return self._send(200, json.dumps({"plan": rearm_plan(str(req.get("to")), str(req.get("layout")))}))
+                    return self._send(200, json.dumps({"plan": rearm_plan(str(req.get("to")), str(req.get("layout")), req.get("side"), req.get("only") if isinstance(req.get("only"), list) else None)}))
                 except Exception as e:
                     return self._send(200, json.dumps({"code": "no_plan", "message": f"can't work it out: {e}"}))
             job.update(running=True, stop=False, status="guns: checking")

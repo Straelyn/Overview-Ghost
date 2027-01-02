@@ -5,8 +5,9 @@ sys.path.insert(0, next(d for d in (os.path.join(H, "..", "overview"), os.path.j
 import rearm
 PORTS = {"Handling Room": [("input", "Supply", 1), ("input", "Fire Control Unit", 1), ("output", "Turret", 2)], "M-Lens Rack": [("output", "Supply", 2)], "Slug Rack": [("output", "Supply", 2)],
          "Fire Control Unit": [("output", "Handling Room", 2), ("input", "Targeting", 1)], "Targeting Computer": [("output", "Targeting", 1)], "Cutting Laser": [("input", "Handling Room", 1)], "Railgun": [("input", "Handling Room", 1)]}
-FITS = {("Slug Rack", "Handling Room"), ("M-Lens Rack", "Handling Room"), ("Handling Room", "Cutting Laser"), ("Handling Room", "Railgun"), ("Fire Control Unit", "Handling Room"), ("Targeting Computer", "Fire Control Unit")}
-OUTSIDE = ("Cutting Laser", "Railgun")
+FITS = {("Slug Rack", "Handling Room"), ("M-Lens Rack", "Handling Room"), ("Handling Room", "Cutting Laser"), ("Handling Room", "Railgun"), ("Handling Room", "Crude Matter Extractor"), ("Fire Control Unit", "Handling Room"), ("Targeting Computer", "Fire Control Unit")}
+OUTSIDE = ("Cutting Laser", "Railgun", "Crude Matter Extractor")
+PORTS["Crude Matter Extractor"] = PORTS["Railgun"]
 SPOTS = [(x, y, 0, f) for f, xs in (("up", (-1, 0, 1)), ("down", (-1, 0, 1)), ("x+", (3,)), ("x-", (-3,))) for x in xs for y in range(-6, 7)]
 
 
@@ -68,8 +69,8 @@ def miner(hold=None, **kw):
 
 
 class Rearm(unittest.TestCase):
-    def go(t, ship, to="Railgun", layout="leftright", mem=None, stop=lambda: False):
-        R = rearm.Rearm(ship.call, lambda s: None, lambda x: None, stop, mem if mem is not None else {}); p = R.plan(to, layout); t.assertEqual(ship.did and [c for c, _ in ship.did if c != "x"], ship.did and [c for c, _ in ship.did]); loaded = []
+    def go(t, ship, to="Railgun", layout="leftright", mem=None, stop=lambda: False, **kw):
+        R = rearm.Rearm(ship.call, lambda s: None, lambda x: None, stop, mem if mem is not None else {}); p = R.plan(to, layout, **kw); t.assertEqual(ship.did and [c for c, _ in ship.did if c != "x"], ship.did and [c for c, _ in ship.did]); loaded = []
         return p, R.run(p, reload=lambda x: loaded.append(x) or "reloaded"), loaded
     def at(t, ship, n): return sorted(rearm.key(m)[3] for m in ship.m.values() if m["type_name"] == n)
 
@@ -112,9 +113,83 @@ class Rearm(unittest.TestCase):
     def test_stop_between_two_guns(t):
         s = miner(); _, said, _ = t.go(s, stop=lambda: any(m["type_name"] == "Railgun" for m in s.m.values())); t.assertIn("stopped with 1 of 2", said)
 
+    def four(t, hold=None, fc=True, rack2=False):
+        """Lasers 10, 11 on top (room 2), 12, 13 underneath (room 6), one M-Lens Rack for both."""
+        s = miner(hold); s.m[10]["placement"], s.m[11]["placement"] = P((-1, 2, 0, "up")), P((1, 2, 0, "up"))
+        on = lambda n, p: {"type_name": n, "online": True, "active": False, "placement": p}
+        s.m.update({6: dict(on("Handling Room", {"section_id": 5}), module_id=6), 12: dict(on("Cutting Laser", P((-1, 2, 0, "down"))), module_id=12), 13: dict(on("Cutting Laser", P((1, 2, 0, "down"))), module_id=13)})
+        s.l |= {(1, 6), (6, 12), (6, 13)} | ({(3, 6)} if fc else set()); return s
+
+    def test_one_pair_of_four(t):
+        s = t.four(); R = rearm.Rearm(s.call, lambda x: None, print); g = next(c for c in R.choices() if c["name"] == "Railgun")
+        t.assertEqual([(x["ids"], x["label"]) for x in g["options"]], [([10, 11, 12, 13], "All 4 Lasers"), ([10, 11], "Lasers: 2 top"), ([12, 13], "Lasers: 2 bottom")])
+        p, said, _ = t.go(s, layout="same", side="down", only=[12, 13]); t.assertEqual(t.at(s, "Cutting Laser"), ["up", "up"]); t.assertEqual(t.at(s, "Railgun"), ["down", "down"])
+        t.assertTrue({(1, 2), (2, 10), (2, 11), (22, 6), (6, 20), (6, 21)} <= s.l, s.l); t.assertNotIn((1, 6), s.l); t.assertIn("fire together", " ".join(p["notes"])); t.assertIn("2 Cutting Lasers off (2 bottom)", p["text"])
+
+    def test_new_guns_keep_clear_of_the_ones_that_stay(t):
+        s = t.four(); t.go(s, layout="same", side="up", only=[12, 13]); k = [rearm.key(m) for m in s.m.values() if (m["placement"] or {}).get("facing") == "up"]; t.assertEqual(len(k), 4)
+        for g in (20, 21):
+            a = rearm.key(s.m[g]); t.assertTrue(all(a == b or ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** .5 * 2 >= 6 for b in k), k)
+
+    def test_all_four_and_a_warning_when_guns_are_short(t):
+        p, *_ = t.go(t.four(), layout="same"); t.assertIn("pick one pair", " ".join(p["notes"]))
+        s = t.four({**{i: "Railgun" for i in range(20, 24)}, 24: "Slug Rack"}); t.go(s, layout="same"); t.assertEqual(len(t.at(s, "Railgun")), 4); t.assertTrue({(24, 2), (24, 6)} <= s.l)
+
+    def test_every_side(t):
+        for f in ("up", "down", "x+", "x-"):
+            s = miner(); t.go(s, layout="same", side=f); t.assertEqual(t.at(s, "Railgun"), [f, f])
+
+    def test_pair_after_pair_and_all_back(t):
+        s, mem = t.four({**{i: "Railgun" for i in range(20, 24)}, 24: "Slug Rack"}), {}; was = t.at(s, "Cutting Laser")
+        t.go(s, layout="same", side="x+", only=[10, 11], mem=mem); t.go(s, layout="same", side="x-", only=[12, 13], mem=mem); t.assertEqual(t.at(s, "Cutting Laser"), [])
+        t.go(s, "Cutting Laser", "before", mem); t.assertEqual(t.at(s, "Cutting Laser"), was); t.assertEqual(t.at(s, "Railgun"), [])
+
+    def mixed(t, hold):
+        """Lasers on top in room 2, extractors underneath in room 6."""
+        s = t.four(hold)
+        for i in (12, 13): s.m[i]["type_name"] = "Crude Matter Extractor"
+        return s
+
+    def test_extractors_make_way_and_the_lasers_stay(t):
+        s = t.mixed({20: "Railgun", 21: "Railgun", 22: "Slug Rack"}); c = next(c for c in rearm.Rearm(s.call, lambda x: None, print).choices() if c["name"] == "Railgun")
+        t.assertEqual([x["label"] for x in c["options"]], ["Lasers: 2 top", "Extractors: 2 bottom", "All 4 guns"]); t.assertEqual(c["start"], [10, 11]); mem = {}
+        p, *_ = t.go(s, layout="keep", only=[12, 13], mem=mem); t.assertIn("2 Crude Matter Extractors off", p["text"]); t.assertEqual(t.at(s, "Railgun"), ["down", "down"]); t.assertEqual(t.at(s, "Cutting Laser"), ["up", "up"])
+        t.assertTrue({(1, 2), (2, 10), (2, 11), (22, 6), (6, 20), (6, 21)} <= s.l); t.assertEqual(len(mem["77"]["Crude Matter Extractor"]), 2); t.assertNotIn("Cutting Laser", mem["77"])
+        c = next(c for c in rearm.Rearm(s.call, lambda x: None, print, before=mem).choices() if c["name"] == "Crude Matter Extractor"); t.assertEqual(c["start"], [20, 21])      # the way back
+
+    def test_every_gun_makes_way(t):
+        s, mem = t.mixed({**{i: "Railgun" for i in range(20, 24)}, 24: "Slug Rack"}), {}; p, *_ = t.go(s, layout="keep", only=[10, 11, 12, 13], mem=mem)
+        t.assertEqual(len(t.at(s, "Railgun")), 4); t.assertEqual({k: len(v) for k, v in mem["77"].items() if v}, {"Cutting Laser": 2, "Crude Matter Extractor": 2}); t.assertIn("2 Cutting Lasers and 2 Crude Matter Extractors off", p["text"])
+
+    def test_a_stopped_switch_can_be_finished(t):
+        s = miner(); t.go(s, layout="keep", stop=lambda: any(m["type_name"] == "Railgun" for m in s.m.values())); s.l.add((2, next(i for i, m in s.m.items() if m["type_name"] == "Railgun")))
+        t.go(s, layout="keep"); t.assertEqual(t.at(s, "Railgun"), ["x+", "x-"]); t.assertEqual(t.at(s, "Cutting Laser"), []); t.assertTrue({(22, 2), (2, 20), (2, 21)} <= s.l, s.l)
+
+    def test_old_spots_are_offered_only_once_known(t):
+        s, mem = miner(), {}; R = rearm.Rearm(s.call, lambda x: None, print, before=mem); k = lambda: {c["name"]: c["before"] for c in R.choices()}
+        t.assertEqual(k(), {"Cutting Laser": False, "Railgun": False}); t.go(s, mem=mem); t.assertEqual(k(), {"Cutting Laser": True, "Railgun": False})
+
+    def test_two_extractors_make_way_for_two_more_lasers(t):
+        s = t.four({20: "Cutting Laser", 21: "Cutting Laser"})
+        for i in (12, 13): s.m[i]["type_name"] = "Crude Matter Extractor"
+        p, *_ = t.go(s, "Cutting Laser", "same", side="down"); t.assertEqual(t.at(s, "Cutting Laser"), ["down", "down", "up", "up"]); t.assertTrue({(6, 20), (6, 21), (2, 10)} <= s.l); t.assertIn("2 Crude Matter Extractors off (2 bottom)", p["text"])
+
+    def test_same_spots(t):
+        s = miner(); was = {rearm.key(s.m[i]) for i in (10, 11)}; p, said, _ = t.go(s, layout="keep"); t.assertEqual({rearm.key(s.m[i]) for i in (20, 21)}, was); t.assertNotIn("beside", said)
+        s = t.four(); t.go(s, layout="keep", only=[12, 13]); t.assertEqual(t.at(s, "Railgun"), ["down", "down"]); t.assertEqual(t.at(s, "Cutting Laser"), ["up", "up"])
+
+    def test_same_spots_with_more_guns_than_spots(t):
+        s = miner({i: "Railgun" for i in range(20, 24)}); del s.m[11]; s.l.discard((2, 11)); p, *_ = t.go(s, layout="keep"); t.assertEqual(t.at(s, "Railgun"), ["x+"]); t.assertIn("more stay", " ".join(p["notes"]))
+
+    def test_a_spot_the_game_refuses(t):
+        s = miner(lose_spot=(3, 2, 0, "x+")); _, said, _ = t.go(s, layout="keep"); a = [rearm.key(s.m[i]) for i in (20, 21) if rearm.key(s.m[i])[3] == "x+"][0]; t.assertEqual(abs(a[1] - 2), 1); t.assertIn("1 couldn't go on the exact spot", said)
+
+    def test_a_pair_that_is_gone(t):
+        with t.assertRaisesRegex(rearm.No, "changed"): rearm.Rearm(t.four().call, lambda x: None, print).plan("Railgun", "same", only=[10, 12])
+
     def test_reasons(t):
         R = lambda s: rearm.Rearm(s.call, lambda x: None, print)
-        for s, a, w in ((miner({1: "x"}), ("Railgun", "same"), "no Railgun"), (miner(), ("Railgun", "before"), "don't know where"), (miner(), ("Gun", "same"), "pick")):
+        for s, a, w in ((miner({1: "x"}), ("Railgun", "same"), "no Railgun"), (miner(), ("Railgun", "before"), "hasn't taken Railguns off"), (miner(), ("Gun", "same"), "pick")):
             with t.assertRaisesRegex(rearm.No, w): R(s).plan(*a)
         s = miner(); s.m[10]["active"] = True
         with t.assertRaisesRegex(rearm.No, "firing"): R(s).plan("Railgun", "same")

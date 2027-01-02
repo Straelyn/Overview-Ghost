@@ -9,10 +9,11 @@ import torchfit
 # weapon: the Rack that feeds it, the ammo it is there for (best first), its room in the hold (m3, None: not known)
 GUNS = {"Cutting Laser": ("M-Lens Rack", ("M-Lens",), 24.9), "Railgun": ("Slug Rack", ("Railgun Slug",), 8.0),
         "Stuttergun": ("Chemical Ammo Rack", ("Slug Round",), 78.5), "Crude Matter Extractor": ("C-Lens Rack", ("C-Lens 9001X", "C-Lens 60X"), None)}
-LAYOUTS = {"same": "on one side", "updown": "top and bottom", "leftright": "left and right", "before": "where they were before"}
+SHORT = {"Cutting Laser": "Lasers", "Railgun": "Railguns", "Stuttergun": "Stutterguns", "Crude Matter Extractor": "Extractors"}
+LAYOUTS = {"keep": "right where the old ones are", "same": "on one side", "updown": "top and bottom", "leftright": "left and right", "before": "where they were before"}
 FACES = {"updown": ("up", "down"), "leftright": ("x+", "x-")}
 AXIS = {"x+": (1, 0, 0), "x-": (-1, 0, 0), "up": (0, 1, 0), "down": (0, -1, 0), "y+": (0, 0, 1), "y-": (0, 0, -1)}
-SIDE = {"up": "top", "down": "underside", "x+": "left side", "x-": "right side", "y+": "front", "y-": "back"}
+SIDE = {"up": "top", "down": "bottom", "x+": "left side", "x-": "right side", "y+": "front", "y-": "back"}
 GAPS = (6.0, 3.5)         # meters between guns; the second only when there is no room for the first
 TILT = 12.0               # a spot that leans away from its side counts as this much farther
 PER_ROOM = 2
@@ -33,6 +34,9 @@ def key(m):
 def sec(m): return (m.get("placement") or {}).get("section_id")
 
 
+def spot_of(p): return p.get("section_id"), p.get("x"), p.get("y"), p.get("level"), p.get("facing")
+
+
 def ports(row, way, kind): return [p for p in (row or {}).get("ports") or [] if p.get("direction") == way and str(p.get("kind")).startswith(kind)]
 
 
@@ -42,9 +46,9 @@ def linked(row, way, kind): return [x["module_id"] for p in ports(row, way, kind
 def mirror(p, layout): return (p[0], -p[1], p[2]) if layout == "updown" else (-p[0], p[1], p[2])
 
 
-def choose(spots, where, n, layout, old, home):
+def choose(spots, where, n, layout, old, home, stay=()):
     """n of the free spots {key: turns} for a layout, or None. where(key) -> (place, way it points). old: the keys the old guns have
-    here, in order. home: the side they are on."""
+    here, in order. home: the side to use for one side. stay: the keys of guns that stay, to keep clear of."""
     at = {k: where(k) for k in spots}
     lean = lambda k: TILT * (1 - sum(a * b for a, b in zip(at[k][1], AXIS[k[3]])))
     faces = FACES.get(layout) or (home,)
@@ -59,7 +63,7 @@ def choose(spots, where, n, layout, old, home):
             else:
                 mine = [where(k)[0] for k in old if k[3] == face]
                 want = mine[i // len(faces)] if i // len(faces) < len(mine) else mid[0]
-            ok = [k for k in spots if k[3] == face and all(math.dist(at[k][0], at[g][0]) >= gap for g in got if g[3] == face)]
+            ok = [k for k in spots if k[3] == face and all(math.dist(at[k][0], at[g][0]) >= gap for g in got if g[3] == face) and all(math.dist(at[k][0], where(g)[0]) >= gap for g in stay if g[3] == face)]
             if not ok:
                 break
             got.append(min(ok, key=lambda k: (math.dist(at[k][0], want) + lean(k), k)))
@@ -105,16 +109,67 @@ class Rearm:
             a = None
         return (tuple(a[0]), tuple(a[1])) if a else ((k[0] * 2.0, k[2] * 2.0, k[1] * 2.0), AXIS.get(k[3], (0, 0, 0)))
 
+    def groups(self, to, mods, links):
+        """(the weapon that makes way for this one unless you pick, or None, [[module ids] that go together]): a Handling Room's guns
+        are one group whatever they are, since a room takes one Rack; guns without a room go in twos, side by side."""
+        kind = next((g for g in GUNS if g != to and any(m["type_name"] == g for m in mods.values())), None)
+        rank = list(GUNS)
+        left = sorted((i for i, m in mods.items() if m["type_name"] in GUNS and m["type_name"] != to), key=lambda i: (rank.index(mods[i]["type_name"]), str(sec(mods[i])), str(key(mods[i])[3]), i))
+        out = []
+        for r in sorted(i for i, m in mods.items() if m["type_name"] == "Handling Room"):
+            g = [i for i in left if i in linked(links.get(r), "output", "Turret")]
+            if g:
+                out.append(g); left = [i for i in left if i not in g]
+        for g in rank:
+            one = [i for i in left if mods[i]["type_name"] == g]
+            out += [one[i:i + PER_ROOM] for i in range(0, len(one), PER_ROOM)]
+        return kind, sorted(out, key=lambda g: rank.index(mods[g[0]]["type_name"]))
+
+    def options(self, to, held, mods, links, was=()):
+        """What can come off for this weapon: ([{ids, label}], the ids to start with). was: where this weapon stood before: what
+        stands there now is the first to go."""
+        kind, groups = self.groups(to, mods, links)
+        types = lambda ids: list(dict.fromkeys(mods[i]["type_name"] for i in ids))
+        kinds = types([i for g in groups for i in g]); rows, alls = [], []
+
+        def label(ids):
+            out = []
+            for t in types(ids):
+                side = [SIDE.get(key(mods[i])[3], "?").replace(" side", "") for i in ids if mods[i]["type_name"] == t]
+                out.append(SHORT[t] + ": " + " ".join(f"{side.count(x)} {x}" for x in dict.fromkeys(side)))
+            return ", ".join(out)
+        for k in kinds:
+            mine = [g for g in groups if types(g) == [k]]; ids = [i for g in mine for i in g]
+            if len(mine) > 1:
+                alls.append(ids); rows.append({"ids": ids, "label": f"All {len(ids)} {SHORT[k]}"})
+            pairs = [{"ids": g, "label": label(g)} for g in groups if types(g)[0] == k]
+            for name in {p["label"] for p in pairs}:
+                same = [p for p in pairs if p["label"] == name]
+                if len(same) > 1:
+                    for n, p in enumerate(same): p["label"] += f" ({n + 1})"
+            rows += pairs
+        if len(kinds) > 1:
+            rows.append({"ids": [i for g in groups for i in g], "label": f"All {sum(map(len, groups))} guns"})
+        spots = {(p["section_id"], p["x"], p["y"], p["level"], p["facing"]) for p in was}
+        there = next((g for g in groups if any((sec(mods[i]), *key(mods[i])) in spots for i in g)), None)
+        first = there or next((a for a in alls if mods[a[0]]["type_name"] == kind and len(a) <= held), groups[0] if groups else [])
+        return rows, first
+
     def choices(self):
-        """[{name, held, fitted}] of every weapon it knows that is aboard."""
-        mods, hold = self.mods().values(), self.hold()
-        out = [{"name": g, "held": int(sum(i.get("quantity") or 1 for i in hold if i["type_name"] == g)), "fitted": sum(m["type_name"] == g for m in mods)} for g in GUNS]
+        """[{name, held, fitted, options, start, before}] of every weapon it knows that is aboard. options, start: what can come off for it.
+        before: Switch guns took some off this ship, and knows where they were."""
+        mem = self.before.get(str(self.ask("get_ship_state").get("ship_item_id"))) or {}
+        mods, hold, links, out = self.mods(), self.hold(), self.links(), []
+        for g in GUNS:
+            held = int(sum(i.get("quantity") or 1 for i in hold if i["type_name"] == g)); rows, start = self.options(g, held, mods, links, mem.get(g) or ())
+            out.append({"name": g, "held": held, "fitted": sum(m["type_name"] == g for m in mods.values()), "options": rows, "start": start, "before": bool(mem.get(g))})
         return [c for c in out if c["held"] or c["fitted"]]
 
     # ---------- the plan ----------
-    def plan(self, to, layout):
-        """What would be done. Raises No with the reason when it can't. Changes nothing."""
-        if to not in GUNS or layout not in LAYOUTS:
+    def plan(self, to, layout, side=None, only=None):
+        """What would be done. side: for one side, which (up, down, x+, x-), None: where the old ones are. only: the ids of the
+        guns that come off (one of options), None: all of the kind that makes way first. Raises No with the reason when it can't. Changes nothing."""
+        if to not in GUNS or layout not in LAYOUTS or side not in (None, "up", "down", "x+", "x-"):
             raise No("pick a weapon and a layout")
         mods, hold, links = self.mods(), self.hold(), self.links()
         ship = self.ask("get_ship_state").get("ship_item_id")
@@ -124,17 +179,34 @@ class Rearm:
         count = int(sum(i.get("quantity") or 1 for i in held))
         if not count:
             raise No(f"no {to} in your hold")
-        kind = next((g for g in GUNS if g != to and any(m["type_name"] == g for m in mods.values())), None)
-        old = [m for m in mods.values() if m["type_name"] == kind]
+        kind, groups = self.groups(to, mods, links)
+        if only is not None and sorted(only) not in [sorted(x["ids"]) for x in self.options(to, count, mods, links)[0]]:
+            raise No("your guns changed: pick what comes off again")
+        old = [m for m in mods.values() if (m["type_name"] == kind if only is None else m["module_id"] in only)]
+        kinds = [g for g in GUNS if any(m["type_name"] == g for m in old)]
+        what = " and ".join(s(sum(m["type_name"] == g for m in old), g) for g in kinds)
+        stay = [m for m in mods.values() if m["type_name"] in GUNS and m not in old]
         ids, notes = {m["module_id"] for m in old}, []
         rooms = [i for i, m in mods.items() if m["type_name"] == "Handling Room"]
         fed = {r: linked(links.get(r), "output", "Turret") for r in rooms}
-        shared = [r for r in rooms if set(fed[r]) & ids and set(fed[r]) - ids]
+        others = {r: [x for x in fed[r] if x not in ids] for r in rooms}
+        shared = [r for r in rooms if set(fed[r]) & ids and any((mods.get(x) or {}).get("type_name") != to for x in others[r])]
         use = [r for r in rooms if set(fed[r]) & ids and r not in shared] or [r for r in rooms if not fed[r]]
+        if count < len(old) and len(groups) > 1 and only is None:
+            notes.append(f"only {s(count, to)} for {what}: pick one pair to keep the rest")
+        fc = {x for r in use for x in linked(links.get(r), "input", "Fire Control")}
+        if any(fc & set(linked(links.get(r), "input", "Fire Control")) and set(fed[r]) - ids for r in rooms if r not in use):
+            notes.append("both Handling Rooms hang on one Fire Control Unit, so in game the new guns and the ones that stay fire together")
         if shared:
             notes.append(f"{s(len(shared), 'Handling Room')} also feeds something else and stays as it is")
-        n = min(count, PER_ROOM * len(use) if use else max(2, len(old)))
-        use = use[:math.ceil(n / PER_ROOM)] if use else []
+        places = {r: PER_ROOM - len(others[r]) for r in use}      # one may hold a new gun already, from a switch that was stopped
+        n = min(count, sum(places.values()) if use else max(2, len(old)))
+        def trim(n):
+            out = []
+            for r in use:
+                if sum(places[x] for x in out) < n: out.append(r)
+            return out
+        use = trim(n)
         if n < count:
             notes.append(f"{count - n} more stay in the hold, a Handling Room takes {PER_ROOM}")
         # where
@@ -144,9 +216,21 @@ class Rearm:
         except ValueError:
             self.shape = None
         was = (self.before.get(str(ship)) or {}).get(to) or []
-        if layout == "before":
+        if layout == "keep":
+            put = [m for m in old if key(m)[3]]
+            if not put:
+                raise No("there are no guns to take the place of: pick another layout")
+            if n > len(put):
+                notes.append(f"{n - len(put)} more stay in the hold, there are only {s(len(put), 'old spot')}")
+            n = min(n, len(put)); picks = [(sec(m), key(m)) for m in put[:n]]; use = trim(n)
+            notes.append("same spots: if the game won't take one there, it goes on the nearest free spot on that side")
+        elif layout == "before":
             if not was:
-                raise No(f"I don't know where your {to}s were: pick another layout")
+                raise No(f"Switch guns hasn't taken {to}s off this ship yet, so there are no old spots to go back to: pick another layout")
+            full = {(sec(m), *key(m)) for m in stay}
+            was = [p for p in was if (p["section_id"], p["x"], p["y"], p["level"], p["facing"]) not in full]
+            if not was:
+                raise No(f"other guns stand where your {to}s were: pick another layout")
             n = min(n, len(was)); picks = [(p["section_id"], (p["x"], p["y"], p["level"], p["facing"])) for p in was[:n]]
             if any(c not in {x["section_id"] for x in cards} for c, _ in picks):
                 raise No("the Section they were on isn't on this ship any more: pick another layout")
@@ -156,14 +240,16 @@ class Rearm:
             picks = None
             for home in dict.fromkeys(order):
                 here = [m for m in old if sec(m) == home]
-                side = (tally([key(m)[3] for m in here]) or ["up"])[0]
+                face = side or (tally([key(m)[3] for m in here]) or ["up"])[0]
                 free = self.spots(held[0]["item_id"], home)
                 free.update({key(m): [0] for m in here if key(m) not in free})       # these come free
-                got = choose(free, lambda k: self.where(home, k), n, layout, [key(m) for m in here], side)
+                got = choose(free, lambda k: self.where(home, k), n, layout, [key(m) for m in here], face, [key(m) for m in stay if sec(m) == home])
                 if got:
                     picks = [(home, k) for k in got]; break
             if not picks:
-                raise No(f"no Section has room for {s(n, to)} {LAYOUTS[layout]}")
+                raise No(f"no Section has room for {s(n, to)} {'on the ' + SIDE[side] if side and layout == 'same' else LAYOUTS[layout]}")
+            if layout != "keep" and cards and not next((c.get("root") for c in cards if c["section_id"] == home), True):
+                notes.append("sides are that Section's own: if it is joined on turned, they are turned with it")
             if home not in [sec(m) for m in old] and old:
                 notes.append("on another Section, there is no room where the old ones are")
         # what feeds them
@@ -181,17 +267,20 @@ class Rearm:
             notes.append(f"no {ammo[0]} in your hold: they start empty")
         name = {c["section_id"]: c.get("name") or "the Section" for c in cards}
         sides = [SIDE.get(k[3], k[3]) for _, k in picks]
-        text = (f"{s(len(old), kind)} off, " if old else "") + f"{s(n, to)} on: " + ", ".join(f"{sides.count(x)} {x}" for x in dict.fromkeys(sides)) + f" of {name.get(picks[0][0])}"
-        vol, mine = GUNS[kind][2] if kind else None, GUNS[to][2]
-        if old and vol:
+        gone = [SIDE.get(key(m)[3], "?") for m in old]
+        text = (f"{what} off ({', '.join(f'{gone.count(x)} {x}' for x in dict.fromkeys(gone))}), " if old else "") + f"{s(n, to)} on: " + ", ".join(f"{sides.count(x)} {x}" for x in dict.fromkeys(sides)) + f" of {name.get(picks[0][0])}"
+        size = [GUNS[m["type_name"]][2] for m in old]
+        if old and all(size):
             boxes = [[c["container_id"], c.get("free") or 0] for c in self.ask("list_cargo").get("containers") or [] if not c.get("dedicated")]
             for b in boxes:                                   # the new guns leave room behind
-                b[1] += min(n, sum(i.get("quantity") or 1 for i in held if i.get("container_id") == b[0])) * (mine or 0)
-            if sum(int(b[1] // vol) for b in boxes) < len(old):
-                notes.append(f"your hold looks too full for {s(len(old), kind)} ({vol:g} m³ each): make room first")
+                b[1] += min(n, sum(i.get("quantity") or 1 for i in held if i.get("container_id") == b[0])) * (GUNS[to][2] or 0)
+            for v in sorted(size, reverse=True):
+                b = max(boxes, key=lambda b: b[1], default=[0, 0]); b[1] -= v
+                if b[1] < 0:
+                    notes.append(f"your hold looks too full for {what} (about {sum(size):.0f} m³): make room first"); break
         if use and (not need or room or spare):
             text += f", fed by the {rack}" + (" from your hold" if fit else "") + f" through {s(len(use), 'Handling Room')}"
-        return {"ship": ship, "to": to, "kind": kind, "layout": layout, "old": sorted(ids), "picks": picks, "rooms": use, "text": text, "notes": notes}
+        return {"ship": ship, "to": to, "layout": layout, "old": sorted(ids), "fitted": sorted(i for i, m in mods.items() if m["type_name"] in GUNS), "picks": picks, "rooms": use, "text": text, "notes": notes}
 
     # ---------- doing it ----------
     def off(self, mid):
@@ -273,7 +362,7 @@ class Rearm:
 
     def feed(self, plan, guns):
         """Rack, rooms, guns and Fire Control: link what belongs together and switch it on. Returns what went wrong."""
-        rack, bad, rooms = GUNS[plan["to"]][0], [], list(plan["rooms"])
+        rack, bad, rooms = plan.get("rack") or GUNS[plan["to"]][0], [], list(plan["rooms"])
         for r in list(rooms):
             mods, links = self.mods(), self.links()
             have = linked(links.get(r), "input", "Supply")
@@ -281,7 +370,7 @@ class Rearm:
             if not good:
                 src = next((i for i, m in mods.items() if m["type_name"] == rack and any(p["used"] < p["max_links"] for p in ports(links.get(i), "output", "Supply"))), None)
                 if not src:
-                    spent = [x for x in have if set(linked(links.get(x), "output", "Supply")) <= set(rooms)]
+                    spent = [x for x in have if set(linked(links.get(x), "output", "Supply")) <= set(rooms)] + list(plan.get("spent") or [])
                     src, why = self.fit_rack(rack, spent)
                     if not src:
                         bad.append(why)
@@ -327,19 +416,150 @@ class Rearm:
                 if why: bad.append(f"the Targeting Computer won't link: {why}")
         return bad
 
+    # ---------- loadouts: every gun on the ship, its spot, its Handling Room, Rack and ammo ----------
+    def snapshot(self, name):
+        """What is on now, as a loadout."""
+        mods, links, guns, rooms = self.mods(), self.links(), [], []
+        for r in sorted(i for i, m in mods.items() if m["type_name"] == "Handling Room"):
+            rack = next((mods[x]["type_name"] for x in linked(links.get(r), "input", "Supply") if x in mods), None)
+            a = (self.call("get_room_ammo", module_id=r).get("current") or {}) if rack else {}
+            rooms.append({"id": r, "rack": rack, "ammo": a.get("type_id"), "ammo_name": a.get("type_name")})
+        home = {g: r["id"] for r in rooms for g in linked(links.get(r["id"]), "output", "Turret")}
+        fed = {r["id"] for r in rooms if r["rack"]}
+        for i, m in sorted(mods.items()):
+            if m["type_name"] in GUNS and key(m)[3]:
+                c = {} if home.get(i) in fed else m.get("charge") or {}
+                guns.append({"type": m["type_name"], "placement": {q: m["placement"].get(q) or 0 for q in ("section_id", "x", "y", "level", "quarter_turns")} | {"facing": m["placement"]["facing"]},
+                             "room": home.get(i), "ammo": c.get("type_id"), "ammo_name": c.get("type_name")})
+        if not guns:
+            raise No("no guns on your ship to save")
+        return {"name": name, "guns": guns, "rooms": [r for r in rooms if r["id"] in home.values()]}
+
+    @staticmethod
+    def spots_of(lo): return sorted((g["type"], *spot_of(g["placement"])) for g in lo["guns"])
+
+    def worn(self, los, mods=None):
+        """The name of the loadout the ship has on now, or None."""
+        now = sorted((m["type_name"], *spot_of(m["placement"])) for m in (mods or self.mods()).values() if m["type_name"] in GUNS and key(m)[3])
+        return next((x["name"] for x in los if self.spots_of(x) == now), None)
+
+    def equip(self, lo, reload=lambda type_id, only: ""):
+        """Put a loadout on: only what differs moves, one gun at a time. Returns (done, what happened, in words)."""
+        mods = self.mods(); name = lo["name"]
+        if any(m.get("active") for m in mods.values() if m["type_name"] in GUNS):
+            raise No("your guns are still firing: Stop first")
+        cards = self.ask("list_sections").get("sections") or []
+        if any(g["placement"]["section_id"] not in {c["section_id"] for c in cards} for g in lo["guns"]):
+            raise No(f"{name}: a Section its guns go on isn't on this ship any more. Save it again")
+        try:
+            self.shape = torchfit.Ship(cards)
+        except ValueError:
+            self.shape = None
+        have = {spot_of(m["placement"]): i for i, m in mods.items() if m["type_name"] in GUNS and key(m)[3]}
+        ids, todo = {}, []                                    # which module is which of the loadout's guns
+        for n, g in enumerate(lo["guns"]):
+            i = have.get(spot_of(g["placement"]))
+            if i and mods[i]["type_name"] == g["type"]: ids[n] = i
+            else: todo.append(n)
+        old, hold = {i: mods[i] for i in have.values() if i not in ids.values()}, self.hold()
+        for t in dict.fromkeys(lo["guns"][n]["type"] for n in todo):
+            lack = sum(lo["guns"][n]["type"] == t for n in todo) - sum(m["type_name"] == t for m in old.values()) - int(sum(i.get("quantity") or 1 for i in hold if i["type_name"] == t))
+            if lack > 0:
+                raise No(f"{name} needs {s(lack, t)} more in your hold")
+        size = [GUNS[m["type_name"]][2] for m in old.values()]
+        new = [GUNS[lo["guns"][n]["type"]][2] for n in todo]
+        if old and all(size) and all(new):
+            free = sum(c.get("free") or 0 for c in self.ask("list_cargo").get("containers") or [] if not c.get("dedicated"))
+            if sum(size) > free + sum(new):
+                raise No(f"no room in your hold for the guns that come off: about {sum(size) - sum(new) - free:.0f} m³ short")
+        k = 0
+        for n in todo:
+            g, spot = lo["guns"][n], spot_of(lo["guns"][n]["placement"]); section, at = spot[0], spot[1:]
+            if self.stopped():
+                return False, f"{name}: stopped with {k} of {len(todo)} guns switched. Press again to finish"
+            self.say(f"{name}: {g['type']} {k + 1} of {len(todo)}")
+            far = lambda i: math.dist(self.where(section, key(old[i]))[0], self.where(section, at)[0]) if sec(old[i]) == section else 1e9
+            line = sorted(old, key=far); off = [i for i in line if far(i) < GAPS[1]] or line[:1]
+            find = lambda: next((i["item_id"] for i in self.hold() if i["type_name"] == g["type"]), None)
+            if not find() and not any(old[i]["type_name"] == g["type"] for i in off):
+                off += [i for i in line if old[i]["type_name"] == g["type"]][:1]          # it is still on, somewhere else
+            for i in off:
+                why = self.off(i)
+                if why:
+                    return False, f"{name}: stopped with {k} of {len(todo)} guns switched, a {old[i]['type_name']} won't come off: {why}"
+                old.pop(i)
+            item = find()
+            mid, why = self.gun(item, g["type"], section, at) if item else (None, f"no {g['type']} in the hold")
+            if not mid:
+                return False, f"{name}: stopped with {k} of {len(todo)} guns switched: {why}. What came off is in your hold"
+            ids[n] = mid; k += 1
+            p = (self.mods().get(mid) or {}).get("placement") or {}
+            if p.get("facing"):                               # right beside it, if the game wouldn't take the exact spot
+                g["placement"] = {q: p.get(q) or 0 for q in ("section_id", "x", "y", "level", "quarter_turns")} | {"facing": p["facing"]}
+        for i in list(old):
+            why = self.off(i)
+            if why:
+                return False, f"{name}: a {old[i]['type_name']} won't come off: {why}"
+        self.say(f"{name}: linking Racks, Handling Rooms and Fire Control")
+        bad, mods, links = [], self.mods(), self.links()
+        rooms = [r for r in lo["rooms"] if r["id"] in mods]
+        if len(rooms) < len(lo["rooms"]):
+            bad.append("a Handling Room it used is gone, its guns are on but not linked")
+        team = {r["id"]: [ids[n] for n, g in enumerate(lo["guns"]) if g["room"] == r["id"]] for r in rooms}
+        for r in rooms:                                       # first let go of whatever belongs elsewhere, so there is room for the rest
+            for x in linked(links.get(r["id"]), "output", "Turret"):
+                if x not in team[r["id"]]: self.call("unlink_modules", source_id=r["id"], target_id=x)
+            for x in linked(links.get(r["id"]), "input", "Supply"):
+                if (mods.get(x) or {}).get("type_name") != r["rack"]: self.call("unlink_modules", source_id=x, target_id=r["id"])
+        done = set()
+        for r in rooms:
+            if not team[r["id"]]:
+                continue
+            done |= set(team[r["id"]]); first = mods[team[r["id"]][0]]["type_name"]
+            if r["rack"]:
+                links = self.links(); spent = [i for i, m in mods.items() if "Rack" in m["type_name"] and m["type_name"] not in {x["rack"] for x in rooms} and not linked(links.get(i), "output", "Supply")]
+                bad += self.feed({"to": first, "rooms": [r["id"]], "rack": r["rack"], "spent": spent}, team[r["id"]])
+            else:
+                links = self.links()
+                for g in team[r["id"]]:
+                    if g not in linked(links.get(r["id"]), "output", "Turret"):
+                        for x in linked(links.get(g), "input", "Handling Room"): self.call("unlink_modules", source_id=x, target_id=g)
+                        why = self.link(r["id"], g)
+                        if why: bad.append(f"a {mods[g]['type_name']} isn't linked: {why}")
+                for i in [r["id"], *team[r["id"]]]:
+                    why = self.power(i, mods[i]["type_name"])
+                    if why: bad.append(why)
+        for i in set(ids.values()) - done:
+            why = self.power(i, (mods.get(i) or {}).get("type_name") or "a gun")
+            if why: bad.append(why)
+        said, links, load = [], self.links(), {}              # each gun and Rack gets what it had, so two lasers can hold two lenses
+        for r in rooms:
+            if r["ammo"] and team[r["id"]]:
+                load.setdefault(r["ammo"], (r["ammo_name"], []))[1].extend(linked(links.get(r["id"]), "input", "Supply"))
+        for n, g in enumerate(lo["guns"]):
+            if g["ammo"]:
+                load.setdefault(g["ammo"], (g["ammo_name"], []))[1].append(ids[n])
+        for t, (what, where) in load.items():
+            self.say(f"{name}: loading {what}")
+            said.append(reload(t, where) or "")
+        return True, f"{name} is on" + "".join(f" · {x}" for x in dict.fromkeys(said) if x) + (" · " + "; ".join(dict.fromkeys(bad)) if bad else "")
+
     def run(self, plan, save=lambda: None, reload=lambda type_id: ""):
         """Do a plan. Returns what happened, in words."""
         mods = self.mods()
-        now = sorted(i for i, m in mods.items() if m["type_name"] == plan["kind"])
-        if self.ask("get_ship_state").get("ship_item_id") != plan["ship"] or now != plan["old"]:
+        now = sorted(i for i, m in mods.items() if m["type_name"] in GUNS)
+        if self.ask("get_ship_state").get("ship_item_id") != plan["ship"] or now != plan["fitted"]:
             raise No("the ship or its guns changed since the plan was made: press again for a new one")
-        old, to, kind = {i: mods[i] for i in plan["old"]}, plan["to"], plan["kind"]
+        old, to = {i: mods[i] for i in plan["old"]}, plan["to"]
         try:
             self.shape = torchfit.Ship(self.ask("list_sections").get("sections") or [])
         except ValueError:
             self.shape = None
         if old:
-            self.before.setdefault(str(plan["ship"]), {})[kind] = [dict(m["placement"]) for m in old.values() if (m.get("placement") or {}).get("facing")]
+            mem = self.before.setdefault(str(plan["ship"]), {})
+            for g in {m["type_name"] for m in old.values()}:
+                new = [dict(m["placement"]) for m in old.values() if m["type_name"] == g and key(m)[3]]
+                mem[g] = (new + [p for p in mem.get(g) or [] if p not in new])[:8]      # one pair now, the other later: both are kept
             save()
         guns, n = [], len(plan["picks"])
         for k, (section, spot) in enumerate(plan["picks"]):
@@ -351,24 +571,31 @@ class Rearm:
             for i in [i for i in line if far(i) < GAPS[1]] or line[:1]:      # what stands there, else the nearest: one off, one on
                 why = self.off(i)
                 if why:
-                    return f"stopped with {k} of {n} switched, a {kind} won't come off: {why}"
+                    return f"stopped with {k} of {n} switched, a {old[i]['type_name']} won't come off: {why}"
                 gone.append((i, old.pop(i)))
             item = next((i["item_id"] for i in self.hold() if i["type_name"] == to), None)
             mid, why = self.gun(item, to, section, spot) if item else (None, f"no {to} in the hold")
             if not mid:
                 back = 0
                 for i, m in gone:
-                    p = m["placement"]; it = next((x["item_id"] for x in self.hold() if x["type_name"] == kind), None)
+                    p, g = m["placement"], m["type_name"]; it = next((x["item_id"] for x in self.hold() if x["type_name"] == g), None)
                     if it and p.get("facing"):
-                        back += bool(self.on(it, kind, "install_exterior_module", [{q: p.get(q) or 0 for q in ("section_id", "x", "y", "level", "quarter_turns")} | {"facing": p["facing"]}])[0])
-                return f"stopped with {k} of {n} switched: {why}" + (f", the {kind} is {'back where it was, check its links' if back == len(gone) else 'in your hold'}" if gone else "")
+                        back += bool(self.on(it, g, "install_exterior_module", [{q: p.get(q) or 0 for q in ("section_id", "x", "y", "level", "quarter_turns")} | {"facing": p["facing"]}])[0])
+                return f"stopped with {k} of {n} switched: {why}" + (f", the {gone[0][1]['type_name']} is {'back where it was, check its links' if back == len(gone) else 'in your hold'}" if gone else "")
             guns.append(mid)
         for i in list(old):
             why = self.off(i)
             if why:
-                return f"the {to}s are on, but a {kind} won't come off: {why}"
+                return f"the {to}s are on, but a {old[i]['type_name']} won't come off: {why}"
+        mem = self.before.setdefault(str(plan["ship"]), {})
+        used = {(x, *k) for x, k in plan["picks"]}                # these are on again: what is left is where the ones still off were
+        rest = [p for p in mem.get(to) or [] if (p["section_id"], p["x"], p["y"], p["level"], p["facing"]) not in used] if plan["layout"] == "before" else (mem.get(to) or [])[n:]
+        mem[to] = rest
+        save()
         self.say("linking Rack, Handling Room and Fire Control")
-        bad = self.feed(plan, guns)
+        now = self.mods()
+        off_by = sum(key(now.get(g) or {}) != tuple(k) for g, (_, k) in zip(guns, plan["picks"]))
+        bad = ([f"{off_by} couldn't go on the exact spot and {'is' if off_by == 1 else 'are'} right beside it"] if off_by else []) + self.feed(plan, guns)
         hold = self.hold()
         ammo = next((i for a in GUNS[to][1] for i in hold if i["type_name"] == a), None)
         said = ""
