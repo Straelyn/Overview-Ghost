@@ -14,6 +14,7 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
   - **Build:** plans everything you queue, runs it on your ship's facilities and tells you which ore to mine. The full list is in the [CRAFT//GHOST guide](https://github.com/Straelyn/Craft-Ghost#readme).
   - **Cargo:** every container on your ship and what's in it. Drag stacks between them, split, merge or jettison them, and take things from storage, cans and wrecks within reach. Matching stacks show as one row that opens. Smart Storage Units are look only.
   - **Industry:** every facility, with its own buttons to start, pause, stop and collect jobs. Set one to **Leave alone** and builds never touch it.
+  - **Ship:** paste a ship's link from the Saints Forge Fitting Tool and it builds that ship joined to yours, Sections first and then the modules, and detaches it when you say so. Experimental.
   - **Records** and **Settings:** what your rocks gave, Set torches, distances, the hostile list and alarm, and the Saints link.
 
 ## What the two do together

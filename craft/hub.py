@@ -207,6 +207,8 @@ class Hub:
         """While the queue is being built, only facilities it leaves alone are yours to use here."""
         if self.s.work["running"] == "build" and int(m["module_id"]) not in self.s.E.skip:
             raise PermissionError("the queue is using this one: set it to Leave alone before a build, or stop the build")
+        if self.s.work["running"] == "ship build" and self.s.SHIPS.E and int(m["module_id"]) not in self.s.SHIPS.E.skip:
+            raise PermissionError("the ship builder is using this one: stop it first")
 
     def book(self, m, job):
         """Put a job on the page from the game's reply, so the facilities needn't be read again."""

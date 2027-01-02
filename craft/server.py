@@ -10,6 +10,7 @@ import engine as eng
 import eta
 import updater
 from hub import Hub
+from ships import Ships
 from stats import StatBook
 from version import VERSION
 
@@ -902,15 +903,33 @@ def jobs_view():
     return out
 
 
+def from_here(headers):
+    """Only the app's own windows (and programs on this PC, which send no Origin) may talk to it: any web page open in a
+    browser can post to 127.0.0.1 too. Host is checked as well: a page can point its own name at 127.0.0.1."""
+    host = headers.get("Host", "")
+    return host.rpartition(":")[0] in ("127.0.0.1", "localhost") and headers.get("Origin") in (None, "http://" + host)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def parse_request(self):
+        """Runs before every do_GET / do_POST, also those of the Suite's own pages on top of this one."""
+        if not super().parse_request():
+            return False
+        if from_here(self.headers):
+            return True
+        self.close_connection = True
+        self._send(403, json.dumps({"code": "not_allowed", "message": "only from this window"}))
+        return False
 
     def _send(self, code, body, ctype="application/json"):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "frame-ancestors http://127.0.0.1:* http://localhost:*")     # no other web page may show this one in a frame
         self.end_headers()
         self.wfile.write(b)
 
@@ -920,7 +939,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "cargo_t": HUB.hold()[2], "ship": aboard["name"], "character": client["name"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "ended": work.get("ended", 0), "progress": progress() if work["loaded"] else [], "can": can_view(), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
-                "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
+                "ships": SHIPS.view(), "stores": stores_view(), "queue": settings["queue"], "saved": saved_view(), "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "eta": eta_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
@@ -947,6 +966,8 @@ class H(BaseHTTPRequestHandler):
         r = {"code": "unknown"}
         if str(cmd).startswith("hub_"):
             r = HUB.act(req)
+        elif str(cmd).startswith("ship_"):
+            r = SHIPS.act(req)
         elif cmd == "client":
             if work["running"]:
                 r = {"code": "busy", "message": f"{work['running']} is running: Stop it first"}
@@ -1011,6 +1032,7 @@ class H(BaseHTTPRequestHandler):
 
 
 HUB = Hub(sys.modules[__name__])
+SHIPS = Ships(sys.modules[__name__])
 
 
 def start():

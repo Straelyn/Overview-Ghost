@@ -726,7 +726,7 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   $('shipline').innerHTML = s && s.in_space ? [
     tby.size && `<span style="color:var(--warn)">${tby.size} targeting you</span>`,
     `<em title="system ${s.solar_system_id}">${esc(s.solar_system_name||('system '+s.solar_system_id))}</em>`,
-    route && (route.next ? `<span style="color:var(--amber-pale)" title="${esc('Your route: '+route.names.join(', '))}">next ${esc(route.next.name)}, ${route.jumps} jump${route.jumps===1?'':'s'}${route.jumps>1?' to '+esc(route.end):''}</span>` : `<span style="color:var(--warn)">no gates known to ${esc(route.end)}</span>`),
+    route && (route.next ? `<span style="color:var(--amber-pale)" title="${esc('Your route: '+route.names.join(', '))}">next ${esc(route.next.name)}, ${route.jumps} jump${route.jumps===1?'':'s'}${route.jumps>1?' to '+esc(route.end):''}</span>` : `<span style="color:var(--amber-pale)" title="No stargates you know lead all the way there. Autopilot works out the casts it takes and shows them before it goes">no gates to ${esc(route.end)}, needs casts</span>`),
     `<em>${nf0.format(s.speed||0)}</em> / ${nf0.format(s.max_speed||0)} m/s`,
     (T.locked||[]).length && `<em>${T.locked.length}</em> locked`,
     esc(s.warp_phase||s.mode_name||''), esc(s.ship_name||s.type_name)].filter(Boolean).join(' · ') : '';
@@ -774,8 +774,11 @@ const [grp, vw] = curView(), views = PANEL ? RECS : grp[1], mem = !!ui.mem;
   if (je && !jobOn && !gt.running && Date.now() < endHold) msg(je.text, je.bad ? 'bad' : 'good');
   ctx = {objs, locked, locking, active, denied, jobOn, fireOn, threat: atk.size>0 || tby.size>0};
   $('castb').hidden = !isGate(sel);
-  $('pilotb').hidden = !(route && route.next);
-  $('pilotb').dataset.t = route && route.next ? `Fly your route to ${route.end}: cast to each gate and jump, ${route.jumps} time${route.jumps===1?'':'s'}. Casts burn fuel. It stops by itself when fuel runs low, a cast isn't safe or a gate asks something, and when you press Stop or take the controls.` : '';
+  $('pilotb').hidden = !route;
+  if (pilotAsk && (pilotAsk.client!==(data && data.client) || !route || route.next || pilotAsk.end!==route.end || Date.now()>pilotAsk.until || jobOn)) pilotAsk = null;
+  $('pilotb').textContent = pilotBusy ? 'Working…' : pilotAsk ? pilotAsk.text : 'Autopilot';
+  $('pilotb').classList.toggle('live', !!pilotAsk);
+  $('pilotb').dataset.t = route && !route.next ? `No stargates you know lead all the way to ${route.end}. The first press works out the best way, with gates where they help and casts between systems for the rest, and shows the Torches or fuel it takes. The second press goes. It stops by itself when a cast isn't safe or something runs low, and when you press Stop or take the controls.` : route && route.next ? `Fly your route to ${route.end}: cast to each gate and jump, ${route.jumps} time${route.jumps===1?'':'s'}. Casts burn fuel. It stops by itself when fuel runs low, a cast isn't safe or a gate asks something, and when you press Stop or take the controls.` : '';
   if (castAsk && (castAsk.b!==selected || Date.now()>castAsk.until || jobOn)) castAsk = null;
   $('castb').textContent = castAsk ? castAsk.text : 'Cast to gate';
   if (torchAsk && (torchAsk.client!==(data && data.client) || Date.now()>torchAsk.until || torchAsk.full!==!!ui.hold || jobOn)) torchAsk = null;
@@ -819,7 +822,7 @@ function actsFor(o, route){
   else if (!o.own_tribe && (hostile(o) || ['ship','drone','sentry'].includes(kind(o)))) add('fire', ctx.locked.has(b) ? (ctx.active===b ? 'unlock_target' : 'select_target') : 'lock_target', 'orbit', 'reload');
   else if (canScoop(o)) add('scoop_one', 'scoop', far ? 'leap_to' : 'approach');
   else add(far ? 'leap_to' : 'approach', 'dock', 'shade');
-  if (route && route.next) add('autopilot');
+  if (route) add('autopilot');
   if (ctx.fireOn || ctx.active || ctx.threat || curView()[0][0]==='All') add('fire');      // in a fight it stays, whatever row is picked; on the All tab it is always there (the user, 2027-01-01)
   if (cutOn()) add('salvage');
   add('scoop');                                    // always there, whatever is picked
@@ -834,7 +837,7 @@ function canDo(a, b){
   if (a==='fire') return !!(data && data.ok) && !ctx.denied[a];      // never waits for a lock: with nothing picked it says so
   if (a==='shade' && !b) return !ctx.jobOn;
   if (a==='torches') return !torchBusy && !ctx.jobOn && !!(data && data.ok) && !(data.gtfo || {}).running;
-  if (a==='autopilot') return !ctx.jobOn && !ctx.fireOn && !cutOn() && !!(data && data.ok);
+  if (a==='autopilot') return !pilotBusy && !ctx.jobOn && !ctx.fireOn && !cutOn() && !!(data && data.ok);
   if (a==='reload') return !((data && data.reload) || {}).on && !ctx.denied[a] && !!(data && data.ok);
   if (a==='scoop') return !ctx.jobOn && !ctx.denied[a] && !!(data && data.ok);
   if (a==='salvage' && cutOn()) return true;
@@ -878,6 +881,29 @@ async function castGate(b){
 }
 
 // ---------- set torches: the first press shows where they would go, the second moves them ----------
+let pilotAsk = null, pilotBusy = false;       // {until, client, end, casts, text}
+async function autopilot(){
+  const route = data && data.route, c = data && data.client;
+  let casts = 0;
+  if (route && !route.next){
+    if (pilotAsk && pilotAsk.client===c && pilotAsk.end===route.end && Date.now()<pilotAsk.until) casts = pilotAsk.casts;
+    else {
+      pilotAsk = null; pilotBusy = true; render(); msg('working out the best way, this takes a few seconds…','run');
+      const r = await placeCmd('autopilot_plan').finally(()=>{ pilotBusy = false; });
+      const p = r.plan;
+      if (r.code || !p) return render();
+      if (!p.ok){ msg(p.why,'bad'); return render(); }
+      if (p.casts){
+        const n1 = new Intl.NumberFormat('en-US',{maximumFractionDigits:0}), many = `${p.casts} cast${p.casts===1?'':'s'}`;
+        pilotAsk = {client:c, end:route.end, casts:p.casts, until:Date.now()+60000, text:'Go, '+many};
+        msg(`${p.torches ? `${p.torches} of your ${p.held} Torches` : `about ${n1.format(p.fuel||0)} kg of fuel`}: ${p.text}. Press again to go`,'');
+        return render();
+      }
+    }
+  }
+  pilotAsk = null;
+  const r = await placeCmd('autopilot', {casts}); if (!r.code) msg('autopilot: reading your route','run');
+}
 let torchAsk = null, torchBusy = false;       // {until, client}
 async function setTorches(){
   if (torchAsk && torchAsk.client===data.client && Date.now()<torchAsk.until && torchAsk.full===!!ui.hold){
@@ -920,7 +946,7 @@ document.querySelector('.foot').addEventListener('click', async e=>{
     if (o){ doAct('fire_at', selected); return; }
     if (!ctx.active){ msg('pick a row to shoot first: no lock needed','bad'); return; }
   }
-  if (a==='autopilot'){ const r = await placeCmd('autopilot'); if (!r.code) msg('autopilot: reading your route','run'); return; }
+  if (a==='autopilot') return autopilot();
   if (a==='cast_gate'){ castGate(selected); return; }
   if (a==='torches'){ setTorches(); return; }
   if (a==='repair'){ const on = !repairs().on; lastRepair = ''; const r = await placeCmd('repair', {on}); if (!r.code) msg(on ? 'starting the repair units' : 'stopping the repair units','run'); return; }

@@ -1,9 +1,10 @@
 """Autopilot: flies your route gate by gate. For each jump it casts to just outside the stargate's hull and jumps.
 From very far off a cast lands wide: then a second, short cast (or Leap) takes it in.
 (The game's own autopilot warps between gates, and there is no warp any more.)
+Where no stargates lead on, it casts from system to system (routes.py picks the way), once you have seen how many casts that takes.
 
 It stops, and says why, when: you press Stop or take the controls, a gate asks something first (it never answers for you),
-fuel would run low, a cast isn't safe, or no stargate leads on. Being shot doesn't stop it: the next cast is the way out.
+fuel or Torches would run low, a cast isn't safe, or there is no way on. Being shot doesn't stop it: the next cast is the way out.
 """
 import math
 
@@ -22,6 +23,8 @@ CHARGE_S = 900             # the longest wait for Emitters and Capacitors
 SPARE = 1.05               # two casts around a sun: the second is quoted from here, so plan a little over
 LOADING_S = 10             # the far system usually needs about this long to load (the user, 2026-12-30)
 LOADING_TRIES = 36         # so up to six minutes, as before
+EXTRA_CASTS = 1            # a cast can land short of the system: this many more than you agreed to, then ask again
+LESS = 0.93                # the game called a cast past the Torches' rating: try this much of it
 
 
 class Stop(Exception):
@@ -40,7 +43,8 @@ def view(r, here):
     if rows:
         return {"next": rows[0], "jumps": len(rows), "end": rows[-1]["name"], "names": [x["name"] for x in rows]}
     ways = [w for w in r.get("waypoints") or [] if w.get("solar_system_id") != here]      # set, but no known gates lead there
-    return {"next": None, "jumps": 0, "end": ways[-1].get("name") or "?", "names": []} if ways else None
+    return {"next": None, "jumps": 0, "end": ways[-1].get("name") or "?", "names": [],
+            "goal": {"id": ways[0]["solar_system_id"], "name": ways[0].get("name") or "?"}} if ways and ways[0].get("solar_system_id") else None
 
 
 def way_clear(centre, radius, u):
@@ -87,8 +91,10 @@ def arounds(me, to, suns):
 
 class Pilot:
     """x: what it needs from server.py: call, say, sleep, stopped, leap_point, cast, risks, hull."""
-    def __init__(self, x, keep=KEEP_FUEL, risky=False):
+    def __init__(self, x, keep=KEEP_FUEL, risky=False, casts=0):
         self.x, self.keep, self.risky = x, keep, risky    # risky: you saw the chance of coming apart and cast anyway
+        self.agreed, self.cast, self.jumped = casts, 0, 0  # casts between systems: how many you agreed to, how many made
+        self.most = None                                  # light-years: the game refused a cast longer than this
         self.direct = True                                # land right beside far gates too, until one such cast misses
 
     def halted(self):
@@ -367,9 +373,59 @@ class Pilot:
         except Stop as e:
             return str(e), False
 
+    def far_cast(self, leg):
+        """One cast toward the leg's system: into it when it's in range, else as far as the ship goes."""
+        name = leg["name"]
+        for _ in range(3):
+            plan = self.x.toward(leg, self.most)
+            self.halted()
+            if not plan.get("sun"):
+                break
+            self.detour(self.ship()["position"], plan["aim"], plan["why"], name)
+        if not plan["ok"]:
+            raise Stop(f"can't cast to {name}: {plan['why']}")
+        self.clear(None, plan["aim"])
+        self.x.say(f"autopilot: casting {plan['ly']:,.1f} LY " + (f"into {name}" if plan["into"] else f"toward {name}"))
+        here = self.ship()["solar_system_id"]
+        why = self.x.far_ready(leg, plan)
+        self.halted()
+        if why:
+            raise Stop(f"can't cast to {name}: {why}")
+        if not whole(plan["q"]):
+            raise Stop(f"the cast to {name} has a {1 - (plan['q'].get('arrival') or 0):.1%} chance of not arriving whole")
+        why = self.x.far_fly(leg, plan)
+        if why and plan.get("rating"):                    # nothing was spent: work the way out again with shorter casts
+            self.most = plan["ly"] * LESS
+            if self.most < 1:
+                raise Stop(f"can't cast to {name}: {why}")
+            return self.x.say(f"autopilot: {plan['ly']:,.1f} LY is past what the Torches carry, trying shorter casts")
+        if why:
+            self.halted()
+            raise Stop(f"the cast to {name} didn't work: {why}")
+        self.cast += 1
+        self.x.changed()
+        now = self.ship()["solar_system_id"]
+        if now == here:
+            raise Stop(f"the cast to {name} ended in the system it started from")
+        self.x.say(f"autopilot: landed in {name}" if now == leg["id"] else f"autopilot: landed short of {name}" if plan["into"] else "autopilot: landed between the stars")
+        self.wait(3)
+
+    def made(self):
+        return " and ".join(f"{n} {w}{'s' if n != 1 else ''}" for n, w in ((self.jumped, "jump"), (self.cast, "cast")) if n)
+
+    def way(self, here, v):
+        """The next leg where the game knows no gates all the way: {kind, id, name, ..}."""
+        w = self.x.way(here, v["goal"], self.most)
+        self.halted()
+        if not w["ok"]:
+            raise Stop(w["why"])
+        if self.cast + w["casts"] > self.agreed + (EXTRA_CASTS if self.agreed else 0):
+            raise Stop(f"no known stargates lead to {v['goal']['name']}: it takes {w['casts']} cast{'s' if w['casts'] != 1 else ''} from here. Press Autopilot again to go on")
+        self.x.say(f"autopilot: {w['text']}")
+        return w["legs"][0]
+
     def run(self):
         """Returns (what happened, True when it got there)."""
-        done = 0
         try:
             if self.x.docked():
                 raise Stop("you're docked: undock first")
@@ -378,19 +434,23 @@ class Pilot:
                 here = self.ship()["solar_system_id"]
                 v = self.next(here)
                 if not v:
-                    return (f"arrived after {done} jump{'s' if done != 1 else ''}", True) if done else ("no route set: pick a destination on the star map first", False)
-                if not v["next"]:
-                    raise Stop(f"no known stargates lead to {v['end']}")
-                name = v["next"]["name"]
-                self.x.say(f"autopilot: next is {name}, {v['jumps']} jump{'s' if v['jumps'] != 1 else ''} to {v['end']}")
+                    return (f"arrived after {self.made()}", True) if self.made() else ("no route set: pick a destination on the star map first", False)
+                leg = v["next"]
+                if leg:
+                    self.x.say(f"autopilot: next is {leg['name']}, {v['jumps']} jump{'s' if v['jumps'] != 1 else ''} to {v['end']}")
+                else:
+                    leg = self.way(here, v)
+                    if leg["kind"] == "cast":
+                        self.far_cast(leg); continue
+                name = leg["name"]
                 ball, target = self.gate(name)
                 self.approach(ball, target, name)
-                now = self.jump(ball, name, here); done += 1
+                now = self.jump(ball, name, here); self.jumped += 1
                 self.x.changed()
-                if now != v["next"]["id"]:
+                if now != leg["id"]:
                     raise Stop(f"came out in another system than {name}")
                 if v["jumps"] == 1:
-                    return f"arrived in {name} after {done} jump{'s' if done != 1 else ''}", True
+                    return f"arrived in {name} after {self.made()}", True
                 self.wait(5)                              # let the grid and the route catch up
         except Stop as e:
-            return f"{e}" + (f" ({done} jump{'s' if done != 1 else ''} made)" if done else ""), False
+            return f"{e}" + (f" ({self.made()} made)" if self.made() else ""), False

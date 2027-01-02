@@ -6,7 +6,7 @@ overview\\ and craft\\ are copies of the two apps. When their own folders sit ne
 """
 import glob, os, re, shutil, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(here)
-APPS = (("overview", ["index.html", "stars.bin", "sections.json", "sounds", "README.md"]), ("craft", ["index.html", "stats-data.json"]))
+APPS = (("overview", ["index.html", "stars.bin", "sections.json", "sounds", "README.md"]), ("craft", ["index.html", "stats-data.json", "blueprint-data.json"]))
 SKIP = {"updater.py", "make_stats.py", "make_sections.py"}            # suite_updater.py stands in for both updaters
 
 

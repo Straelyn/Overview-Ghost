@@ -26,6 +26,7 @@ import rockshape as rs
 import sunshade as ss
 import assemblies
 import autopilot as ap
+import routes
 
 FROZEN = getattr(sys, "frozen", False)
 # Files shipped with the app (index.html): next to this file, or inside the exe when built with PyInstaller.
@@ -2950,7 +2951,66 @@ def note_route(pid, sysid):
     if (route["pid"], route["sys"]) == (pid, sysid) and time.time() - route["t"] < ROUTE_S:
         return
     r = gp.call("get_route")
+    moved = (route["pid"], route["sys"]) != (pid, sysid)
     route.update(pid=pid, sys=sysid, t=time.time(), v=None if r.get("code") else ap.view(r, sysid))
+    if moved and stars.star(sysid):
+        learn_gates()
+
+
+gate_links = routes.Links(os.path.join(DATA, "gate-links.json"))
+gate_lock = threading.Lock()
+
+
+def learn_gates(full=False):
+    """Remember which systems the gates your map knows lead to. The game lists 25 at a time; full: get the others too, by letters of their names."""
+    r = gp.call("list_known_systems", reachable_only=True, limit=25)
+    here = r.get("here") or {}
+    if r.get("code") or not here.get("id") or not stars.star(here["id"]):
+        return
+    rows, total = {x["id"]: x for x in r.get("systems") or []}, r.get("total_matching") or 0
+    if full:
+        for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+            if len(rows) >= total or job["stop"]:
+                break
+            rows.update((x["id"], x) for x in gp.call("list_known_systems", reachable_only=True, limit=25, query=c).get("systems") or [])
+    with gate_lock:
+        gate_links.learn(here["id"], here.get("name") or str(here["id"]), list(rows.values()), len(rows) >= total)
+
+
+def far_way(here, goal, most=None):
+    """The best way to a system the game knows no gates to: {ok, why, legs, casts, text, torches, held, fuel}."""
+    def no(why):
+        return {"ok": False, "why": why}
+    learn_gates(full=True)
+    at = galaxy_at(here)
+    if not stars.star(goal["id"]):
+        return no(f"{goal['name']} isn't on the star map")
+    if not at:
+        return no("can't work out where you are on the star map")
+    cap = gp.call("get_vitals").get("capacitor_capacity") or 0
+    kit = kit_count()
+    reach, limit, laid = cast_reach(TOWARD_MAX_LY, cap, kit) if cap else (0, "no Capacitors are online", 0)
+    reach = min(reach, most or reach)
+    with gate_lock:
+        gate_links.names.setdefault(goal["id"], goal["name"])
+        legs = routes.find(gate_links, here, at, goal["id"], reach if reach >= 1 else 0, stars.star)
+    if not legs:
+        return no(f"no known stargates lead to {goal['name']}, and your ship can't cast there: {limit or 'it is out of reach'}")
+    w = {"ok": True, "why": "", "legs": legs, "casts": sum(l["casts"] for l in legs), "text": routes.words(legs), "reach": reach}
+    if w["casts"] and laid:
+        w.update(torches=w["casts"] * laid, held=torches_held())
+        if w["held"] < w["torches"]:
+            return dict(w, ok=False, why=f"the way to {goal['name']} takes {w['casts']} cast{'s' if w['casts'] != 1 else ''} and {w['torches']} Torches, you have {w['held']} ({w['text']})")
+    elif w["casts"]:
+        ly = sum(l.get("ly") or 0 for l in legs)
+        one = min(reach, ly)
+        q = gp.call("get_cast_quote", target_id=0, distance=one * stars.LY)
+        v = gp.call("get_vitals")
+        w["fuel"] = (q.get("fuel_kg") or 0) * ly / one if one else 0
+        left = (v.get("fuel") or 0) - ap.KEEP_FUEL * (v.get("fuel_capacity") or 0)
+        if w["fuel"] > left:
+            return dict(w, ok=False, why=f"the way to {goal['name']} burns about {w['fuel']:,.0f} kg of fuel, you can spend {max(0, left):,.0f} ({w['text']})")
+    return w
 
 
 def route_view():
@@ -2992,11 +3052,41 @@ class PilotTools:
     def changed(self):
         route["t"] = 0.0; wake_poll.set()
 
+    # casts between systems
+    def way(self, here, goal, most):
+        jlog("autopilot: working out the way", keep=False)
+        return far_way(here, goal, most)
 
-def autopilot():
+    @staticmethod
+    def spot(leg):
+        return {"sys": leg["id"], "sys_name": leg["name"], "name": leg["name"]}
+
+    def toward(self, leg, most):
+        return toward_plan(self.spot(leg), most, pilot=True)
+
+    def far_ready(self, leg, plan):
+        return toward_ready(self.spot(leg), plan)
+
+    def far_fly(self, leg, plan):
+        """One cast into the leg's system, or toward it. Your route is left as it was, whatever happens."""
+        ways = lambda: [x["solar_system_id"] for x in gp.call("get_route").get("waypoints") or [] if x.get("solar_system_id")]
+        before, why = ways(), "stopped"
+        try:
+            why = toward_fly(self.spot(leg), plan)
+        finally:
+            if plan["into"]:
+                if leg["id"] not in before or not why and gp.call("get_ship_state").get("solar_system_id") == leg["id"]:
+                    gp.call("remove_waypoint", system=str(leg["id"]))      # only there so the game would cast to it
+                elif ways() != before:
+                    for w in before[before.index(leg["id"]) + 1:]:
+                        gp.call("remove_waypoint", system=str(w)); gp.call("add_waypoint", system=str(w))
+        return why
+
+
+def autopilot(casts=0):
     why, good = "", False
     try:
-        why, good = ap.Pilot(PilotTools()).run()
+        why, good = ap.Pilot(PilotTools(), casts=casts).run()
     except Exception as e:
         why = f"error, {type(e).__name__}: {e}"
     finally:
@@ -3011,14 +3101,34 @@ def autopilot():
         job["running"] = False
 
 
-def autopilot_start():
+def autopilot_start(casts=0):
+    """casts: how many casts between systems the button showed when you pressed it again."""
     if job["running"]:
         return {"code": "busy", "message": "already travelling: Stop first"}
     if fire["on"] or cut["on"]:
         return {"code": "busy", "message": "your lasers are in use: cease fire first"}
     job.update(running=True, stop=False, why="", tells=True, status="autopilot: reading your route")
-    threading.Thread(target=on_own_client(autopilot), daemon=True).start()
+    threading.Thread(target=on_own_client(autopilot), args=(casts,), daemon=True).start()
     return {"started": True}
+
+
+def autopilot_plan():
+    """What the route takes where no gates lead all the way, before you agree to it."""
+    if job["running"]:
+        return {"code": "busy", "message": "already travelling: Stop first"}
+    job["stop"] = False
+    sh = gp.call("get_ship_state")
+    here = sh.get("solar_system_id")
+    if docked():
+        return {"code": "docked", "message": "you're docked: undock first"}
+    if not here or not sh.get("position"):
+        return {"code": "no_position", "message": "no ship position"}
+    v = ap.view(gp.call("get_route"), here)
+    if not v:
+        return {"code": "no_route", "message": "no route set: pick a destination on the star map first"}
+    if v["next"]:
+        return {"plan": {"ok": True, "casts": 0}}
+    return {"plan": dict(far_way(here, v["goal"]), goal=v["goal"]["name"])}
 
 
 # ---------- cast toward a place in another system ----------
@@ -3098,8 +3208,37 @@ def toward_reach(kit, want, cap):
     return lo, limit
 
 
-def toward_plan(p):
-    """The next cast toward the place's system: {ok, why, ly, total, left, into, kit, torches, casts, .., risks}."""
+def rated_ly(kit):
+    """How far the Torches' rating lets a laid cast go: its own quote leaves that out, but the fitted Torches' quote has it. None: unknown."""
+    far = (gp.call("get_cast_quote", target_id=0, distance=stars.LY).get("reaches") or {}).get("lantern_rating")
+    try:
+        n = len(torches_fitted()) if far else 0
+    except RuntimeError:
+        n = 0
+    return far / stars.LY * kit / n if n else None
+
+
+def cast_reach(total, cap, kit):
+    """(light-years one cast goes, up to total; why no farther; Torches laid for it, 0 for the fitted ones)."""
+    reach, limit, laid = 0, "", 0
+    for k in ([kit] if kit else []) + [0]:
+        if reach and toward_fits(gp.call("get_cast_quote", target_id=0, distance=(reach + 1) * stars.LY), cap):
+            break                                   # the fitted ones don't get past the laid ones: no need to search
+        r, why = toward_reach(k, total, cap)
+        most = rated_ly(k) if k and r >= 1 else None
+        if most and r > most * 0.98:
+            r, why = most * 0.98, "it's past the Torches' rating"
+        if r > reach:
+            reach, limit, laid = r, why, k
+        limit = limit or why
+        if reach >= total:
+            break
+    return reach, limit, laid
+
+
+def toward_plan(p, most=None, pilot=False):
+    """The next cast toward the place's system: {ok, why, ly, total, left, into, kit, torches, casts, .., risks}.
+    most: no farther than this. pilot: for the autopilot, which also gets where to aim, and goes around the sun itself."""
     def no(why):
         return {"ok": False, "why": why, "risks": []}
     sh = gp.call("get_ship_state")
@@ -3114,29 +3253,24 @@ def toward_plan(p):
     at = galaxy_at(here)
     if not at:
         return no("can't work out where you are on the star map")
-    total = math.dist(at, to)
-    if total < 0.01:
+    if here == p["sys"]:
         return no("you're already there")
-    u = [(to[i] - at[i]) / total for i in range(3)]
+    total = math.dist(at, to)
+    u = [(to[i] - at[i]) / total for i in range(3)] if total else [1.0, 0.0, 0.0]
     kit = kit_count()
     # the game's own distance to that system has to agree, or the line would point the wrong way
     into = gp.call("get_cast_quote", target_id=p["sys"], **({"lanterns": kit} if kit else {}))
     if into.get("distance") and abs(into["distance"] / stars.LY - total) > 1:
         return no(f"the game says {into['distance'] / stars.LY:,.1f} LY to {p['sys_name']}, the star map says {total:,.1f}")
+    if into.get("distance"):
+        total = into["distance"] / stars.LY         # just outside the system the map is too coarse
     cap = gp.call("get_vitals").get("capacitor_capacity") or 0
     if not cap:
         return no("can't read your Capacitors")
-    reach, limit, laid = 0, "", 0
-    for k in ([kit] if kit else []) + [0]:
-        if reach and toward_fits(gp.call("get_cast_quote", target_id=0, distance=(reach + 1) * stars.LY), cap):
-            break                                   # the fitted ones don't get past the laid ones: no need to search
-        r, why = toward_reach(k, total, cap)
-        if r > reach:
-            reach, limit, laid = r, why, k
-        limit = limit or why
-        if reach >= total:
-            break
-    if reach < 1:
+    reach, limit, laid = cast_reach(total, cap, kit)
+    if most and reach > most:
+        reach, limit = most, "it's past the Torches' rating"
+    if reach < min(1, total):
         return no(limit or "the ship can't cast between the stars")
     lan = {"lanterns": laid} if laid else {}
     plan = {"ok": True, "why": "", "risks": [], "total": total, "kit": laid, "into": False, "at": at, "u": u}
@@ -3144,7 +3278,7 @@ def toward_plan(p):
         q = into if laid == kit else gp.call("get_cast_quote", target_id=p["sys"], **lan)
         why = toward_fits(q, cap)
         if why:
-            return no(f"{p['sys_name']} is in range, but the game won't cast into it: {why}")
+            return no(f"{p['sys_name'] or 'it'} is in range, but the game won't cast into it: {why}")
         plan.update(into=True, ly=total, left=0, casts=0)
         if q.get("arrival") is not None and q["arrival"] < 0.995:
             plan["risks"].append(f"only {q['arrival']:.0%} likely to arrive whole")
@@ -3159,7 +3293,12 @@ def toward_plan(p):
     elif plan["casts"] and (q.get("fuel_kg") or 0) * (plan["casts"] + 1) > (q.get("fuel_held_kg") or 0):
         plan["risks"].append("not enough fuel for the casts after this one: you could be stranded")
     suns = suns_pos(here)
-    if suns:
+    plan["aim"] = [me[i] + u[i] * max([1e13] + [3 * math.dist(me, s) for s in suns or []]) for i in range(3)]
+    if suns and pilot:
+        near, passing = suns_gap(me, plan["aim"], suns)
+        if passing and (near < SUN_FLOWN_M or near < SUN_NEVER_M and not ap.whole(q)):
+            return dict(no(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun"), sun=True, aim=plan["aim"])
+    elif suns:
         near, passing = suns_gap(me, [me[i] + u[i] * 1e15 for i in range(3)], suns)
         if passing and near < SUN_NEVER_M:
             return no(f"the way there runs {near / LIGHT_S:,.0f} light-seconds past the sun: cast somewhere else first")
@@ -3181,14 +3320,17 @@ def toward_aim(p, plan):
 def toward_ready(p, plan):
     """Wait for the Emitters and the Capacitors. Returns "" when the game would cast now, or why it won't."""
     lan = {"lanterns": plan["kit"]} if plan["kit"] else {}
-    t_end = time.time() + RECHARGE_S
+    t_end, most = time.time() + RECHARGE_S, 0
     while not job["stop"]:
         q = gp.call("get_cast_quote", **toward_aim(p, plan), **lan)
         if q.get("castable"):
+            plan["q"] = q
             return ""
         need, held, settle = q.get("charge_need") or 0, q.get("charge_held") or 0, q.get("settle_left_s") or 0
         if q.get("code") or not (settle or need > held):
             return str(q.get("message") or q.get("why_not") or "the game won't cast there")
+        if held > most + 1:                         # still filling: a big bank takes longer
+            most, t_end = held, time.time() + RECHARGE_S
         if time.time() > t_end:
             return f"the Capacitors never filled ({held:,.0f} of {need:,.0f} MJ)"
         jlog(f"cast: Emitters settling, {settle:.0f} s left" if settle else f"cast: Capacitors filling, {held:,.0f} of {need:,.0f} MJ", keep=False)
@@ -3200,8 +3342,11 @@ def toward_fly(p, plan):
     """Make the cast. Returns "" once the ship is in another system or in open space, or why it isn't."""
     start = gp.call("get_ship_state").get("solar_system_id")
     if plan["into"]:                                # the game casts only into the last system of your route
-        r = gp.call("add_waypoint", system=str(p["sys"]))
         listed = lambda: any(str(t.get("target_id")) == str(p["sys"]) for t in gp.call("list_cast_targets").get("targets") or [])
+        r = {} if listed() else gp.call("add_waypoint", system=str(p["sys"]))
+        if r.get("code"):                           # it's a stop on the way already: make it the last one
+            gp.call("remove_waypoint", system=str(p["sys"]))
+            r = gp.call("add_waypoint", system=str(p["sys"]))
         for _ in range(5):
             if listed():
                 break
@@ -3221,6 +3366,7 @@ def toward_fly(p, plan):
                     return why
                 r = gp.call("cast_commit")
         if r.get("code") and r["code"] not in ("timeout", "pipe_error", "offline"):    # those may still be a cast
+            plan["rating"] = "LanternRating" in json.dumps(r)
             return plain_error(r).get("message") or str(r["code"])
         charging = asked = False
         t_end = time.time() + (plan.get("charge_s") or 20) + (plan.get("transit_s") or 0) + 120
@@ -5921,15 +6067,33 @@ def stop_travel():
     return r
 
 
+def from_here(headers):
+    """Only the app's own windows (and programs on this PC, which send no Origin) may talk to it: any web page open in a
+    browser can post to 127.0.0.1 too. Host is checked as well: a page can point its own name at 127.0.0.1."""
+    host = headers.get("Host", "")
+    return host.rpartition(":")[0] in ("127.0.0.1", "localhost") and headers.get("Origin") in (None, "http://" + host)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def parse_request(self):
+        """Runs before every do_GET / do_POST, also those of the Suite's own pages on top of this one."""
+        if not super().parse_request():
+            return False
+        if from_here(self.headers):
+            return True
+        self.close_connection = True
+        self._send(403, json.dumps({"code": "not_allowed", "message": "only from this window"}))
+        return False
 
     def _send(self, code, body, ctype="application/json"):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "frame-ancestors http://127.0.0.1:* http://localhost:*")     # no other web page may show this one in a frame
         self.end_headers()
         self.wfile.write(b)
 
@@ -6003,7 +6167,12 @@ class H(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._send(400, json.dumps({"code": "bad_request"}))
         if cmd == "autopilot":
-            return self._send(200, json.dumps(autopilot_start()))
+            try:
+                return self._send(200, json.dumps(autopilot_start(max(0, int(req.get("casts") or 0)))))
+            except (TypeError, ValueError):
+                return self._send(400, json.dumps({"code": "bad_request"}))
+        if cmd == "autopilot_plan":
+            return self._send(200, json.dumps(autopilot_plan()))
         if cmd == "mine":
             return self._send(200, json.dumps(mine_start(req)))
         if str(cmd).startswith("rock_"):

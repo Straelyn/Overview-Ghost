@@ -201,6 +201,12 @@
   .card.pick2{border-color:var(--cyan)} .edj{position:sticky;top:0} .edj .rl{max-height:46vh;overflow:auto} .edj .rl .st2 .v2{width:auto}
   .edj .inp{padding:7px 11px;border-bottom:1px solid var(--line)} .edj .inp .stk{max-height:150px;overflow:auto;margin:4px -11px 0} .edj .runs{width:76px;text-align:right}
   @media (max-width:900px){ .indw.two{grid-template-columns:minmax(0,1fr)} .edj{position:static;order:-1} }
+  /* the ship builder */
+  #snew textarea{display:block;width:100%;height:58px;resize:vertical;background:var(--field);border:1px solid #5f7c7955;color:var(--text);padding:7px 9px;font:12px var(--data);margin-bottom:6px} #snew textarea:focus{outline:1px solid var(--cyan)}
+  .ln .tick{color:var(--good)} .ln.todo2>:first-child{color:var(--silver)} .ln .why{display:block;white-space:normal} .seg.tall{display:flex} .seg.tall button{flex:1;white-space:normal;line-height:1.25;padding:7px 8px}
+  @media (max-width:760px){ .nav{gap:2px;padding:6px 8px;flex-wrap:wrap} .nav>button[data-p]{padding:8px 7px;letter-spacing:.05em;font-size:12px} .nav .c{margin-left:4px} .nav .msg{flex-basis:120px} }
+  @media (max-width:636px){ #sship.has{order:-1} } #slist:empty,#sside:empty{display:none}
+  .cutbox{border:1px solid var(--bad);margin:9px 11px;padding:9px 11px} .cutbox b{color:var(--title)} #sship .saidl{max-height:190px;overflow:auto}
 </style>
 </head>
 <body>
@@ -220,10 +226,11 @@
   </div>
   <div class="nav" id="nav">
     <button data-p="home">Home</button><button data-p="build">Build<span class="c" id="c-build"></span></button><button data-p="cargo">Cargo<span class="c" id="c-cargo"></span></button>
-    <button data-p="ind">Industry<span class="c" id="c-fac"></span></button><button data-p="rec">Records</button><button data-p="set">Settings</button>
+    <button data-p="ind">Industry<span class="c" id="c-fac"></span></button><button data-p="ship">Ship<span class="c" id="c-ship"></span></button><button data-p="rec">Records</button><button data-p="set">Settings</button>
     <span class="msg" id="hmsg" aria-live="polite"></span><button class="btn sm stop" id="hstop" hidden>Stop</button>
   </div>
   <div class="page" id="p-home" hidden></div><div class="page" id="p-cargo" hidden><div class="ctools" id="ctools"></div><div class="boxes" id="boxes"></div></div><div class="page" id="p-ind" hidden></div>
+  <div class="page" id="p-ship" hidden><div class="cards"><div class="colm"><div class="card" id="snew"></div><div id="slist"></div><div class="colm" id="sside"></div></div><div class="colm" id="sship"></div></div></div>
   <div class="page fr" id="p-rec" hidden></div><div class="page fr" id="p-set" hidden></div>
   <div class="main" id="p-build" hidden>
     <div class="left">
@@ -619,7 +626,7 @@ async function poll(){
 }
 addEventListener('blur', () => document.body.classList.add('away')); addEventListener('focus', () => document.body.classList.remove('away'));   // nothing moves while you fly
 // ========== the hub ==========
-let page = ['home', 'build', 'cargo', 'ind', 'rec', 'set'].includes(localStorage.hubPage) ? localStorage.hubPage : 'home';
+let page = ['home', 'build', 'cargo', 'ind', 'ship', 'rec', 'set'].includes(localStorage.hubPage) ? localStorage.hubPage : 'home';
 let C = null, cargoT = -1, picked = new Set(), from = null, filt = '', drag = false, sureKey = '', sureTimer = 0, busyHub = false, fuel = null, fuelT = 0, openOther = '';
 const m3 = n => fmt(n, n && Math.abs(n) < 10 ? 1 : 0) + ' m³', many = (n, w) => `${fmt(n)} ${w}${n === 1 ? '' : 's'}`;
 const qty = (q, u) => fmt(q, q % 1 && q < 100 ? 1 : 0) + (u === 'kg' ? ' kg' : '');
@@ -829,17 +836,70 @@ function frame(id, panel){ const p = $(id), on = page === panel; if (!on) { if (
   if (p.firstChild) return; if (!window.OV_URL) { p.innerHTML = '<div class="in note">These are part of GHOST SUITE.</div>'; return; }
   const f = document.createElement('iframe'); f.src = window.OV_URL + '?panel=' + panel; f.title = panel === 'rec' ? 'Records' : 'Settings'; p.append(f); }
 
+// ---------- ship builder ----------
+$('snew').innerHTML = `<h3>New ship</h3><div class="in"><textarea id="sfit" aria-label="Fitting Tool link" placeholder="Paste a ship's link from the Saints Forge Fitting Tool (its Share button)"></textarea><input type="text" id="sname" maxlength="40" autocomplete="off" aria-label="Name" placeholder="Name it"></div><div class="btns"><button class="btn go" data-s="plan">Plan it</button><span class="alts" style="align-self:center">Only looks. Takes about a minute.</span></div>`;
+const shipRuns = () => S && /^ship /.test(S.running || '');
+function drawShip(){
+  const X = S.ships, o = X && X.open, run = S.running; if (!X) return;
+  $('c-ship').textContent = o && run === 'ship build' ? `${o.sections.filter(s => s.on).length + o.modules.reduce((n, m) => n + m.fitted, 0)}/${o.sections.length + o.modules.reduce((n, m) => n + m.n, 0)}` : '';
+  if (run === 'ship build') msg(X.waiting === 'waiting for materials' ? 'waiting for materials: see the Ship page' : X.waiting || 'building the ship…', X.waiting ? 'warn' : 'good');
+  else if (shipRuns()) msg({'ship plan':'planning the ship…', 'ship check':'looking at what would leave…', 'ship detach':'detaching…', 'ship finish':'fitting the stored modules…'}[run] || run);
+  if (page !== 'ship') return;
+  document.querySelector('#snew [data-s=plan]').disabled = !!run;
+  const dis = run ? 'disabled' : '', stages = {planned:'planned', building:'joined to your ship', detached:'detached'};
+  put($('slist'), X.list.length > 1 ? `<div class="card"><h3>Your ships<span class="v">${X.list.length}</span></h3>${X.list.map(s => `<div class="st2 ${o && s.id === o.id ? 'on' : ''}" role="button" tabindex="0" data-ship="${esc(s.id)}"><span class="nm">${esc(s.name)}</span><span class="v2" style="width:auto">${stages[s.state]}</span></div>`).join('')}</div>` : '');
+  if (!o) { $('sship').classList.remove('has'); put($('sside'), ''); return put($('sship'), `<div class="card"><h3>How it works</h3><div class="in note">It builds the ship joined to the one you are aboard, with your own printers and Assemblers: first the Sections, then the modules. When you say so, it is detached and floats beside you as its own ship.<br><br>It jettisons leftovers the ship doesn't need when your hold is full, the same as Craft.</div></div>`); }
+  $('sship').classList.toggle('has', !!o);
+  const nm = o.modules.reduce((n, m) => n + m.n, 0), nf = o.modules.reduce((n, m) => n + m.fitted, 0), ns = o.sections.filter(s => s.on).length, det = o.stage === 'detached', c = o.cut, here = X.doing === o.id;
+  const over = o.caps.filter(c => c[1] + c[2] > c[3]), P = o.place;
+  const stop = o.stop.length ? `<div class="in bad">${o.stop.map(x => 'Can\'t be built here: ' + esc(x)).join('<br>')}</div>` : '';
+  const ores = (X.short || {ores:o.ores, cant:o.cant}), needs = ores.ores.map(r => `<div class="ln wrap"><span class="ore">${esc(r.ore)} <span class="alts">${esc(r.rocks)}</span></span><span class="r">${fmt(r.units)}</span></div>`).join('') + ores.cant.map(r => `<div class="ln"><span class="bad">${esc(r.what)}</span><span class="r">${fmt(r.short)}</span></div>`).join('');
+  const cut = c && !run && !det ? `<div class="cutbox"><b>${many(c.sections, 'Section')} and ${many(c.modules, 'module')} would leave your ship.</b>
+      ${c.fuel ? `<div>Fuel aboard it: ${fmt(c.fuel)} kg</div>` : '<div class="warn">It has no fuel, so it can\'t fly yet.</div>'}
+      ${c.sections_missing ? `<div class="warn">Not attached yet: ${many(c.sections_missing, 'Section')}</div>` : ''}${c.missing.length ? `<div class="warn">Not fitted: ${esc(c.missing.join(', '))}</div>` : ''}
+      ${c.not_stored.length ? `<div class="warn">Not in its hold yet: ${esc(c.not_stored.join(', '))}</div>` : ''}${c.offline.length ? `<div class="alts">Offline: ${esc(c.offline.join(', '))}</div>` : ''}
+      ${c.cargo_back ? `<div class="alts">${many(c.cargo_back, 'stack')} of yours in its hold go back to your ship first.</div>` : ''}${c.links_cut ? `<div class="alts">${many(c.links_cut, 'module link')} would be cut.</div>` : ''}
+      ${c.no_way ? '<div class="bad">It has no Command Pod or no Hatch yet, so it can\'t be detached.</div>' : `<div class="btns" style="padding:9px 0 0">${sureBtn('cut', 'Detach now', 'Press again to detach', 'data-s="detach"')}<button class="btn" data-s="nocut">Not yet</button></div>`}</div>` : '';
+  const btns = run ? (here || shipRuns() ? '<button class="btn stop live" data-s="stop">Stop</button>' : `<span class="alts">${esc(run)} is running</span>`)
+    : det ? (o.later.length && o.new_ship ? sureBtn('fin', 'Fit the stored modules', 'You hop over and back. Press again', 'data-s="finish"') : '') + `<button class="btn" data-s="build">I merged it again: go on</button>`
+    : (o.stop.length ? '' : `<button class="btn go" data-s="build">${ns || nf ? 'Go on building' : 'Build it'}</button>`) + (ns ? '<button class="btn" data-s="check">Detach…</button>' : '') + (o.can_replan ? '<button class="btn" data-s="again">Plan again</button>' : '');
+  put($('sship'), `<div class="card"><h3>${esc(o.name)}<span class="v">${stages[o.stage]}</span></h3>${stop}
+      <div class="in">${many(ns, 'Section').replace(/^\S+/, `${ns} of ${o.sections.length}`).replace(/Section$/, 'Sections')}, ${nf} of ${nm} modules<div class="fill"><i style="width:${((ns + nf) / (o.sections.length + nm) * 100).toFixed(1)}%"></i></div>
+      ${det ? '<div class="note" style="margin-top:8px">It is its own ship now.' + (o.later.length ? ` Still to fit from its hold: ${esc(o.later.join(', '))}.` : '') + '</div>' : ''}
+      ${here && X.waiting ? `<div class="warn">${esc(X.waiting)}</div>` : ''}</div>${cut}<div class="btns">${btns}</div></div>
+    <div class="card"><h3>Sections and modules</h3>${o.sections.map(s => `<div class="ln ${s.on ? '' : 'todo2'}"><span>${esc(s.name)}</span><span class="${s.on ? 'tick' : 'alts'}">${s.on ? 'attached' : 'round ' + s.round}</span></div>`).join('')}
+      ${o.modules.map(m => `<div class="ln ${m.fitted === m.n ? '' : 'todo2'}"><span>${esc(m.name)}${m.fitted < m.n && !det && (m.cant || m.short.length) ? `<span class="alts why">${m.cant ? 'nothing on your ship makes it' : 'when planned, short of ' + esc(m.short.join(', '))}</span>` : m.hold && m.fitted < m.n && !det ? `<span class="alts why">${X.holds === 'leave' ? 'an empty one of yours, or it stays in the crafter until you equip it' : 'an empty one of yours, or none'}</span>` : m.later ? '<span class="alts why">waits in its hold, fitted after detaching</span>' : ''}</span><span class="${m.fitted === m.n ? 'tick' : 'alts'}">${m.fitted === m.n ? (m.n > 1 ? m.n + ' ' : '') + 'fitted' : `${m.fitted} of ${m.n}`}</span></div>`).join('')}</div>`);
+  put($('sside'), `${det ? '' : `<div class="card"><h3>Settings</h3><div class="in"><div class="lbl" style="margin-bottom:5px">What you lack the material for</div><div class="seg tall"><button data-skip="1" class="${X.skip ? 'on' : ''}" ${dis}>Leave it out</button><button data-skip="0" class="${X.skip ? '' : 'on'}" ${dis}>Wait for the material</button></div>
+      <div class="lbl" style="margin:10px 0 5px">Cargo Holds</div><div class="seg tall">${Object.entries(X.hold_texts).map(([k, v]) => `<button data-holds="${k}" class="${X.holds === k ? 'on' : ''}" ${dis}>${esc(v)}</button>`).join('')}</div>
+      <div class="alts" style="margin-top:6px">A Cargo Hold fits in no hold. Empty ones fitted on your ship are moved over first.</div></div></div>`}
+    ${det || !needs ? '' : `<div class="card"><h3>Still to mine<span class="v">${X.short ? 'right now' : 'when planned'}</span></h3>${needs}</div>`}
+    ${det ? '' : `<div class="card"><h3>Plan</h3><div class="in">${P ? `Hangs on your ${esc(P.on)}, connector ${P.connector_id}.` : ''} About ${fmt(o.mass_t)} t empty.${o.minutes ? ` Machine time at least ${o.minutes} min.` : ''}${o.warn.map(w => `<div class="warn">${esc(w[0].toUpperCase() + w.slice(1))}.</div>`).join('')}</div>
+      ${o.caps.map(c => `<div class="ln"><span>${esc(c[0][0].toUpperCase() + c[0].slice(1))} while joined</span><span class="r ${c[1] + c[2] > c[3] ? 'bad' : ''}">${c[1] + c[2]} of ${c[3]}</span></div>`).join('')}</div>`}
+    ${X.said.length ? `<div class="card"><h3>What it did</h3><div class="in log saidl">${X.said.slice().reverse().map(l => esc(new Date(l.t * 1000).toTimeString().slice(0, 5) + ' ' + l.m)).join('\n')}</div></div>` : ''}
+    ${run ? '' : `<div class="btns" style="padding:0">${sureBtn('forget', 'Take off this list', 'Press again to forget it', 'data-s="forget"', 'Only this list: nothing in the game changes')}</div>`}`);
+}
+async function ship(cmd, a={}, wait=''){ if (wait) msg(wait); const r = await act({cmd:'ship_' + cmd, ...a}); if (r.code) msg(r.message || r.code, 'bad'); else if (r.note) msg(r.note, 'good'); await poll(); return r; }
+$('p-ship').onclick = async e => {
+  const row = e.target.closest('[data-ship]'); if (row) return ship('open', {id: row.dataset.ship});
+  const b = e.target.closest('button'), id = S.ships.open && S.ships.open.id; if (!b) return; const d = b.dataset;
+  if (d.skip) return ship('set', {skip: d.skip === '1'}); if (d.holds) return ship('set', {holds: d.holds});
+  if (d.s === 'plan') { const r = await ship('plan', {fit: $('sfit').value, name: $('sname').value}); if (!r.code) { $('sfit').value = $('sname').value = ''; } return; }
+  if (d.s === 'again') return ship('plan', {id}); if (d.s === 'stop') return act({cmd:'stop'}).then(() => msg('stopping…')); if (d.s === 'build') return ship('build', {id}); if (d.s === 'check') return ship('check', {id});
+  if (d.s === 'nocut') { S.ships.open.cut = null; return ship('nocut'); }
+  const k = {detach:'cut', finish:'fin', forget:'forget'}[d.s]; if (k && twice(k)) return ship(d.s, {id, sure: true});
+};
+$('p-ship').onkeydown = e => { const r = e.target.closest('[data-ship]'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); } };
 function hubTick(){
   document.querySelectorAll('#nav [data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === page));
-  for (const p of ['home', 'build', 'cargo', 'ind', 'rec', 'set']) $('p-' + p).hidden = page !== p;
+  for (const p of ['home', 'build', 'cargo', 'ind', 'ship', 'rec', 'set']) $('p-' + p).hidden = page !== p;
   frame('p-rec', 'rec'); frame('p-set', 'set');
   if (!S) return;
   const run = S.jobs.filter(j => j.state !== 'idle' && !isReady(j)).length, rd = S.jobs.filter(isReady).length;
   $('c-fac').textContent = S.jobs.length ? `${run}/${S.jobs.length}${rd ? ' ✓' + rd : ''}` : ''; $('c-build').textContent = queue.length || ''; $('c-cargo').textContent = S.cargo && S.cargo.capacity ? Math.round(100 - S.cargo.free / S.cargo.capacity * 100) + '%' : '';
-  $('hstop').hidden = !S.running || page === 'build'; $('hstop').classList.add('live'); $('hstop').textContent = 'Stop ' + (S.running || '');
+  $('hstop').hidden = !S.running || page === 'build' || (page === 'ship' && shipRuns()); $('hstop').classList.add('live'); $('hstop').textContent = 'Stop ' + (S.running || '');
   if (S.cargo_t !== cargoT && !drag && !busyHub && (page === 'home' || page === 'cargo')) loadCargo();
   if (page === 'home') { drawHome(); if (!document.hidden && Date.now() - fuelT > 60000) { fuelT = Date.now(); fetch('/fuel').then(r => r.json()).then(r => { fuel = r; }).catch(() => {}); } }
-  if (page === 'cargo') drawCargo(); if (page === 'ind') drawInd();
+  if (page === 'cargo') drawCargo(); if (page === 'ind') drawInd(); drawShip();
 }
 hubTick();
 
